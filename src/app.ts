@@ -463,6 +463,9 @@ export function createSupernoteApp(deps: AppDeps) {
         "INSERT INTO memo_snapshots (id, memo_id, version, content, reason, actor, created_at) VALUES (?, ?, ?, ?, 'patch', ?, ?)",
         [crypto.randomUUID(), id, row.version, row.content, auth.agentId, now],
       );
+      if (deps.vector) {
+        await deps.vector.upsert(id, `${extractTitle(nextContent)}\n${nextContent}`, { status: "normal" }).catch(() => {});
+      }
 
       return c.json({ ok: true, id, version: nextVersion });
     });
@@ -482,7 +485,7 @@ export function createSupernoteApp(deps: AppDeps) {
         await deps.storage.batch([
           { sql: "DELETE FROM memo_snapshots WHERE memo_id = ?", params: [id] },
           { sql: "DELETE FROM comments WHERE memo_id = ?", params: [id] },
-          { sql: "DELETE FROM edges WHERE memo_id = ?", params: [id] },
+          { sql: "DELETE FROM edges WHERE memo_id = ? OR src_id = ? OR dst_id = ?", params: [id, id, id] },
           { sql: "DELETE FROM memos WHERE id = ?", params: [id] },
         ]);
         if (deps.vector) await deps.vector.delete(id).catch(() => {});
@@ -544,6 +547,9 @@ export function createSupernoteApp(deps: AppDeps) {
         "UPDATE memos SET title = ?, summary_l0 = ?, headings_json = ?, tags_json = ?, version = ?, updated_at = ? WHERE id = ?",
         [nextTitle, nextL0, nextHeadings, nextTags, nextVersion, new Date().toISOString(), id],
       );
+      if (deps.vector) {
+        await deps.vector.upsert(id, `${nextTitle}\n${clean}`, { status: "normal" }).catch(() => {});
+      }
       return c.json({ ok: true, id, version: nextVersion, unchanged: 0 });
     });
 
@@ -663,6 +669,17 @@ export function createSupernoteApp(deps: AppDeps) {
           continue;
         }
         const preserveMeta = auth.role === "admin";
+        if (Array.isArray(f.tags) && f.tags.length > 50) {
+          return c.text(errText("import_too_many_tags", 400).body, 400);
+        }
+        if (Array.isArray(f.comments)) {
+          if (f.comments.length > 100) return c.text(errText("import_too_many_comments", 400).body, 400);
+          for (const cm of f.comments) {
+            if (cm && typeof cm.content === "string" && enc.encode(cm.content).byteLength > 32_768) {
+              return c.text(errText("import_comment_too_large", 400).body, 400);
+            }
+          }
+        }
         const tags = [...new Set([...(Array.isArray(f.tags) ? f.tags.filter((t) => typeof t === "string") : []), ...extractTags(clean)])];
         const comments = preserveMeta && Array.isArray(f.comments)
           ? f.comments

@@ -1,10 +1,8 @@
 #!/usr/bin/env node
 /**
- * Supernote v1 -> v2 lossless migration tool (preserves id, tags, timestamps, actor, comments, edges + verifies counts/hashes).
- * Usage:
- *   V1_URL=https://your-v1-instance.example.com V1_TOKEN=... \
- *   V2_URL=http://127.0.0.1:8787 V2_TOKEN=... \
- *   node scripts/migrate-v1-to-v2.mjs
+ * Supernote v1 -> v2 lossless migration tool.
+ * Preserves id, tags, timestamps, actor, comments, edges and verifies 100% of migrated IDs + SHA-256 hashes.
+ * Requires an admin V2_TOKEN so metadata preservation is active.
  */
 import { createHash } from "node:crypto";
 
@@ -18,7 +16,7 @@ if (!v1Url || !v1Token || !v2Url || !v2Token) {
   process.exit(1);
 }
 
-const sha256 = (s) => createHash("sha256").update(s).digest("hex");
+const sha256 = (s) => createHash("sha256").update(s.trim()).digest("hex");
 
 let offset = 0;
 let totalSource = 0;
@@ -26,6 +24,7 @@ let totalImported = 0;
 let totalSkipped = 0;
 let totalEdges = 0;
 const migratedIds = [];
+const seenEdges = new Set();
 
 while (true) {
   const res = await fetch(`${v1Url}/api/query?limit=50&offset=${offset}`, {
@@ -43,11 +42,11 @@ while (true) {
     const p = await fetch(`${v1Url}/api/pages/${id}`, {
       headers: { Authorization: `Bearer ${v1Token}` },
     });
-    if (!p.ok) continue;
+    if (!p.ok) throw new Error(`v1 page fetch failed for ${id}: ${p.status}`);
     const page = await p.json();
     if (!page.content_md) continue;
     totalSource++;
-    migratedIds.push({ id, hash: sha256(page.content_md.trim()) });
+    migratedIds.push({ id, hash: sha256(page.content_md) });
     files.push({
       id,
       path: `${id}.md`,
@@ -65,6 +64,9 @@ while (true) {
     if (gr?.ok) {
       const gd = await gr.json();
       for (const e of gd.edges ?? []) {
+        const key = `${e.src_id}|${e.rel}|${e.dst_id}|${e.valid_from ?? ""}`;
+        if (seenEdges.has(key)) continue;
+        seenEdges.add(key);
         edges.push({
           src: e.src_id,
           rel: e.rel,
@@ -95,22 +97,34 @@ while (true) {
   if (items.length < 50) break;
 }
 
-// Post-migration verification sample (count + content existence)
+// Full 100% post-migration verification (ID presence + SHA-256 content match)
 let verified = 0;
-for (const m of migratedIds.slice(0, 10)) {
+const mismatches = [];
+for (const m of migratedIds) {
   const chk = await fetch(`${v2Url}/api/v1/pages/${m.id}`, {
     headers: { Authorization: `Bearer ${v2Token}` },
   });
-  if (chk.ok) verified++;
+  if (!chk.ok) {
+    mismatches.push({ id: m.id, reason: `status_${chk.status}` });
+    continue;
+  }
+  const dest = await chk.json();
+  const destHash = sha256(dest.content_md ?? dest.content ?? "");
+  if (destHash !== m.hash) {
+    mismatches.push({ id: m.id, reason: "sha256_mismatch" });
+    continue;
+  }
+  verified++;
 }
 
-console.log(
-  JSON.stringify({
-    ok: true,
-    source_count: totalSource,
-    imported: totalImported,
-    skipped: totalSkipped,
-    edges_imported: totalEdges,
-    sample_verified: `${verified}/${Math.min(10, migratedIds.length)}`,
-  }),
-);
+const report = {
+  ok: mismatches.length === 0,
+  source_count: totalSource,
+  imported: totalImported,
+  skipped: totalSkipped,
+  edges_imported: totalEdges,
+  verified: `${verified}/${migratedIds.length}`,
+  mismatches,
+};
+console.log(JSON.stringify(report));
+if (mismatches.length > 0) process.exit(1);

@@ -32,7 +32,7 @@ const asJson = (r: Response) => r.json() as Promise<any>;
 const H_WRITE = { Authorization: "Bearer tok-write", "Content-Type": "application/json", "X-Agent-Id": "rina-main" };
 const H_READ = { Authorization: "Bearer tok-read", "X-Agent-Id": "muse" };
 
-describe("Supernote v2 Contract Suite (22 checks)", () => {
+describe("Supernote v2 Contract Suite (24 checks)", () => {
   it("1. Health & OpenAPI & 25-line Agent Guide", async () => {
     const { app } = setupTestApp();
     const h = await app.request("/api/v1/health");
@@ -499,5 +499,68 @@ describe("Supernote v2 Contract Suite (22 checks)", () => {
     expect(JSON.parse(row!.tags_json)).toContain("migrated");
     const cm = await storage.first<{ count: number }>("SELECT COUNT(*) AS count FROM comments WHERE memo_id = ?", ["legacy-uuid-1"]);
     expect(cm?.count).toBe(1);
+  });
+
+  it("23. Audit P0: /import enforces tag/comment limits & hard=true purges src/dst orphan edges", async () => {
+    const { app, storage } = setupTestApp();
+    const tooManyTags = await app.request("/api/v1/import", {
+      method: "POST",
+      headers: H_WRITE,
+      body: JSON.stringify({
+        files: [{ path: "t.md", content: "# T", tags: Array.from({ length: 51 }, (_, i) => `t${i}`) }],
+      }),
+    });
+    expect(tooManyTags.status).toBe(400);
+
+    const adminApp = createSupernoteApp({
+      storage,
+      bootstrapTokens: { "tok-admin": { agentId: "owner", role: "admin" } },
+    });
+    const created = await asJson(
+      await adminApp.request("/api/v1/ingest", {
+        method: "POST",
+        headers: { Authorization: "Bearer tok-admin", "Content-Type": "application/json" },
+        body: JSON.stringify({ content: "# Orphan Target\n\nBody" }),
+      }),
+    );
+    await storage.execute(
+      "INSERT INTO edges (id, src_id, rel, dst_id, cardinality, valid_from, memo_id, created_at) VALUES (?, ?, 'links', 'other', 'multi', '2026-12-07', NULL, '2026-12-07')",
+      ["orphan-e1", created.id],
+    );
+    await adminApp.request(`/api/v1/pages/${created.id}?hard=true`, {
+      method: "DELETE",
+      headers: { Authorization: "Bearer tok-admin" },
+    });
+    const left = await storage.first<{ c: number }>("SELECT COUNT(*) AS c FROM edges WHERE id = 'orphan-e1'");
+    expect(left?.c).toBe(0);
+  });
+
+  it("24. Audit P0: PATCH & reindex sync VectorAdapter embeddings", async () => {
+    const upserts: string[] = [];
+    const storage = new NodeSqliteAdapter(":memory:", initSql);
+    const app = createSupernoteApp({
+      storage,
+      vector: {
+        async upsert(id) { upserts.push(id); },
+        async search() { return []; },
+        async delete() {},
+      },
+      bootstrapTokens: { "tok-write": { agentId: "rina-main", role: "write" } },
+    });
+    const created = await asJson(
+      await app.request("/api/v1/ingest", {
+        method: "POST",
+        headers: H_WRITE,
+        body: JSON.stringify({ content: "# Vec\n\nOriginal" }),
+      }),
+    );
+    const page = await asJson(await app.request(`/api/v1/pages/${created.id}?include=blocks`, { headers: { Authorization: "Bearer tok-write" } }));
+    const patchRes = await app.request(`/api/v1/pages/${created.id}/blocks`, {
+      method: "PATCH",
+      headers: H_WRITE,
+      body: JSON.stringify({ expected_version: 1, ops: [{ op: "replace", target: page.blocks[0].id, text: "# Vec Updated" }] }),
+    });
+    expect(patchRes.status).toBe(200);
+    expect(upserts.length).toBe(2);
   });
 });

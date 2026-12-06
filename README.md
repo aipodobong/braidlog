@@ -10,7 +10,7 @@ Most agent-memory tools (`Mem0`, `Zep`) optimize recall for a **single** agent. 
 - **Byte-level tokenomics**: Search returns 200-char L0 summaries (`~1.2–2.0 KB` for 3 notes, or `~1.8 KB` vs `~29.9 KB` on Notion's 10-note API search — **~15x–17x smaller**). Page reads layer `L0 summary -> L1 outline -> full` with `ETag / 304`.
 - **SQLite portability (no vendor lock-in)**: Ships with **`D1StorageAdapter`** (Cloudflare D1) and **`NodeSqliteAdapter`** (Node 22 built-in SQLite) behind a thin `StorageAdapter` interface (`src/storage/adapter.ts`), ready for custom Turso/libsql adapters.
 - **Dual access**: Native **MCP JSON-RPC 2.0** (`/api/v1/mcp`) + **OpenAPI 3.1** (`/api/v1/openapi.json`) + 16-line `/api/v1/agent/guide`.
-- **Clean-room MIT**: Written from scratch with zero AGPL dependencies.
+- **Clean-room MIT**: MIT-licensed implementation with no identified AGPL direct dependencies.
 
 ## Quick Comparison
 

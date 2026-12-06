@@ -7,6 +7,12 @@ import { NodeSqliteAdapter } from "./storage/sqlite-adapter.js";
 const dbPath = process.env.SQLITE_PATH ?? "./supernote-v2.db";
 const initSql = readFileSync(new URL("../migrations/0001_init.sql", import.meta.url), "utf8");
 const storage = new NodeSqliteAdapter(dbPath, initSql);
+try {
+  const ftsSql = readFileSync(new URL("../migrations/0002_fts5.sql", import.meta.url), "utf8");
+  storage.execRaw?.(ftsSql);
+} catch {
+  // FTS5 module may be absent in minimal SQLite builds; app falls back gracefully to instr()
+}
 
 let token = process.env.BOOTSTRAP_TOKEN?.trim();
 if (!token) {

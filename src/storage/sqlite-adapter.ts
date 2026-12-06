@@ -16,6 +16,10 @@ export class NodeSqliteAdapter implements StorageAdapter {
     }
   }
 
+  execRaw(sql: string) {
+    this.db.exec(sql);
+  }
+
   async query<T = Record<string, unknown>>(sql: string, params: SqlParam[] = []): Promise<T[]> {
     const stmt = this.db.prepare(sql);
     return stmt.all(...params) as T[];

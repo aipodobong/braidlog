@@ -264,12 +264,24 @@ export function App() {
           >
             <Upload className="size-4" /> {t("nav.import")}
           </button>
-          <a
-            href="/api/v1/export/obsidian"
+          <button
+            type="button"
+            onClick={async () => {
+              const res = await fetch("/api/v1/export/obsidian", {
+                headers: token ? { Authorization: `Bearer ${token}` } : {},
+              });
+              if (!res.ok) return;
+              const blob = await res.blob();
+              const a = document.createElement("a");
+              a.href = URL.createObjectURL(blob);
+              a.download = "supernote-obsidian.zip";
+              a.click();
+              URL.revokeObjectURL(a.href);
+            }}
             className="flex items-center gap-2 rounded-lg px-3 py-2 text-left hover:opacity-80"
           >
             <Download className="size-4" /> {t("nav.export")}
-          </a>
+          </button>
         </nav>
         <div className="mt-auto pt-4">
           <input
@@ -355,6 +367,19 @@ export function App() {
             >
               {t("nav.import")}
             </button>
+            <div className="mt-auto pt-3">
+              <input
+                type="password"
+                value={token}
+                onChange={(e) => {
+                  setToken(e.target.value);
+                  localStorage.setItem("sn2.token", e.target.value);
+                }}
+                placeholder="Bearer token..."
+                className="w-full rounded-lg border px-2.5 py-1.5 text-xs"
+                style={{ borderColor: "var(--border)", backgroundColor: "var(--bg)" }}
+              />
+            </div>
           </div>
         </div>
       )}
