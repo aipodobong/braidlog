@@ -10,6 +10,7 @@
     "start:node": "node dist/node.js",
     "test": "vitest run --api.host 127.0.0.1 --pool=forks",
     "typecheck": "tsc --noEmit",
+    "bench": "npm run build:server && node scripts/bench-payload.mjs",
     "deploy": "wrangler deploy"
   },
   "dependencies": {
