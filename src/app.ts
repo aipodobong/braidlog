@@ -611,7 +611,17 @@ export function createSupernoteApp(deps: AppDeps) {
       if (authErr) return authErr;
       const auth = c.get("auth");
       const body = (await c.req.json().catch(() => null)) as {
-        files?: Array<{ path: string; content: string }>;
+        files?: Array<{
+          id?: string;
+          path: string;
+          content: string;
+          tags?: string[];
+          created_at?: string;
+          updated_at?: string;
+          last_actor?: string;
+          comments?: Array<{ id?: string; content: string; author?: string; created_at?: string; updated_at?: string }>;
+        }>;
+        edges?: Array<{ src: string; rel: string; dst: string; cardinality?: "single" | "multi"; memo_id?: string; valid_from?: string; valid_until?: string }>;
       } | null;
       if (!body || !Array.isArray(body.files)) return c.text(errText("invalid_import_payload", 400).body, 400);
       if (body.files.length > 200) return c.text(errText("import_too_many_files", 400).body, 400);
@@ -621,7 +631,16 @@ export function createSupernoteApp(deps: AppDeps) {
       const now = new Date().toISOString();
       let totalBytes = 0;
       const enc = new TextEncoder();
-      const validated: Array<{ clean: string; hash: string }> = [];
+      const validated: Array<{
+        id: string;
+        clean: string;
+        hash: string;
+        tags: string[];
+        createdAt: string;
+        updatedAt: string;
+        actor: string;
+        comments: Array<{ id: string; content: string; author: string; created_at: string; updated_at: string }>;
+      }> = [];
       for (const f of body.files) {
         if (typeof f.path !== "string" || typeof f.content !== "string" || !f.path) {
           return c.text(errText("invalid_import_file", 400).body, 400);
@@ -643,10 +662,32 @@ export function createSupernoteApp(deps: AppDeps) {
           skipped++;
           continue;
         }
-        validated.push({ clean, hash: await sha256Hex(clean) });
+        const preserveMeta = auth.role === "admin";
+        const tags = [...new Set([...(Array.isArray(f.tags) ? f.tags.filter((t) => typeof t === "string") : []), ...extractTags(clean)])];
+        const comments = preserveMeta && Array.isArray(f.comments)
+          ? f.comments
+              .filter((cm) => cm && typeof cm.content === "string" && cm.content.trim())
+              .map((cm) => ({
+                id: typeof cm.id === "string" && cm.id ? cm.id : crypto.randomUUID(),
+                content: cm.content,
+                author: typeof cm.author === "string" && cm.author ? cm.author : auth.agentId,
+                created_at: typeof cm.created_at === "string" && cm.created_at ? cm.created_at : now,
+                updated_at: typeof cm.updated_at === "string" && cm.updated_at ? cm.updated_at : now,
+              }))
+          : [];
+        validated.push({
+          id: preserveMeta && typeof f.id === "string" && f.id ? f.id : crypto.randomUUID(),
+          clean,
+          hash: await sha256Hex(clean),
+          tags,
+          createdAt: preserveMeta && typeof f.created_at === "string" && f.created_at ? f.created_at : now,
+          updatedAt: preserveMeta && typeof f.updated_at === "string" && f.updated_at ? f.updated_at : now,
+          actor: preserveMeta && typeof f.last_actor === "string" && f.last_actor ? f.last_actor : auth.agentId,
+          comments,
+        });
       }
       for (const item of validated) {
-        const exists = await deps.storage.first("SELECT id FROM memos WHERE ingest_hash = ?", [item.hash]);
+        const exists = await deps.storage.first("SELECT id FROM memos WHERE ingest_hash = ? OR id = ?", [item.hash, item.id]);
         if (exists) {
           skipped++;
           continue;
@@ -655,21 +696,38 @@ export function createSupernoteApp(deps: AppDeps) {
           `INSERT INTO memos (id, content, title, summary_l0, headings_json, tags_json, version, last_actor, status, ingest_hash, created_at, updated_at)
            VALUES (?, ?, ?, ?, ?, ?, 1, ?, 'normal', ?, ?, ?)`,
           [
-            crypto.randomUUID(),
+            item.id,
             item.clean,
             extractTitle(item.clean),
             extractSummaryL0(item.clean),
             JSON.stringify(extractHeadingsL1(item.clean)),
-            JSON.stringify(extractTags(item.clean)),
-            auth.agentId,
+            JSON.stringify(item.tags),
+            item.actor,
             item.hash,
-            now,
-            now,
+            item.createdAt,
+            item.updatedAt,
           ],
         );
+        for (const cm of item.comments) {
+          await deps.storage.execute(
+            "INSERT OR IGNORE INTO comments (id, memo_id, content, author, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?)",
+            [cm.id, item.id, cm.content, cm.author, cm.created_at, cm.updated_at],
+          );
+        }
         imported++;
       }
-      return c.json({ ok: true, imported, skipped });
+      let edgesImported = 0;
+      if (auth.role === "admin" && Array.isArray(body.edges)) {
+        for (const e of body.edges) {
+          if (!e?.src || !e?.rel || !e?.dst) continue;
+          await deps.storage.execute(
+            "INSERT OR IGNORE INTO edges (id, src_id, rel, dst_id, cardinality, valid_from, valid_until, superseded_by, memo_id, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, NULL, ?, ?)",
+            [crypto.randomUUID(), e.src, e.rel, e.dst, e.cardinality ?? "single", e.valid_from ?? now, e.valid_until ?? null, e.memo_id ?? null, now],
+          );
+          edgesImported++;
+        }
+      }
+      return c.json({ ok: true, imported, skipped, edges_imported: edgesImported });
     });
 
     // 12. Obsidian ZIP Export

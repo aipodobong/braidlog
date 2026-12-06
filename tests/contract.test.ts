@@ -32,7 +32,7 @@ const asJson = (r: Response) => r.json() as Promise<any>;
 const H_WRITE = { Authorization: "Bearer tok-write", "Content-Type": "application/json", "X-Agent-Id": "rina-main" };
 const H_READ = { Authorization: "Bearer tok-read", "X-Agent-Id": "muse" };
 
-describe("Supernote v2 Contract Suite (21 checks)", () => {
+describe("Supernote v2 Contract Suite (22 checks)", () => {
   it("1. Health & OpenAPI & 25-line Agent Guide", async () => {
     const { app } = setupTestApp();
     const h = await app.request("/api/v1/health");
@@ -458,5 +458,46 @@ describe("Supernote v2 Contract Suite (21 checks)", () => {
       body: JSON.stringify({ files: [{ path: "C:\\bad.md", content: "x" }] }),
     });
     expect(winPath.status).toBe(400);
+  });
+
+  it("22. Migration: admin /import preserves id, tags, timestamps, comments, and edges", async () => {
+    const { storage } = setupTestApp();
+    const adminApp = createSupernoteApp({
+      storage,
+      bootstrapTokens: { "tok-admin": { agentId: "owner", role: "admin" } },
+    });
+    const res = await adminApp.request("/api/v1/import", {
+      method: "POST",
+      headers: { Authorization: "Bearer tok-admin", "Content-Type": "application/json" },
+      body: JSON.stringify({
+        files: [
+          {
+            id: "legacy-uuid-1",
+            path: "legacy-uuid-1.md",
+            content: "# Legacy Note\n\nPreserved body",
+            tags: ["migrated"],
+            created_at: "2026-11-01T00:00:00Z",
+            updated_at: "2026-11-02T00:00:00Z",
+            last_actor: "muse",
+            comments: [{ id: "c-1", content: "Old comment", author: "owner", created_at: "2026-11-01T01:00:00Z" }],
+          },
+        ],
+        edges: [{ src: "legacy-uuid-1", rel: "topic", dst: "supernote", memo_id: "legacy-uuid-1" }],
+      }),
+    });
+    expect(res.status).toBe(200);
+    const j = await asJson(res);
+    expect(j.imported).toBe(1);
+    expect(j.edges_imported).toBe(1);
+
+    const row = await storage.first<{ id: string; last_actor: string; created_at: string; tags_json: string }>(
+      "SELECT id, last_actor, created_at, tags_json FROM memos WHERE id = ?",
+      ["legacy-uuid-1"],
+    );
+    expect(row?.last_actor).toBe("muse");
+    expect(row?.created_at).toBe("2026-11-01T00:00:00Z");
+    expect(JSON.parse(row!.tags_json)).toContain("migrated");
+    const cm = await storage.first<{ count: number }>("SELECT COUNT(*) AS count FROM comments WHERE memo_id = ?", ["legacy-uuid-1"]);
+    expect(cm?.count).toBe(1);
   });
 });
