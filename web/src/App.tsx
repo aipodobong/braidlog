@@ -52,7 +52,7 @@ export function App() {
   const [theme, setTheme] = useState<string>(() => localStorage.getItem("sn2.theme") || "midnight-indigo");
   const [themeMenuOpen, setThemeMenuOpen] = useState(false);
 
-  const [token, setToken] = useState<string>(() => localStorage.getItem("sn2.token") || "dev-token-change-me");
+  const [token, setToken] = useState<string>(() => localStorage.getItem("sn2.token") || "");
   const [viewMode, setViewMode] = useState<"list" | "gallery">(
     () => (localStorage.getItem("sn2.view") as "list" | "gallery") || "list",
   );
@@ -98,9 +98,8 @@ export function App() {
   }, [locale]);
 
   const authHeaders = () => ({
-    Authorization: `Bearer ${token}`,
+    ...(token ? { Authorization: `Bearer ${token}` } : {}),
     "Content-Type": "application/json",
-    "X-Agent-Id": "owner-web",
   });
 
   const loadList = async (q = search) => {

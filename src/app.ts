@@ -605,6 +605,7 @@ export function createSupernoteApp(deps: AppDeps) {
       let imported = 0;
       let skipped = 0;
       const now = new Date().toISOString();
+      const validated: Array<{ clean: string; hash: string }> = [];
       for (const f of body.files) {
         if (
           typeof f.path !== "string" ||
@@ -621,8 +622,10 @@ export function createSupernoteApp(deps: AppDeps) {
           skipped++;
           continue;
         }
-        const hash = await sha256Hex(clean);
-        const exists = await deps.storage.first("SELECT id FROM memos WHERE ingest_hash = ?", [hash]);
+        validated.push({ clean, hash: await sha256Hex(clean) });
+      }
+      for (const item of validated) {
+        const exists = await deps.storage.first("SELECT id FROM memos WHERE ingest_hash = ?", [item.hash]);
         if (exists) {
           skipped++;
           continue;
@@ -632,13 +635,13 @@ export function createSupernoteApp(deps: AppDeps) {
            VALUES (?, ?, ?, ?, ?, ?, 1, ?, 'normal', ?, ?, ?)`,
           [
             crypto.randomUUID(),
-            clean,
-            extractTitle(clean),
-            extractSummaryL0(clean),
-            JSON.stringify(extractHeadingsL1(clean)),
-            JSON.stringify(extractTags(clean)),
+            item.clean,
+            extractTitle(item.clean),
+            extractSummaryL0(item.clean),
+            JSON.stringify(extractHeadingsL1(item.clean)),
+            JSON.stringify(extractTags(item.clean)),
             auth.agentId,
-            hash,
+            item.hash,
             now,
             now,
           ],

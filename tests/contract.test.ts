@@ -32,7 +32,7 @@ const asJson = (r: Response) => r.json() as Promise<any>;
 const H_WRITE = { Authorization: "Bearer tok-write", "Content-Type": "application/json", "X-Agent-Id": "rina-main" };
 const H_READ = { Authorization: "Bearer tok-read", "X-Agent-Id": "muse" };
 
-describe("Supernote v2 Contract Suite (18 checks)", () => {
+describe("Supernote v2 Contract Suite (19 checks)", () => {
   it("1. Health & OpenAPI & 25-line Agent Guide", async () => {
     const { app } = setupTestApp();
     const h = await app.request("/api/v1/health");
@@ -389,5 +389,22 @@ describe("Supernote v2 Contract Suite (18 checks)", () => {
     expect(purged.status).toBe(200);
     const snaps = await storage.first<{ c: number }>("SELECT COUNT(*) AS c FROM memo_snapshots WHERE memo_id = ?", [id]);
     expect(snaps?.c).toBe(0);
+  });
+
+  it("19. Security: /import validates all files atomically before inserting", async () => {
+    const { app, storage } = setupTestApp();
+    const res = await app.request("/api/v1/import", {
+      method: "POST",
+      headers: H_WRITE,
+      body: JSON.stringify({
+        files: [
+          { path: "good.md", content: "# Good\n\nShould not persist" },
+          { path: "../bad.md", content: "Bad" },
+        ],
+      }),
+    });
+    expect(res.status).toBe(400);
+    const cnt = await storage.first<{ c: number }>("SELECT COUNT(*) AS c FROM memos");
+    expect(cnt?.c).toBe(0);
   });
 });
