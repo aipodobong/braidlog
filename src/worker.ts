@@ -4,10 +4,12 @@ import { CloudflareVectorAdapter, D1StorageAdapter } from "./storage/d1-adapter.
 
 export interface Env {
   DB: D1Database;
+  ASSETS?: { fetch(request: Request): Promise<Response> };
   VECTORIZE?: VectorizeIndex;
   AI?: Ai;
   XAI_API_KEY?: string;
   BOOTSTRAP_TOKEN?: string;
+  BOOTSTRAP_READ_TOKEN?: string;
   BUILD_SHA?: string;
   DEPLOYED_AT?: string;
   READ_ONLY_DEMO?: string;
@@ -66,12 +68,22 @@ function createWorkerAi(env: Env): AiAdapter | undefined {
 }
 
 export default {
-  fetch(request: Request, env: Env, ctx: ExecutionContext) {
+  async fetch(request: Request, env: Env, ctx: ExecutionContext) {
+    const url = new URL(request.url);
+    if (!url.pathname.startsWith("/api/") && env.ASSETS) {
+      const assetResp = await env.ASSETS.fetch(request);
+      if (assetResp.status !== 404) return assetResp;
+    }
+
     const storage = new D1StorageAdapter(env.DB);
     const vector = env.VECTORIZE && env.AI ? new CloudflareVectorAdapter(env.VECTORIZE, env.AI) : undefined;
-    const bootstrapTokens = env.BOOTSTRAP_TOKEN
-      ? { [env.BOOTSTRAP_TOKEN]: { agentId: "owner-bootstrap", role: "admin" as const } }
-      : undefined;
+    const bootstrapTokens: Record<string, { agentId: string; role: "read" | "write" | "admin" }> = {};
+    if (env.BOOTSTRAP_TOKEN) {
+      bootstrapTokens[env.BOOTSTRAP_TOKEN] = { agentId: "owner-bootstrap", role: "admin" };
+    }
+    if (env.BOOTSTRAP_READ_TOKEN) {
+      bootstrapTokens[env.BOOTSTRAP_READ_TOKEN] = { agentId: "demo-visitor", role: "read" };
+    }
 
     const app = createSupernoteApp({
       storage,
@@ -80,7 +92,7 @@ export default {
       buildSha: env.BUILD_SHA,
       deployedAt: env.DEPLOYED_AT,
       readOnlyDemo: env.READ_ONLY_DEMO === "true",
-      bootstrapTokens,
+      bootstrapTokens: Object.keys(bootstrapTokens).length > 0 ? bootstrapTokens : undefined,
     });
     return app.fetch(request, env, ctx);
   },

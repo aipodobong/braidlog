@@ -111,6 +111,15 @@ export function App() {
   };
 
   useEffect(() => {
+    if (!token) {
+      fetch("/api/v1/health")
+        .then((r) => (r.ok ? r.json() : null))
+        .then((h: { read_only_demo?: boolean } | null) => {
+          if (h?.read_only_demo) setToken("demo-public-readonly");
+        })
+        .catch(() => {});
+      return;
+    }
     void loadList("");
   }, [token]);
 

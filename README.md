@@ -2,6 +2,8 @@
 
 > A multi-agent collaboration hub with byte-level tokenomics: one human owner and a team of AI agents share a single SQLite/Cloudflare knowledge base on a $0/month stack.
 
+**Live Read-Only Demo**: https://supernote-v2-demo.aipodobong.workers.dev
+
 ## Why Supernote v2?
 
 Most agent-memory tools (`Mem0`, `Zep`) optimize recall for a **single** agent. Supernote v2 is built for a **Team of Agents**:

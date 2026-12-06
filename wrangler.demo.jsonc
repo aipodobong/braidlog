@@ -1,0 +1,25 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "supernote-v2-demo",
+  "main": "src/worker.ts",
+  "compatibility_date": "2025-05-01",
+  "compatibility_flags": ["nodejs_compat"],
+  "placement": { "mode": "smart" },
+  "assets": {
+    "directory": "./dist-web",
+    "binding": "ASSETS"
+  },
+  "vars": {
+    "BUILD_SHA": "v2.0.0-demo",
+    "READ_ONLY_DEMO": "true",
+    "BOOTSTRAP_READ_TOKEN": "demo-public-readonly"
+  },
+  "d1_databases": [
+    {
+      "binding": "DB",
+      "database_name": "supernote-v2-demo",
+      "database_id": "4f09227f-18dc-46fc-96ec-2994ab858d88"
+    }
+  ],
+  "ai": { "binding": "AI" }
+}

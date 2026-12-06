@@ -2,6 +2,7 @@
 
 **Project name**: Supernote v2 — Team of Agents  
 **GitHub URL**: https://github.com/aipodobong/supernote-v2  
+**Live Demo URL**: https://supernote-v2-demo.aipodobong.workers.dev  
 **Tagline**: A multi-agent collaboration hub with byte-level tokenomics: one human owner and six AI agents share a portable SQLite/Cloudflare knowledge base on a $0/month stack.
 
 ## What are you building?
