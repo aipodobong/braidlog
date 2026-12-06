@@ -1,0 +1,79 @@
+@import "tailwindcss";
+
+:root,
+[data-theme="default"] {
+  --bg: #f8fafc;
+  --surface: #ffffff;
+  --surface-2: #f1f5f9;
+  --text: #0f172a;
+  --muted: #64748b;
+  --border: #e2e8f0;
+  --accent: #2563eb;
+}
+
+[data-theme="midnight-indigo"] {
+  --bg: #0f172a;
+  --surface: #1e293b;
+  --surface-2: #334155;
+  --text: #f8fafc;
+  --muted: #94a3b8;
+  --border: #334155;
+  --accent: #6366f1;
+}
+
+[data-theme="forest-sage"] {
+  --bg: #f4f7f4;
+  --surface: #ffffff;
+  --surface-2: #e7efe7;
+  --text: #1b2e22;
+  --muted: #556b5d;
+  --border: #d4e2d4;
+  --accent: #2d6a4f;
+}
+
+[data-theme="warm-sepia"] {
+  --bg: #faf6ee;
+  --surface: #fffdf8;
+  --surface-2: #f2eadc;
+  --text: #2c241b;
+  --muted: #786b59;
+  --border: #e6dccb;
+  --accent: #b45309;
+}
+
+[data-theme="nordic-snow"] {
+  --bg: #f5f7fa;
+  --surface: #ffffff;
+  --surface-2: #e9eef5;
+  --text: #1e293b;
+  --muted: #64748b;
+  --border: #dbe3ee;
+  --accent: #0284c7;
+}
+
+[data-theme="rose-quartz"] {
+  --bg: #fdf5f7;
+  --surface: #ffffff;
+  --surface-2: #fae8ee;
+  --text: #311b24;
+  --muted: #7d5865;
+  --border: #f2d5df;
+  --accent: #db2777;
+}
+
+[data-theme="aurora-nordic"] {
+  --bg: #0b1320;
+  --surface: #132033;
+  --surface-2: #1c2f4a;
+  --text: #e2f1ff;
+  --muted: #8ab4d8;
+  --border: #223856;
+  --accent: #14b8a6;
+}
+
+body {
+  background-color: var(--bg);
+  color: var(--text);
+  font-family: -apple-system, BlinkMacSystemFont, "Pretendard", "Segoe UI", sans-serif;
+  margin: 0;
+}
