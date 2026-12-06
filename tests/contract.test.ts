@@ -32,7 +32,7 @@ const asJson = (r: Response) => r.json() as Promise<any>;
 const H_WRITE = { Authorization: "Bearer tok-write", "Content-Type": "application/json", "X-Agent-Id": "rina-main" };
 const H_READ = { Authorization: "Bearer tok-read", "X-Agent-Id": "muse" };
 
-describe("Supernote v2 Contract Suite (19 checks)", () => {
+describe("Supernote v2 Contract Suite (21 checks)", () => {
   it("1. Health & OpenAPI & 25-line Agent Guide", async () => {
     const { app } = setupTestApp();
     const h = await app.request("/api/v1/health");
@@ -406,5 +406,57 @@ describe("Supernote v2 Contract Suite (19 checks)", () => {
     expect(res.status).toBe(400);
     const cnt = await storage.first<{ c: number }>("SELECT COUNT(*) AS c FROM memos");
     expect(cnt?.c).toBe(0);
+  });
+
+  it("20. Robustness: preserves explicit tags on PATCH/reindex & validates types/frontmatter", async () => {
+    const { app, storage } = setupTestApp();
+    const badTags = await app.request("/api/v1/ingest", {
+      method: "POST",
+      headers: H_WRITE,
+      body: JSON.stringify({ content: "# Test", tags: "notarray" }),
+    });
+    expect(badTags.status).toBe(400);
+
+    const emptyFm = await app.request("/api/v1/ingest", {
+      method: "POST",
+      headers: H_WRITE,
+      body: JSON.stringify({ content: "---\n---" }),
+    });
+    expect(emptyFm.status).toBe(400);
+
+    const created = await asJson(
+      await app.request("/api/v1/ingest", {
+        method: "POST",
+        headers: H_WRITE,
+        body: JSON.stringify({ content: "# Tags\n\nBody", tags: ["explicit-tag"] }),
+      }),
+    );
+    await app.request(`/api/v1/pages/${created.id}/reindex`, { method: "POST", headers: H_WRITE });
+    const row = await storage.first<{ tags_json: string }>("SELECT tags_json FROM memos WHERE id = ?", [created.id]);
+    expect(JSON.parse(row!.tags_json)).toContain("explicit-tag");
+  });
+
+  it("21. Robustness: MCP notifications 202, unknown tool -32602, Windows path blocked", async () => {
+    const { app } = setupTestApp();
+    const notif = await app.request("/api/v1/mcp", {
+      method: "POST",
+      headers: { ...H_READ, "Content-Type": "application/json" },
+      body: JSON.stringify({ jsonrpc: "2.0", method: "notifications/initialized" }),
+    });
+    expect(notif.status).toBe(202);
+
+    const unk = await app.request("/api/v1/mcp", {
+      method: "POST",
+      headers: { ...H_READ, "Content-Type": "application/json" },
+      body: JSON.stringify({ jsonrpc: "2.0", id: 5, method: "tools/call", params: { name: "nope" } }),
+    });
+    expect((await asJson(unk)).error.code).toBe(-32602);
+
+    const winPath = await app.request("/api/v1/import", {
+      method: "POST",
+      headers: H_WRITE,
+      body: JSON.stringify({ files: [{ path: "C:\\bad.md", content: "x" }] }),
+    });
+    expect(winPath.status).toBe(400);
   });
 });

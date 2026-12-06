@@ -185,14 +185,22 @@ export function createSupernoteApp(deps: AppDeps) {
       const ct = c.req.header("content-type") ?? "";
       if (ct.includes("application/json")) {
         try {
-          const body = JSON.parse(rawBody) as { content?: string; toon?: string; tags?: string[] };
-          if (body.toon) {
+          const body = JSON.parse(rawBody) as Record<string, unknown>;
+          if (!body || typeof body !== "object" || Array.isArray(body)) {
+            return c.text(errText("invalid_ingest_payload", 400).body, 400);
+          }
+          if (body.tags !== undefined && (!Array.isArray(body.tags) || !body.tags.every((t) => typeof t === "string"))) {
+            return c.text(errText("invalid_tags", 400).body, 400);
+          }
+          explicitTags = (body.tags as string[] | undefined) ?? [];
+          if (body.toon !== undefined) {
+            if (typeof body.toon !== "string") return c.text(errText("invalid_ingest_payload", 400).body, 400);
             const parsed = parseToonPayload(body.toon);
             content = parsed.content;
-            explicitTags = parsed.tags ?? [];
+            explicitTags = [...explicitTags, ...(parsed.tags ?? [])];
           } else {
-            content = body.content ?? "";
-            explicitTags = body.tags ?? [];
+            if (typeof body.content !== "string") return c.text(errText("invalid_ingest_payload", 400).body, 400);
+            content = body.content;
           }
         } catch {
           return c.text(errText("invalid_json", 400).body, 400);
@@ -429,27 +437,32 @@ export function createSupernoteApp(deps: AppDeps) {
       const nextContent = blocksToMarkdown(blocks);
       const nextVersion = row.version + 1;
       const now = new Date().toISOString();
+      const prevTags: string[] = JSON.parse(row.tags_json || "[]");
+      const mergedTags = [...new Set([...prevTags, ...extractTags(nextContent)])];
 
-      await deps.storage.batch([
-        {
-          sql: "INSERT INTO memo_snapshots (id, memo_id, version, content, reason, actor, created_at) VALUES (?, ?, ?, ?, 'patch', ?, ?)",
-          params: [crypto.randomUUID(), id, row.version, row.content, auth.agentId, now],
-        },
-        {
-          sql: `UPDATE memos SET content = ?, title = ?, summary_l0 = ?, headings_json = ?, tags_json = ?, version = ?, last_actor = ?, updated_at = ? WHERE id = ?`,
-          params: [
-            nextContent,
-            extractTitle(nextContent),
-            extractSummaryL0(nextContent),
-            JSON.stringify(extractHeadingsL1(nextContent)),
-            JSON.stringify(extractTags(nextContent)),
-            nextVersion,
-            auth.agentId,
-            now,
-            id,
-          ],
-        },
-      ]);
+      const upd = await deps.storage.execute(
+        `UPDATE memos SET content = ?, title = ?, summary_l0 = ?, headings_json = ?, tags_json = ?, version = ?, last_actor = ?, updated_at = ?
+         WHERE id = ? AND version = ? AND status != 'trashed'`,
+        [
+          nextContent,
+          extractTitle(nextContent),
+          extractSummaryL0(nextContent),
+          JSON.stringify(extractHeadingsL1(nextContent)),
+          JSON.stringify(mergedTags),
+          nextVersion,
+          auth.agentId,
+          now,
+          id,
+          body.expected_version,
+        ],
+      );
+      if (upd.changes === 0) {
+        return c.text(errText("version_conflict", 409).body, 409);
+      }
+      await deps.storage.execute(
+        "INSERT INTO memo_snapshots (id, memo_id, version, content, reason, actor, created_at) VALUES (?, ?, ?, ?, 'patch', ?, ?)",
+        [crypto.randomUUID(), id, row.version, row.content, auth.agentId, now],
+      );
 
       return c.json({ ok: true, id, version: nextVersion });
     });
@@ -520,7 +533,8 @@ export function createSupernoteApp(deps: AppDeps) {
       const nextTitle = extractTitle(clean);
       const nextL0 = extractSummaryL0(clean);
       const nextHeadings = JSON.stringify(extractHeadingsL1(clean));
-      const nextTags = JSON.stringify(extractTags(clean));
+      const prevTags: string[] = JSON.parse(row.tags_json || "[]");
+      const nextTags = JSON.stringify([...new Set([...prevTags, ...extractTags(clean)])]);
 
       if (nextTitle === row.title && nextL0 === row.summary_l0 && nextHeadings === row.headings_json && nextTags === row.tags_json) {
         return c.json({ ok: true, id, version: row.version, unchanged: 1 });
@@ -605,15 +619,22 @@ export function createSupernoteApp(deps: AppDeps) {
       let imported = 0;
       let skipped = 0;
       const now = new Date().toISOString();
+      let totalBytes = 0;
+      const enc = new TextEncoder();
       const validated: Array<{ clean: string; hash: string }> = [];
       for (const f of body.files) {
+        if (typeof f.path !== "string" || typeof f.content !== "string" || !f.path) {
+          return c.text(errText("invalid_import_file", 400).body, 400);
+        }
+        const fileBytes = enc.encode(f.content).byteLength;
+        totalBytes += fileBytes;
         if (
-          typeof f.path !== "string" ||
-          typeof f.content !== "string" ||
-          !f.path ||
-          /(^|\/)\.\.(\/|$)/.test(f.path) ||
+          /(^|[\\/])\.\.([\\/]|$)/.test(f.path) ||
           f.path.startsWith("/") ||
-          new TextEncoder().encode(f.content).byteLength > 512_000
+          f.path.startsWith("\\") ||
+          /^[A-Za-z]:/.test(f.path) ||
+          fileBytes > 512_000 ||
+          totalBytes > 5_242_880
         ) {
           return c.text(errText("invalid_import_file", 400).body, 400);
         }
@@ -698,8 +719,8 @@ export function createSupernoteApp(deps: AppDeps) {
       const rpc = (await c.req.json().catch(() => null)) as { id?: unknown; method?: string; params?: Record<string, unknown> } | null;
       if (!rpc || !rpc.method) return c.json({ jsonrpc: "2.0", id: null, error: { code: -32600, message: "Invalid Request" } }, 400);
 
-      if (rpc.method === "notifications/initialized") {
-        return c.json({ jsonrpc: "2.0", id: rpc.id ?? null, result: {} });
+      if (rpc.method.startsWith("notifications/")) {
+        return c.body(null, 202);
       }
       if (rpc.method === "initialize") {
         return c.json({
@@ -761,6 +782,7 @@ export function createSupernoteApp(deps: AppDeps) {
           );
           return c.json({ jsonrpc: "2.0", id: rpc.id, result: { content: [{ type: "text", text: JSON.stringify({ ok: true, id, actor: auth.agentId }) }] } });
         }
+        return c.json({ jsonrpc: "2.0", id: rpc.id, error: { code: -32602, message: `Unknown tool: ${name}` } }, 400);
       }
       return c.json({ jsonrpc: "2.0", id: rpc.id, error: { code: -32601, message: "Method not found" } }, 404);
     });

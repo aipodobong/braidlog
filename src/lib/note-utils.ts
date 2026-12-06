@@ -5,7 +5,7 @@ export interface BlockItem {
 }
 
 export function stripFrontmatter(md: string): string {
-  return md.replace(/^---\r?\n[\s\S]*?\r?\n---\r?\n?/, "").trim();
+  return md.replace(/^---\r?\n(?:[\s\S]*?\r?\n)?---(?:\r?\n|$)/, "").trim();
 }
 
 export function extractTitle(md: string): string {
