@@ -33,7 +33,7 @@ const H_WRITE = { Authorization: "Bearer tok-write", "Content-Type": "applicatio
 const H_READ = { Authorization: "Bearer tok-read", "X-Agent-Id": "muse" };
 
 describe("Supernote v2 Contract Suite (24 checks)", () => {
-  it("1. Health & OpenAPI & 25-line Agent Guide", async () => {
+  it("1. Health & OpenAPI & 16-line Agent Guide", async () => {
     const { app } = setupTestApp();
     const h = await app.request("/api/v1/health");
     expect(h.status).toBe(200);
@@ -562,5 +562,11 @@ describe("Supernote v2 Contract Suite (24 checks)", () => {
     });
     expect(patchRes.status).toBe(200);
     expect(upserts.length).toBe(2);
+
+    // Also trigger reindex after changing title directly to verify reindex syncs VectorAdapter
+    await storage.execute("UPDATE memos SET content = '# Vec Reindexed\n\nNew body' WHERE id = ?", [created.id]);
+    const reindexRes = await app.request(`/api/v1/pages/${created.id}/reindex`, { method: "POST", headers: H_WRITE });
+    expect(reindexRes.status).toBe(200);
+    expect(upserts.length).toBe(3);
   });
 });

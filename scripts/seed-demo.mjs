@@ -8,7 +8,7 @@ const token = process.env.V2_TOKEN ?? "dev-token-change-me";
 
 const DEMO_NOTES = [
   "# Team of Agents — Architecture Overview\n\nSix AI agents share one SQLite knowledge hub with scoped tokens and byte-level telemetry. See [[Tokenomics Benchmark]].",
-  "# Tokenomics Benchmark\n\n- Supernote v2 search: **1.2–2.0 KB** (~1.8 KB avg)\n- Notion API search (10 notes): **~29.9 KB**\n- Result: **~15x–17x fewer tokens** per agent turn.",
+  "# Tokenomics Benchmark\n\n- Supernote v2 search (`npm run bench`, 10-note fixture): **1,293 B (3 notes)** / **4,143 B (10 notes)**\n- Layered reads (10 notes): L0 summary **3,441 B** / L1 outline **2,972 B** / Full **6,243 B**\n- Prior Notion API search (10 notes): **~29.9 KB**",
   "# Temporal Knowledge Graph\n\nSingle-cardinality facts (`price`, `status`) automatically supersede prior values via `superseded_by` while preserving `as_of` history.",
 ];
 

@@ -616,7 +616,15 @@ export function createSupernoteApp(deps: AppDeps) {
       const authErr = await authenticate(c, true);
       if (authErr) return authErr;
       const auth = c.get("auth");
-      const body = (await c.req.json().catch(() => null)) as {
+      const contentLen = Number(c.req.header("content-length") ?? "0");
+      if (Number.isFinite(contentLen) && contentLen > 6_291_456) {
+        return c.text("ERR|import_payload_too_large", 413);
+      }
+      const rawImport = await c.req.text();
+      if (new TextEncoder().encode(rawImport).byteLength > 6_291_456) {
+        return c.text("ERR|import_payload_too_large", 413);
+      }
+      let body: {
         files?: Array<{
           id?: string;
           path: string;
@@ -628,7 +636,12 @@ export function createSupernoteApp(deps: AppDeps) {
           comments?: Array<{ id?: string; content: string; author?: string; created_at?: string; updated_at?: string }>;
         }>;
         edges?: Array<{ src: string; rel: string; dst: string; cardinality?: "single" | "multi"; memo_id?: string; valid_from?: string; valid_until?: string }>;
-      } | null;
+      } | null = null;
+      try {
+        body = JSON.parse(rawImport);
+      } catch {
+        return c.text(errText("invalid_json", 400).body, 400);
+      }
       if (!body || !Array.isArray(body.files)) return c.text(errText("invalid_import_payload", 400).body, 400);
       if (body.files.length > 200) return c.text(errText("import_too_many_files", 400).body, 400);
 
@@ -791,7 +804,16 @@ export function createSupernoteApp(deps: AppDeps) {
     app.post(`${prefix}/mcp`, async (c) => {
       const authErr = await authenticate(c, false);
       if (authErr) return authErr;
-      const rpc = (await c.req.json().catch(() => null)) as { id?: unknown; method?: string; params?: Record<string, unknown> } | null;
+      const rawMcp = await c.req.text();
+      if (new TextEncoder().encode(rawMcp).byteLength > 1_048_576) {
+        return c.text("ERR|mcp_payload_too_large", 413);
+      }
+      let rpc: { id?: unknown; method?: string; params?: Record<string, unknown> } | null = null;
+      try {
+        rpc = JSON.parse(rawMcp);
+      } catch {
+        rpc = null;
+      }
       if (!rpc || !rpc.method) return c.json({ jsonrpc: "2.0", id: null, error: { code: -32600, message: "Invalid Request" } }, 400);
 
       if (rpc.method.startsWith("notifications/")) {

@@ -31,8 +31,20 @@ while (true) {
     headers: { Authorization: `Bearer ${v1Token}` },
   });
   if (!res.ok) throw new Error(`v1 query failed: ${res.status}`);
-  const data = await res.json();
-  const items = data.items ?? [];
+  const rawQuery = await res.text();
+  let items = [];
+  if (rawQuery.trimStart().startsWith("{")) {
+    const data = JSON.parse(rawQuery);
+    items = data.items ?? [];
+  } else {
+    // Parse v1 TOON line format: id|...
+    items = rawQuery
+      .split("\n")
+      .map((l) => l.trim())
+      .filter((l) => l && !l.startsWith("#") && l.includes("|"))
+      .map((l) => ({ id: l.split("|")[0].trim() }))
+      .filter((x) => x.id && x.id !== "id");
+  }
   if (items.length === 0) break;
 
   const files = [];
@@ -64,13 +76,17 @@ while (true) {
     if (gr?.ok) {
       const gd = await gr.json();
       for (const e of gd.edges ?? []) {
-        const key = `${e.src_id}|${e.rel}|${e.dst_id}|${e.valid_from ?? ""}`;
+        const src = e.src_id ?? e.from_id;
+        const rel = e.rel ?? e.relation_type;
+        const dst = e.dst_id ?? e.to_id;
+        if (!src || !rel || !dst) continue;
+        const key = `${src}|${rel}|${dst}|${e.valid_from ?? ""}`;
         if (seenEdges.has(key)) continue;
         seenEdges.add(key);
         edges.push({
-          src: e.src_id,
-          rel: e.rel,
-          dst: e.dst_id,
+          src,
+          rel,
+          dst,
           cardinality: e.cardinality,
           memo_id: id,
           valid_from: e.valid_from,
