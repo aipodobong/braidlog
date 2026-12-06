@@ -1,0 +1,725 @@
+import { OpenAPIHono, createRoute, z } from "@hono/zod-openapi";
+import type { AiAdapter, StorageAdapter, VectorAdapter } from "./storage/adapter.js";
+import {
+  blocksToMarkdown,
+  buildStoreZip,
+  extractHeadingsL1,
+  extractSummaryL0,
+  extractTags,
+  extractTitle,
+  markdownToBlocks,
+  parseToonPayload,
+  sha256Hex,
+  stripFrontmatter,
+} from "./lib/note-utils.js";
+
+export interface AppDeps {
+  storage: StorageAdapter;
+  vector?: VectorAdapter;
+  ai?: AiAdapter;
+  buildSha?: string;
+  deployedAt?: string;
+  readOnlyDemo?: boolean;
+  /** Optional static token map for single-owner/dev mode when agent_tokens table is empty. */
+  bootstrapTokens?: Record<string, { agentId: string; role: "read" | "write" | "admin" }>;
+}
+
+interface MemoRow {
+  id: string;
+  content: string;
+  title: string;
+  summary_l0: string;
+  headings_json: string;
+  tags_json: string;
+  version: number;
+  last_actor: string;
+  status: string;
+  ingest_hash: string | null;
+  deleted_at: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+interface AuthIdentity {
+  agentId: string;
+  role: "read" | "write" | "admin";
+}
+
+type Variables = {
+  auth: AuthIdentity;
+};
+
+const AGENT_GUIDE_25_LINES = [
+  "# Supernote v2 — Team of Agents Guide",
+  "1. Read cheap first: GET /api/v1/query?q=...&limit=5 returns 200-char L0 summaries.",
+  "2. Layered page read: ?view=summary (L0) -> ?view=outline (L1) -> full (ETag/304).",
+  "3. Always send X-Agent-Id header so per-agent tokenomics stay accurate.",
+  "4. Ingest JSON or compact TOON (`@agent|tag1,tag2|markdown`) via POST /api/v1/ingest.",
+  "5. Deduplication: repeated identical ingest content returns existing memo (dedup=1).",
+  "6. Edits: PATCH /api/v1/pages/:id/blocks requires expected_version (optimistic lock).",
+  "7. Soft-delete only: DELETE /api/v1/pages/:id archives to trash; ?hard=true returns 403.",
+  "8. Restore anytime: POST /api/v1/pages/:id/restore brings trashed notes back.",
+  "9. Semantic fallback: query runs FTS5 -> VectorAdapter -> AI synonym OR expansion.",
+  "10. Temporal graph: POST /api/v1/graph/sync with single/multi cardinality & valid_until.",
+  "11. MCP endpoint: POST /api/v1/mcp (initialize, tools/list, tools/call).",
+  "12. OpenAPI spec: GET /api/v1/openapi.json.",
+  "13. Bulk import: POST /api/v1/import (markdown/Obsidian/Notion files).",
+  "14. Full backup: GET /api/v1/export/obsidian returns uncompressed ZIP.",
+  "15. Errors follow `ERR|<code>` (e.g. ERR|unauthorized, ERR|version_conflict).",
+].join("\n");
+
+function errText(code: string, status: 400 | 401 | 403 | 404 | 409 | 500) {
+  return { body: `ERR|${code}`, status };
+}
+
+export function createSupernoteApp(deps: AppDeps) {
+  const app = new OpenAPIHono<{ Variables: Variables }>();
+
+  // Per-agent byte telemetry middleware for /api/* and /api/v1/*
+  app.use("/api/*", async (c, next) => {
+    const reqBytes = Number(c.req.header("content-length") ?? 0);
+    await next();
+    const path = c.req.path;
+    if (path.endsWith("/health") || path.endsWith("/openapi.json")) return;
+    const auth = c.get("auth") as AuthIdentity | undefined;
+    const agentId = auth?.agentId ?? c.req.header("x-agent-id") ?? "anonymous";
+    const cloned = c.res.clone();
+    const resText = await cloned.text().catch(() => "");
+    const resBytes = new TextEncoder().encode(resText).byteLength;
+    try {
+      await deps.storage.execute(
+        `INSERT INTO agent_api_stats (agent_id, endpoint, method, status, req_bytes, res_bytes, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?)`,
+        [agentId, path, c.req.method, c.res.status, reqBytes, resBytes, new Date().toISOString()],
+      );
+    } catch {
+      // telemetry must never break API responses
+    }
+  });
+
+  // Auth middleware for protected routes
+  async function authenticate(c: { req: { header: (k: string) => string | undefined }; set: (k: "auth", v: AuthIdentity) => void }, needWrite = false): Promise<Response | null> {
+    if (deps.readOnlyDemo && needWrite) {
+      return c instanceof Object ? new Response("ERR|demo_read_only", { status: 403 }) : null;
+    }
+    const rawAuth = c.req.header("authorization") ?? "";
+    const token = rawAuth.startsWith("Bearer ") ? rawAuth.slice(7).trim() : "";
+    if (!token) {
+      return new Response("ERR|unauthorized", { status: 401 });
+    }
+    const headerActor = c.req.header("x-agent-id")?.trim();
+    if (deps.bootstrapTokens?.[token]) {
+      const entry = deps.bootstrapTokens[token];
+      if (needWrite && entry.role === "read") {
+        return new Response("ERR|forbidden_read_only_token", { status: 403 });
+      }
+      c.set("auth", { agentId: headerActor || entry.agentId, role: entry.role });
+      return null;
+    }
+    const hash = await sha256Hex(token);
+    const row = await deps.storage.first<{ agent_id: string; role: "read" | "write" | "admin" }>(
+      "SELECT agent_id, role FROM agent_tokens WHERE token_hash = ?",
+      [hash],
+    );
+    if (!row) {
+      return new Response("ERR|unauthorized", { status: 401 });
+    }
+    if (needWrite && row.role === "read") {
+      return new Response("ERR|forbidden_read_only_token", { status: 403 });
+    }
+    c.set("auth", { agentId: headerActor || row.agent_id, role: row.role });
+    return null;
+  }
+
+  function registerApiRoutes(prefix: "/api/v1" | "/api") {
+    // 1. Health
+    const healthRoute = createRoute({
+      method: "get",
+      path: `${prefix}/health`,
+      responses: {
+        200: {
+          description: "Health & build metadata",
+          content: {
+            "application/json": {
+              schema: z.object({
+                ok: z.boolean(),
+                build_sha: z.string(),
+                deployed_at: z.string(),
+                read_only_demo: z.boolean(),
+              }),
+            },
+          },
+        },
+      },
+    });
+    app.openapi(healthRoute, (c) =>
+      c.json({
+        ok: true,
+        build_sha: deps.buildSha ?? "dev",
+        deployed_at: deps.deployedAt ?? new Date().toISOString(),
+        read_only_demo: Boolean(deps.readOnlyDemo),
+      }),
+    );
+
+    // 2. Agent Guide
+    app.get(`${prefix}/agent/guide`, (c) => c.text(AGENT_GUIDE_25_LINES));
+
+    // 3. Ingest
+    app.post(`${prefix}/ingest`, async (c) => {
+      const authErr = await authenticate(c, true);
+      if (authErr) return authErr;
+      const auth = c.get("auth");
+      const rawBody = await c.req.text();
+      let content = "";
+      let explicitTags: string[] = [];
+      let actor = auth.agentId;
+
+      const ct = c.req.header("content-type") ?? "";
+      if (ct.includes("application/json")) {
+        try {
+          const body = JSON.parse(rawBody) as { content?: string; toon?: string; tags?: string[] };
+          if (body.toon) {
+            const parsed = parseToonPayload(body.toon);
+            content = parsed.content;
+            explicitTags = parsed.tags ?? [];
+            if (parsed.actor) actor = parsed.actor;
+          } else {
+            content = body.content ?? "";
+            explicitTags = body.tags ?? [];
+          }
+        } catch {
+          return c.text(errText("invalid_json", 400).body, 400);
+        }
+      } else {
+        const parsed = parseToonPayload(rawBody);
+        content = parsed.content;
+        explicitTags = parsed.tags ?? [];
+        if (parsed.actor) actor = parsed.actor;
+      }
+
+      const cleanContent = stripFrontmatter(content);
+      if (!cleanContent) {
+        return c.text(errText("empty_content", 400).body, 400);
+      }
+
+      const ingestHash = await sha256Hex(cleanContent);
+      const existing = await deps.storage.first<{ id: string; version: number }>(
+        "SELECT id, version FROM memos WHERE ingest_hash = ?",
+        [ingestHash],
+      );
+      if (existing) {
+        return c.json({ ok: true, id: existing.id, version: existing.version, dedup: 1 });
+      }
+
+      const id = crypto.randomUUID();
+      const now = new Date().toISOString();
+      const title = extractTitle(cleanContent);
+      const summaryL0 = extractSummaryL0(cleanContent);
+      const headings = extractHeadingsL1(cleanContent);
+      const tags = [...new Set([...explicitTags, ...extractTags(cleanContent)])];
+
+      try {
+        await deps.storage.execute(
+          `INSERT INTO memos (id, content, title, summary_l0, headings_json, tags_json, version, last_actor, status, ingest_hash, created_at, updated_at)
+           VALUES (?, ?, ?, ?, ?, ?, 1, ?, 'normal', ?, ?, ?)`,
+          [id, cleanContent, title, summaryL0, JSON.stringify(headings), JSON.stringify(tags), actor, ingestHash, now, now],
+        );
+      } catch {
+        const race = await deps.storage.first<{ id: string; version: number }>(
+          "SELECT id, version FROM memos WHERE ingest_hash = ?",
+          [ingestHash],
+        );
+        if (race) return c.json({ ok: true, id: race.id, version: race.version, dedup: 1 });
+        return c.text(errText("ingest_failed", 500).body, 500);
+      }
+
+      if (deps.vector) {
+        await deps.vector.upsert(id, `${title}\n${summaryL0}\n${cleanContent.slice(0, 2000)}`, { title }).catch(() => {});
+      }
+      return c.json({ ok: true, id, version: 1, dedup: 0 }, 201);
+    });
+
+    // 4. Query (FTS5 -> Vector -> AI synonym OR fallback)
+    app.get(`${prefix}/query`, async (c) => {
+      const authErr = await authenticate(c, false);
+      if (authErr) return authErr;
+
+      const q = (c.req.query("q") ?? "").trim();
+      const limit = Math.min(Math.max(Number(c.req.query("limit") ?? 10) || 10, 1), 50);
+      const offset = Math.max(Number(c.req.query("offset") ?? 0) || 0, 0);
+
+      if (!q) {
+        const [cntRows, items] = (await deps.storage.batch([
+          { sql: "SELECT COUNT(*) AS cnt FROM memos WHERE status = 'normal'", params: [] },
+          {
+            sql: "SELECT id, title, summary_l0, tags_json, version, last_actor, updated_at FROM memos WHERE status = 'normal' ORDER BY updated_at DESC LIMIT ? OFFSET ?",
+            params: [limit, offset],
+          },
+        ])) as [Array<{ cnt: number }>, Array<Record<string, unknown>>];
+        return c.json({ ok: true, mode: "list", total: cntRows[0]?.cnt ?? 0, limit, offset, items });
+      }
+
+      const tokens = q
+        .split(/\s+/)
+        .map((t) => t.replace(/["'*()]/g, "").trim())
+        .filter(Boolean);
+
+      // Step 1: FTS5 unicode61 / LIKE safe instr()
+      let items: Array<Record<string, unknown>> = [];
+      let total = 0;
+      let mode = "keyword";
+
+      if (tokens.length > 0) {
+        const ftsExpr = tokens.map((t) => `"${t}"*`).join(" AND ");
+        try {
+          const ftsRows = await deps.storage.query<Record<string, unknown>>(
+            `SELECT m.id, m.title, m.summary_l0, m.tags_json, m.version, m.last_actor, m.updated_at
+             FROM memos_fts f
+             JOIN memos m ON m.id = f.memo_id
+             WHERE memos_fts MATCH ? AND m.status = 'normal'
+             ORDER BY bm25(memos_fts)
+             LIMIT ? OFFSET ?`,
+            [ftsExpr, limit, offset],
+          );
+          if (ftsRows.length > 0) {
+            items = ftsRows;
+            total = ftsRows.length;
+            mode = "fts";
+          }
+        } catch {
+          // fallback to instr()
+        }
+      }
+
+      if (items.length === 0 && tokens.length > 0) {
+        const where = tokens.map(() => "(instr(lower(content), lower(?)) > 0 OR instr(lower(title), lower(?)) > 0)").join(" AND ");
+        const params = tokens.flatMap((t) => [t, t]);
+        const [cntRows, listRows] = (await deps.storage.batch([
+          { sql: `SELECT COUNT(*) AS cnt FROM memos WHERE status = 'normal' AND ${where}`, params },
+          {
+            sql: `SELECT id, title, summary_l0, tags_json, version, last_actor, updated_at FROM memos WHERE status = 'normal' AND ${where} ORDER BY updated_at DESC LIMIT ? OFFSET ?`,
+            params: [...params, limit, offset],
+          },
+        ])) as [Array<{ cnt: number }>, Array<Record<string, unknown>>];
+        items = listRows;
+        total = cntRows[0]?.cnt ?? 0;
+      }
+
+      // Step 2: VectorAdapter fallback
+      if (items.length === 0 && deps.vector) {
+        const matches = await deps.vector.search(q, limit).catch(() => []);
+        if (matches.length > 0) {
+          const ids = matches.map((m) => m.id);
+          const ph = ids.map(() => "?").join(",");
+          items = await deps.storage.query<Record<string, unknown>>(
+            `SELECT id, title, summary_l0, tags_json, version, last_actor, updated_at FROM memos WHERE status = 'normal' AND id IN (${ph})`,
+            ids,
+          );
+          total = items.length;
+          mode = "semantic";
+        }
+      }
+
+      // Step 3: AI synonym expansion OR fallback
+      if (items.length === 0 && deps.ai) {
+        const synonyms = await deps.ai.expandQuery(q).catch(() => []);
+        if (synonyms.length > 0) {
+          const where = synonyms.map(() => "(instr(lower(content), lower(?)) > 0 OR instr(lower(title), lower(?)) > 0)").join(" OR ");
+          const params = synonyms.flatMap((s) => [s, s]);
+          items = await deps.storage.query<Record<string, unknown>>(
+            `SELECT id, title, summary_l0, tags_json, version, last_actor, updated_at FROM memos WHERE status = 'normal' AND (${where}) ORDER BY updated_at DESC LIMIT ?`,
+            [...params, limit],
+          );
+          total = items.length;
+          mode = "semantic";
+        }
+      }
+
+      return c.json({ ok: true, mode, total, limit, offset, items });
+    });
+
+    // 5. Read Page (ETag/304, view=summary|outline|full, include=content_md|blocks|all)
+    app.get(`${prefix}/pages/:id`, async (c) => {
+      const authErr = await authenticate(c, false);
+      if (authErr) return authErr;
+
+      const id = c.req.param("id");
+      const reason = c.req.query("reason");
+      const row = await deps.storage.first<MemoRow>("SELECT * FROM memos WHERE id = ?", [id]);
+      if (!row || (row.status === "trashed" && reason !== "delete")) {
+        return c.text(errText("page_not_found", 404).body, 404);
+      }
+
+      const etag = `"v${row.version}-${row.updated_at}"`;
+      if (c.req.header("if-none-match") === etag) {
+        return c.body(null, 304);
+      }
+      c.header("ETag", etag);
+
+      const view = c.req.query("view") ?? "full";
+      if (view === "summary") {
+        return c.json({ id: row.id, title: row.title, summary_l0: row.summary_l0, version: row.version, last_actor: row.last_actor });
+      }
+      if (view === "outline") {
+        return c.json({ id: row.id, title: row.title, headings: JSON.parse(row.headings_json || "[]"), version: row.version });
+      }
+
+      const include = c.req.query("include") ?? "content_md";
+      const res: Record<string, unknown> = {
+        id: row.id,
+        title: row.title,
+        version: row.version,
+        last_actor: row.last_actor,
+        status: row.status,
+        updated_at: row.updated_at,
+      };
+      if (include === "content_md" || include === "all") res.content_md = row.content;
+      if (include === "blocks" || include === "all") res.blocks = markdownToBlocks(row.content);
+      return c.json(res);
+    });
+
+    // 6. Patch Blocks (optimistic locking)
+    app.patch(`${prefix}/pages/:id/blocks`, async (c) => {
+      const authErr = await authenticate(c, true);
+      if (authErr) return authErr;
+      const auth = c.get("auth");
+      const id = c.req.param("id");
+      const row = await deps.storage.first<MemoRow>("SELECT * FROM memos WHERE id = ? AND status != 'trashed'", [id]);
+      if (!row) return c.text(errText("page_not_found", 404).body, 404);
+
+      const body = (await c.req.json().catch(() => null)) as {
+        expected_version?: number;
+        ops?: Array<{ op: "replace" | "insert" | "delete"; target: string; position?: "before" | "after"; text?: string }>;
+      } | null;
+      if (!body || typeof body.expected_version !== "number" || !Array.isArray(body.ops)) {
+        return c.text(errText("invalid_patch_payload", 400).body, 400);
+      }
+      if (body.expected_version !== row.version) {
+        return c.text(errText("version_conflict", 409).body, 409);
+      }
+
+      const blocks = markdownToBlocks(row.content);
+      for (const op of body.ops) {
+        const idx = blocks.findIndex((b) => b.id === op.target);
+        if (idx === -1) return c.text(errText("invalid_target", 400).body, 400);
+        if (op.op === "replace") {
+          blocks[idx] = { ...blocks[idx], text: op.text ?? "" };
+        } else if (op.op === "delete") {
+          blocks.splice(idx, 1);
+        } else if (op.op === "insert") {
+          const newBlocks = markdownToBlocks(op.text ?? "");
+          const pos = op.position === "before" ? idx : idx + 1;
+          blocks.splice(pos, 0, ...newBlocks);
+        }
+      }
+
+      const nextContent = blocksToMarkdown(blocks);
+      const nextVersion = row.version + 1;
+      const now = new Date().toISOString();
+
+      await deps.storage.batch([
+        {
+          sql: "INSERT INTO memo_snapshots (id, memo_id, version, content, reason, actor, created_at) VALUES (?, ?, ?, ?, 'patch', ?, ?)",
+          params: [crypto.randomUUID(), id, row.version, row.content, auth.agentId, now],
+        },
+        {
+          sql: `UPDATE memos SET content = ?, title = ?, summary_l0 = ?, headings_json = ?, tags_json = ?, version = ?, last_actor = ?, updated_at = ? WHERE id = ?`,
+          params: [
+            nextContent,
+            extractTitle(nextContent),
+            extractSummaryL0(nextContent),
+            JSON.stringify(extractHeadingsL1(nextContent)),
+            JSON.stringify(extractTags(nextContent)),
+            nextVersion,
+            auth.agentId,
+            now,
+            id,
+          ],
+        },
+      ]);
+
+      return c.json({ ok: true, id, version: nextVersion });
+    });
+
+    // 7. Soft Delete (?hard=true forbidden) & Restore
+    app.delete(`${prefix}/pages/:id`, async (c) => {
+      const authErr = await authenticate(c, true);
+      if (authErr) return authErr;
+      if (c.req.query("hard") === "true") {
+        return c.text(errText("hard_delete_forbidden", 403).body, 403);
+      }
+      const auth = c.get("auth");
+      const id = c.req.param("id");
+      const row = await deps.storage.first<MemoRow>("SELECT * FROM memos WHERE id = ? AND status != 'trashed'", [id]);
+      if (!row) return c.text(errText("page_not_found", 404).body, 404);
+
+      const now = new Date().toISOString();
+      await deps.storage.batch([
+        {
+          sql: "INSERT INTO memo_snapshots (id, memo_id, version, content, reason, actor, created_at) VALUES (?, ?, ?, ?, 'delete', ?, ?)",
+          params: [crypto.randomUUID(), id, row.version, row.content, auth.agentId, now],
+        },
+        {
+          sql: "UPDATE memos SET status = 'trashed', deleted_at = ?, last_actor = ?, updated_at = ? WHERE id = ?",
+          params: [now, auth.agentId, now, id],
+        },
+      ]);
+      return c.json({ ok: true, id, status: "trashed" });
+    });
+
+    app.post(`${prefix}/pages/:id/restore`, async (c) => {
+      const authErr = await authenticate(c, true);
+      if (authErr) return authErr;
+      const auth = c.get("auth");
+      const id = c.req.param("id");
+      const row = await deps.storage.first<MemoRow>("SELECT * FROM memos WHERE id = ? AND status = 'trashed'", [id]);
+      if (!row) return c.text(errText("trashed_page_not_found", 404).body, 404);
+
+      const now = new Date().toISOString();
+      await deps.storage.execute(
+        "UPDATE memos SET status = 'normal', deleted_at = NULL, last_actor = ?, updated_at = ? WHERE id = ?",
+        [auth.agentId, now, id],
+      );
+      return c.json({ ok: true, id, status: "normal" });
+    });
+
+    // 8. Reindex (skip snapshot when unchanged)
+    app.post(`${prefix}/pages/:id/reindex`, async (c) => {
+      const authErr = await authenticate(c, true);
+      if (authErr) return authErr;
+      const id = c.req.param("id");
+      const row = await deps.storage.first<MemoRow>("SELECT * FROM memos WHERE id = ? AND status = 'normal'", [id]);
+      if (!row) return c.text(errText("page_not_found", 404).body, 404);
+
+      const clean = stripFrontmatter(row.content);
+      const nextTitle = extractTitle(clean);
+      const nextL0 = extractSummaryL0(clean);
+      const nextHeadings = JSON.stringify(extractHeadingsL1(clean));
+      const nextTags = JSON.stringify(extractTags(clean));
+
+      if (nextTitle === row.title && nextL0 === row.summary_l0 && nextHeadings === row.headings_json && nextTags === row.tags_json) {
+        return c.json({ ok: true, id, version: row.version, unchanged: 1 });
+      }
+      const nextVersion = row.version + 1;
+      await deps.storage.execute(
+        "UPDATE memos SET title = ?, summary_l0 = ?, headings_json = ?, tags_json = ?, version = ?, updated_at = ? WHERE id = ?",
+        [nextTitle, nextL0, nextHeadings, nextTags, nextVersion, new Date().toISOString(), id],
+      );
+      return c.json({ ok: true, id, version: nextVersion, unchanged: 0 });
+    });
+
+    // 9. Temporal Knowledge Graph
+    app.post(`${prefix}/graph/sync`, async (c) => {
+      const authErr = await authenticate(c, true);
+      if (authErr) return authErr;
+      const body = (await c.req.json().catch(() => null)) as {
+        edges?: Array<{ src: string; rel: string; dst: string; cardinality?: "single" | "multi"; memo_id?: string; valid_from?: string; valid_until?: string }>;
+      } | null;
+      if (!body || !Array.isArray(body.edges)) return c.text(errText("invalid_graph_payload", 400).body, 400);
+
+      const now = new Date().toISOString();
+      let inserted = 0;
+      for (const e of body.edges) {
+        const card = e.cardinality ?? "single";
+        const newId = crypto.randomUUID();
+        if (card === "single") {
+          await deps.storage.execute(
+            "UPDATE edges SET valid_until = ?, superseded_by = ? WHERE src_id = ? AND rel = ? AND valid_until IS NULL AND superseded_by IS NULL",
+            [now, newId, e.src, e.rel],
+          );
+        }
+        await deps.storage.execute(
+          `INSERT INTO edges (id, src_id, rel, dst_id, cardinality, valid_from, valid_until, superseded_by, memo_id, created_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, NULL, ?, ?)`,
+          [newId, e.src, e.rel, e.dst, card, e.valid_from ?? now, e.valid_until ?? null, e.memo_id ?? null, now],
+        );
+        inserted++;
+      }
+      return c.json({ ok: true, inserted });
+    });
+
+    app.get(`${prefix}/graph/:id`, async (c) => {
+      const authErr = await authenticate(c, false);
+      if (authErr) return authErr;
+      const id = c.req.param("id");
+      const asOf = c.req.query("as_of");
+      const edges = asOf
+        ? await deps.storage.query(
+            "SELECT * FROM edges WHERE (src_id = ? OR dst_id = ?) AND (valid_from IS NULL OR valid_from <= ?) AND (valid_until IS NULL OR valid_until > ?)",
+            [id, id, asOf, asOf],
+          )
+        : await deps.storage.query(
+            "SELECT * FROM edges WHERE (src_id = ? OR dst_id = ?) AND valid_until IS NULL AND superseded_by IS NULL",
+            [id, id],
+          );
+      return c.json({ ok: true, id, edges });
+    });
+
+    // 10. Agent Stats (Tokenomics telemetry)
+    app.get(`${prefix}/agent/stats`, async (c) => {
+      const authErr = await authenticate(c, false);
+      if (authErr) return authErr;
+      const rows = await deps.storage.query(
+        `SELECT agent_id, COUNT(*) AS calls, SUM(req_bytes) AS req_bytes, SUM(res_bytes) AS res_bytes
+         FROM agent_api_stats GROUP BY agent_id ORDER BY calls DESC`,
+      );
+      return c.json({ ok: true, agents: rows });
+    });
+
+    // 11. Bulk Import (Markdown / Obsidian / Notion exports)
+    app.post(`${prefix}/import`, async (c) => {
+      const authErr = await authenticate(c, true);
+      if (authErr) return authErr;
+      const auth = c.get("auth");
+      const body = (await c.req.json().catch(() => null)) as {
+        files?: Array<{ path: string; content: string }>;
+      } | null;
+      if (!body || !Array.isArray(body.files)) return c.text(errText("invalid_import_payload", 400).body, 400);
+
+      let imported = 0;
+      let skipped = 0;
+      const now = new Date().toISOString();
+      for (const f of body.files) {
+        const clean = stripFrontmatter(f.content);
+        if (!clean) {
+          skipped++;
+          continue;
+        }
+        const hash = await sha256Hex(clean);
+        const exists = await deps.storage.first("SELECT id FROM memos WHERE ingest_hash = ?", [hash]);
+        if (exists) {
+          skipped++;
+          continue;
+        }
+        await deps.storage.execute(
+          `INSERT INTO memos (id, content, title, summary_l0, headings_json, tags_json, version, last_actor, status, ingest_hash, created_at, updated_at)
+           VALUES (?, ?, ?, ?, ?, ?, 1, ?, 'normal', ?, ?, ?)`,
+          [
+            crypto.randomUUID(),
+            clean,
+            extractTitle(clean),
+            extractSummaryL0(clean),
+            JSON.stringify(extractHeadingsL1(clean)),
+            JSON.stringify(extractTags(clean)),
+            auth.agentId,
+            hash,
+            now,
+            now,
+          ],
+        );
+        imported++;
+      }
+      return c.json({ ok: true, imported, skipped });
+    });
+
+    // 12. Obsidian ZIP Export
+    app.get(`${prefix}/export/obsidian`, async (c) => {
+      const authErr = await authenticate(c, false);
+      if (authErr) return authErr;
+      const rows = await deps.storage.query<MemoRow>("SELECT id, title, content, created_at FROM memos WHERE status = 'normal'");
+      const enc = new TextEncoder();
+      const zip = buildStoreZip(
+        rows.map((r, i) => ({
+          name: `${String(i + 1).padStart(3, "0")}-${r.title.replace(/[/\\:*?"<>|]/g, "_").slice(0, 40) || r.id}.md`,
+          data: enc.encode(r.content),
+        })),
+      );
+      return new Response(zip, {
+        status: 200,
+        headers: {
+          "Content-Type": "application/zip",
+          "Content-Disposition": 'attachment; filename="supernote-obsidian.zip"',
+        },
+      });
+    });
+
+    // 13. Insights (Grok XAI_API_KEY first, fallback AI / deterministic summary)
+    app.post(`${prefix}/app/insights`, async (c) => {
+      const authErr = await authenticate(c, true);
+      if (authErr) return authErr;
+      const body = (await c.req.json().catch(() => null)) as { content?: string; prompt?: string } | null;
+      const content = body?.content?.trim() ?? "";
+      if (!content) return c.text(errText("empty_content", 400).body, 400);
+
+      if (deps.ai) {
+        const result = await deps.ai.summarize(content, body?.prompt);
+        return c.json({ ok: true, ...result });
+      }
+      return c.json({
+        ok: true,
+        model: "deterministic-l0",
+        summary: `### Summary\n\n${extractSummaryL0(content, 240)}`,
+      });
+    });
+
+    // 14. MCP JSON-RPC 2.0
+    app.post(`${prefix}/mcp`, async (c) => {
+      const authErr = await authenticate(c, false);
+      if (authErr) return authErr;
+      const rpc = (await c.req.json().catch(() => null)) as { id?: unknown; method?: string; params?: Record<string, unknown> } | null;
+      if (!rpc || !rpc.method) return c.json({ jsonrpc: "2.0", id: null, error: { code: -32600, message: "Invalid Request" } }, 400);
+
+      if (rpc.method === "initialize") {
+        return c.json({
+          jsonrpc: "2.0",
+          id: rpc.id,
+          result: { protocolVersion: "2025-03-26", serverInfo: { name: "supernote-v2", version: "2.0.0" }, capabilities: { tools: {} } },
+        });
+      }
+      if (rpc.method === "tools/list") {
+        return c.json({
+          jsonrpc: "2.0",
+          id: rpc.id,
+          result: {
+            tools: [
+              { name: "query_notes", description: "Search notes with L0 summaries", inputSchema: { type: "object", properties: { q: { type: "string" } } } },
+              { name: "read_note", description: "Read note by ID", inputSchema: { type: "object", properties: { id: { type: "string" } }, required: ["id"] } },
+              { name: "ingest_note", description: "Create note", inputSchema: { type: "object", properties: { content: { type: "string" } }, required: ["content"] } },
+            ],
+          },
+        });
+      }
+      if (rpc.method === "tools/call") {
+        const name = String(rpc.params?.name ?? "");
+        const args = (rpc.params?.arguments ?? {}) as Record<string, unknown>;
+        if (name === "query_notes") {
+          const q = String(args.q ?? "");
+          const rows = await deps.storage.query(
+            "SELECT id, title, summary_l0 FROM memos WHERE status = 'normal' AND instr(lower(content), lower(?)) > 0 LIMIT 10",
+            [q],
+          );
+          return c.json({ jsonrpc: "2.0", id: rpc.id, result: { content: [{ type: "text", text: JSON.stringify(rows) }] } });
+        }
+        if (name === "read_note") {
+          const row = await deps.storage.first("SELECT id, title, content, version FROM memos WHERE id = ? AND status = 'normal'", [String(args.id ?? "")]);
+          return c.json({ jsonrpc: "2.0", id: rpc.id, result: { content: [{ type: "text", text: JSON.stringify(row) }] } });
+        }
+        if (name === "ingest_note") {
+          const content = stripFrontmatter(String(args.content ?? ""));
+          const id = crypto.randomUUID();
+          const now = new Date().toISOString();
+          await deps.storage.execute(
+            "INSERT INTO memos (id, content, title, summary_l0, headings_json, tags_json, version, last_actor, status, ingest_hash, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, 1, 'mcp', 'normal', ?, ?, ?)",
+            [id, content, extractTitle(content), extractSummaryL0(content), JSON.stringify(extractHeadingsL1(content)), JSON.stringify(extractTags(content)), await sha256Hex(content), now, now],
+          );
+          return c.json({ jsonrpc: "2.0", id: rpc.id, result: { content: [{ type: "text", text: JSON.stringify({ ok: true, id }) }] } });
+        }
+      }
+      return c.json({ jsonrpc: "2.0", id: rpc.id, error: { code: -32601, message: "Method not found" } }, 404);
+    });
+  }
+
+  registerApiRoutes("/api/v1");
+  registerApiRoutes("/api");
+
+  app.doc("/api/v1/openapi.json", {
+    openapi: "3.1.0",
+    info: {
+      title: "Supernote v2 — Team of Agents API",
+      version: "2.0.0",
+      description: "Multi-agent collaboration hub with byte-level tokenomics and SQLite portability.",
+    },
+  });
+
+  return app;
+}

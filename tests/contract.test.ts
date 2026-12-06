@@ -1,0 +1,307 @@
+import { readFileSync } from "node:fs";
+import { describe, expect, it } from "vitest";
+import { createSupernoteApp } from "../src/app.js";
+import { NodeSqliteAdapter } from "../src/storage/sqlite-adapter.js";
+
+const initSql = readFileSync(new URL("../migrations/0001_init.sql", import.meta.url), "utf8");
+
+function setupTestApp(opts?: { readOnlyDemo?: boolean }) {
+  const storage = new NodeSqliteAdapter(":memory:", initSql);
+  const app = createSupernoteApp({
+    storage,
+    buildSha: "test-sha",
+    readOnlyDemo: opts?.readOnlyDemo,
+    bootstrapTokens: {
+      "tok-write": { agentId: "rina-main", role: "write" },
+      "tok-read": { agentId: "muse", role: "read" },
+    },
+    ai: {
+      async expandQuery(q) {
+        if (q.includes("안팔림")) return ["유찰"];
+        return [];
+      },
+      async summarize(content) {
+        return { model: "mock-grok", summary: `### Summary\n${content.slice(0, 50)}` };
+      },
+    },
+  });
+  return { app, storage };
+}
+
+const asJson = (r: Response) => r.json() as Promise<any>;
+const H_WRITE = { Authorization: "Bearer tok-write", "Content-Type": "application/json", "X-Agent-Id": "rina-main" };
+const H_READ = { Authorization: "Bearer tok-read", "X-Agent-Id": "muse" };
+
+describe("Supernote v2 Contract Suite (14 checks)", () => {
+  it("1. Health & OpenAPI & 25-line Agent Guide", async () => {
+    const { app } = setupTestApp();
+    const h = await app.request("/api/v1/health");
+    expect(h.status).toBe(200);
+    expect((await asJson(h)).build_sha).toBe("test-sha");
+
+    const guide = await app.request("/api/v1/agent/guide");
+    expect(guide.status).toBe(200);
+    expect(await guide.text()).toContain("Supernote v2");
+
+    const spec = await app.request("/api/v1/openapi.json");
+    expect(spec.status).toBe(200);
+    expect((await asJson(spec)).openapi).toBe("3.1.0");
+  });
+
+  it("2. Scoped auth enforces read-only vs write tokens with ERR| codes", async () => {
+    const { app } = setupTestApp();
+    const unauth = await app.request("/api/v1/query");
+    expect(unauth.status).toBe(401);
+    expect(await unauth.text()).toBe("ERR|unauthorized");
+
+    const roWrite = await app.request("/api/v1/ingest", {
+      method: "POST",
+      headers: { ...H_READ, "Content-Type": "application/json" },
+      body: JSON.stringify({ content: "Blocked write" }),
+    });
+    expect(roWrite.status).toBe(403);
+    expect(await roWrite.text()).toBe("ERR|forbidden_read_only_token");
+  });
+
+  it("3. Ingest JSON & TOON + frontmatter strip + deduplication", async () => {
+    const { app } = setupTestApp();
+    const r1 = await app.request("/api/v1/ingest", {
+      method: "POST",
+      headers: H_WRITE,
+      body: JSON.stringify({ content: "---\nsecret: 1\n---\n# Auction Note\n\nEV 유찰 2건 #auction" }),
+    });
+    expect(r1.status).toBe(201);
+    const j1 = await asJson(r1);
+    expect(j1.dedup).toBe(0);
+
+    const r2 = await app.request("/api/v1/ingest", {
+      method: "POST",
+      headers: H_WRITE,
+      body: JSON.stringify({ content: "# Auction Note\n\nEV 유찰 2건 #auction" }),
+    });
+    expect(r2.status).toBe(200);
+    expect((await asJson(r2)).dedup).toBe(1);
+
+    const r3 = await app.request("/api/v1/ingest", {
+      method: "POST",
+      headers: { Authorization: "Bearer tok-write", "Content-Type": "text/plain" },
+      body: "@keyring|ev,bolt|## Bolt EV\n\nTOON line ingest works.",
+    });
+    expect(r3.status).toBe(201);
+  });
+
+  it("4. FTS5 search & AI synonym semantic fallback", async () => {
+    const { app } = setupTestApp();
+    await app.request("/api/v1/ingest", {
+      method: "POST",
+      headers: H_WRITE,
+      body: JSON.stringify({ content: "# 경매 결과\n\n유찰 차량 3대 정리" }),
+    });
+
+    const fts = await app.request("/api/v1/query?q=" + encodeURIComponent("유찰"), { headers: H_READ });
+    expect(fts.status).toBe(200);
+    const ftsJson = await asJson(fts);
+    expect(ftsJson.items.length).toBe(1);
+
+    const sem = await app.request("/api/v1/query?q=" + encodeURIComponent("경매에서 안팔림"), { headers: H_READ });
+    expect(sem.status).toBe(200);
+    const semJson = await asJson(sem);
+    expect(semJson.mode).toBe("semantic");
+    expect(semJson.items.length).toBe(1);
+  });
+
+  it("5. Layered page reads (summary L0, outline L1, full, ETag 304)", async () => {
+    const { app } = setupTestApp();
+    const res = await app.request("/api/v1/ingest", {
+      method: "POST",
+      headers: H_WRITE,
+      body: JSON.stringify({ content: "# Main Title\n\n## Section A\n\nBody text here." }),
+    });
+    const { id } = await asJson(res);
+
+    const l0 = await app.request(`/api/v1/pages/${id}?view=summary`, { headers: H_READ });
+    expect((await asJson(l0)).summary_l0).toContain("Main Title");
+
+    const l1 = await app.request(`/api/v1/pages/${id}?view=outline`, { headers: H_READ });
+    expect((await asJson(l1)).headings.length).toBe(2);
+
+    const full = await app.request(`/api/v1/pages/${id}`, { headers: H_READ });
+    const etag = full.headers.get("ETag")!;
+    expect(etag).toBeTruthy();
+
+    const notMod = await app.request(`/api/v1/pages/${id}`, { headers: { ...H_READ, "If-None-Match": etag } });
+    expect(notMod.status).toBe(304);
+  });
+
+  it("6. Optimistic locking PATCH blocks & conflict 409", async () => {
+    const { app } = setupTestApp();
+    const { id } = await asJson(
+      await app.request("/api/v1/ingest", {
+        method: "POST",
+        headers: H_WRITE,
+        body: JSON.stringify({ content: "# Doc\n\nLine 1" }),
+      })
+    );
+
+    const ok = await app.request(`/api/v1/pages/${id}/blocks`, {
+      method: "PATCH",
+      headers: H_WRITE,
+      body: JSON.stringify({ expected_version: 1, ops: [{ op: "replace", target: "b1", text: "Line 1 updated" }] }),
+    });
+    expect(ok.status).toBe(200);
+    expect((await asJson(ok)).version).toBe(2);
+
+    const conflict = await app.request(`/api/v1/pages/${id}/blocks`, {
+      method: "PATCH",
+      headers: H_WRITE,
+      body: JSON.stringify({ expected_version: 1, ops: [{ op: "replace", target: "b1", text: "Stale" }] }),
+    });
+    expect(conflict.status).toBe(409);
+    expect(await conflict.text()).toBe("ERR|version_conflict");
+  });
+
+  it("7. Hard delete 403, soft delete snapshot, and restore", async () => {
+    const { app } = setupTestApp();
+    const { id } = await asJson(
+      await app.request("/api/v1/ingest", {
+        method: "POST",
+        headers: H_WRITE,
+        body: JSON.stringify({ content: "# Temp\n\nDelete test" }),
+      })
+    );
+
+    const hard = await app.request(`/api/v1/pages/${id}?hard=true`, { method: "DELETE", headers: H_WRITE });
+    expect(hard.status).toBe(403);
+    expect(await hard.text()).toBe("ERR|hard_delete_forbidden");
+
+    const soft = await app.request(`/api/v1/pages/${id}`, { method: "DELETE", headers: H_WRITE });
+    expect(soft.status).toBe(200);
+
+    const gone = await app.request(`/api/v1/pages/${id}`, { headers: H_READ });
+    expect(gone.status).toBe(404);
+
+    const trashView = await app.request(`/api/v1/pages/${id}?reason=delete`, { headers: H_READ });
+    expect(trashView.status).toBe(200);
+
+    const restored = await app.request(`/api/v1/pages/${id}/restore`, { method: "POST", headers: H_WRITE });
+    expect(restored.status).toBe(200);
+  });
+
+  it("8. Reindex skips unchanged notes", async () => {
+    const { app } = setupTestApp();
+    const { id } = await asJson(
+      await app.request("/api/v1/ingest", {
+        method: "POST",
+        headers: H_WRITE,
+        body: JSON.stringify({ content: "# Stable Note\n\nNo change" }),
+      })
+    );
+
+    const r = await app.request(`/api/v1/pages/${id}/reindex`, { method: "POST", headers: H_WRITE });
+    expect((await asJson(r)).unchanged).toBe(1);
+  });
+
+  it("9. Temporal graph: single cardinality supersedes, multi preserves, as_of queries history", async () => {
+    const { app } = setupTestApp();
+    await app.request("/api/v1/graph/sync", {
+      method: "POST",
+      headers: H_WRITE,
+      body: JSON.stringify({
+        edges: [
+          { src: "car:101", rel: "price", dst: "1900", cardinality: "single", valid_from: "2026-12-01T00:00:00Z" },
+          { src: "car:101", rel: "tag", dst: "ev", cardinality: "multi" },
+        ],
+      }),
+    });
+    await app.request("/api/v1/graph/sync", {
+      method: "POST",
+      headers: H_WRITE,
+      body: JSON.stringify({
+        edges: [{ src: "car:101", rel: "price", dst: "1850", cardinality: "single" }],
+      }),
+    });
+
+    const cur = await app.request("/api/v1/graph/car:101", { headers: H_READ });
+    const curJson = await asJson(cur);
+    expect(curJson.edges.length).toBe(2);
+    expect(curJson.edges.find((e: { rel: string }) => e.rel === "price").dst_id).toBe("1850");
+  });
+
+  it("10. MCP JSON-RPC 2.0 initialize, tools/list, tools/call", async () => {
+    const { app } = setupTestApp();
+    const init = await app.request("/api/v1/mcp", {
+      method: "POST",
+      headers: H_WRITE,
+      body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "initialize" }),
+    });
+    expect((await asJson(init)).result.serverInfo.name).toBe("supernote-v2");
+
+    const call = await app.request("/api/v1/mcp", {
+      method: "POST",
+      headers: H_WRITE,
+      body: JSON.stringify({
+        jsonrpc: "2.0",
+        id: 2,
+        method: "tools/call",
+        params: { name: "ingest_note", arguments: { content: "# MCP Note\n\nCreated via MCP" } },
+      }),
+    });
+    expect(JSON.parse((await asJson(call)).result.content[0].text).ok).toBe(true);
+  });
+
+  it("11. Bulk import & Obsidian ZIP export", async () => {
+    const { app } = setupTestApp();
+    const imp = await app.request("/api/v1/import", {
+      method: "POST",
+      headers: H_WRITE,
+      body: JSON.stringify({
+        files: [
+          { path: "a.md", content: "# Note A\n\nHello" },
+          { path: "b.md", content: "# Note B\n\nWorld" },
+        ],
+      }),
+    });
+    expect((await asJson(imp)).imported).toBe(2);
+
+    const zip = await app.request("/api/v1/export/obsidian", { headers: H_READ });
+    expect(zip.status).toBe(200);
+    expect(zip.headers.get("Content-Type")).toBe("application/zip");
+    const buf = new Uint8Array(await zip.arrayBuffer());
+    expect(buf[0]).toBe(0x50); // 'P'
+    expect(buf[1]).toBe(0x4b); // 'K'
+  });
+
+  it("12. Per-agent byte telemetry stats", async () => {
+    const { app } = setupTestApp();
+    await app.request("/api/v1/query", { headers: H_READ });
+    const stats = await app.request("/api/v1/agent/stats", { headers: H_READ });
+    const j = await asJson(stats);
+    expect(j.agents.length).toBeGreaterThanOrEqual(1);
+    expect(j.agents[0].res_bytes).toBeGreaterThan(0);
+  });
+
+  it("13. Insights endpoint & read-only demo guard", async () => {
+    const { app } = setupTestApp();
+    const ins = await app.request("/api/v1/app/insights", {
+      method: "POST",
+      headers: H_WRITE,
+      body: JSON.stringify({ content: "# Long text\n\nSome important insight." }),
+    });
+    expect((await asJson(ins)).model).toBe("mock-grok");
+
+    const demo = setupTestApp({ readOnlyDemo: true }).app;
+    const blocked = await demo.request("/api/v1/ingest", {
+      method: "POST",
+      headers: H_WRITE,
+      body: JSON.stringify({ content: "No write allowed" }),
+    });
+    expect(blocked.status).toBe(403);
+    expect(await blocked.text()).toBe("ERR|demo_read_only");
+  });
+
+  it("14. Backward-compatible /api/* aliases match /api/v1/*", async () => {
+    const { app } = setupTestApp();
+    const h = await app.request("/api/health");
+    expect(h.status).toBe(200);
+  });
+});

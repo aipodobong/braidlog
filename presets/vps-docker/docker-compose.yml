@@ -1,0 +1,18 @@
+services:
+  supernote-v2:
+    image: node:22-alpine
+    working_dir: /app
+    volumes:
+      - .:/app
+      - supernote_data:/data
+    environment:
+      PORT: "8787"
+      SQLITE_PATH: "/data/supernote-v2.db"
+      BOOTSTRAP_TOKEN: "${BOOTSTRAP_TOKEN:-change-me}"
+    ports:
+      - "8787:8787"
+    command: sh -c "npm install --omit=dev && npm run start:node"
+    restart: unless-stopped
+
+volumes:
+  supernote_data:

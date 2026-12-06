@@ -1,0 +1,87 @@
+import { createSupernoteApp } from "./app.js";
+import type { AiAdapter } from "./storage/adapter.js";
+import { CloudflareVectorAdapter, D1StorageAdapter } from "./storage/d1-adapter.js";
+
+export interface Env {
+  DB: D1Database;
+  VECTORIZE?: VectorizeIndex;
+  AI?: Ai;
+  XAI_API_KEY?: string;
+  BOOTSTRAP_TOKEN?: string;
+  BUILD_SHA?: string;
+  DEPLOYED_AT?: string;
+  READ_ONLY_DEMO?: string;
+}
+
+function createWorkerAi(env: Env): AiAdapter | undefined {
+  if (!env.AI && !env.XAI_API_KEY) return undefined;
+  return {
+    async expandQuery(query: string): Promise<string[]> {
+      if (!env.AI) return [];
+      const res = (await env.AI.run("@cf/meta/llama-3.2-3b-instruct" as Parameters<Ai["run"]>[0], {
+        messages: [
+          {
+            role: "user",
+            content: `Extract 3 to 5 Korean/English search keywords or synonyms for: "${query}". Reply as comma-separated words only.`,
+          },
+        ],
+      })) as { response?: string };
+      return (res.response ?? "")
+        .split(/[,\n]/)
+        .map((s) => s.trim())
+        .filter((s) => s.length >= 2)
+        .slice(0, 5);
+    },
+    async summarize(content: string, prompt?: string) {
+      if (env.XAI_API_KEY) {
+        const resp = await fetch("https://api.x.ai/v1/chat/completions", {
+          method: "POST",
+          headers: {
+            Authorization: `Bearer ${env.XAI_API_KEY}`,
+            "Content-Type": "application/json",
+          },
+          body: JSON.stringify({
+            model: "grok-3-mini",
+            messages: [
+              { role: "system", content: prompt ?? "Summarize concisely in markdown." },
+              { role: "user", content: content.slice(0, 8000) },
+            ],
+          }),
+        });
+        if (resp.ok) {
+          const data = (await resp.json()) as { choices?: Array<{ message?: { content?: string } }> };
+          const text = data.choices?.[0]?.message?.content;
+          if (text) return { model: "grok-3-mini", summary: text };
+        }
+      }
+      if (env.AI) {
+        const res = (await env.AI.run("@cf/meta/llama-3.2-3b-instruct" as Parameters<Ai["run"]>[0], {
+          messages: [{ role: "user", content: `${prompt ?? "Summarize in markdown:"}\n\n${content.slice(0, 6000)}` }],
+        })) as { response?: string };
+        return { model: "@cf/meta/llama-3.2-3b-instruct", summary: res.response ?? "" };
+      }
+      return { model: "none", summary: "" };
+    },
+  };
+}
+
+export default {
+  fetch(request: Request, env: Env, ctx: ExecutionContext) {
+    const storage = new D1StorageAdapter(env.DB);
+    const vector = env.VECTORIZE && env.AI ? new CloudflareVectorAdapter(env.VECTORIZE, env.AI) : undefined;
+    const bootstrapTokens = env.BOOTSTRAP_TOKEN
+      ? { [env.BOOTSTRAP_TOKEN]: { agentId: "owner-bootstrap", role: "admin" as const } }
+      : undefined;
+
+    const app = createSupernoteApp({
+      storage,
+      vector,
+      ai: createWorkerAi(env),
+      buildSha: env.BUILD_SHA,
+      deployedAt: env.DEPLOYED_AT,
+      readOnlyDemo: env.READ_ONLY_DEMO === "true",
+      bootstrapTokens,
+    });
+    return app.fetch(request, env, ctx);
+  },
+};

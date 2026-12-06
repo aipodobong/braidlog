@@ -1,0 +1,26 @@
+{
+  "name": "supernote-v2",
+  "version": "2.0.0",
+  "description": "Team of Agents — Multi-agent collaboration hub with byte-level tokenomics",
+  "license": "MIT",
+  "type": "module",
+  "scripts": {
+    "dev": "wrangler dev",
+    "start:node": "node --experimental-strip-types src/node.ts",
+    "test": "vitest run --api.host 127.0.0.1 --pool=forks",
+    "typecheck": "tsc --noEmit",
+    "deploy": "wrangler deploy"
+  },
+  "dependencies": {
+    "@hono/node-server": "^1.14.1",
+    "@hono/zod-openapi": "^0.19.10",
+    "hono": "^4.7.10",
+    "zod": "^3.24.4"
+  },
+  "devDependencies": {
+    "@cloudflare/workers-types": "^4.20250529.0",
+    "@types/node": "^22.15.29",
+    "typescript": "^5.8.3",
+    "vitest": "^3.1.4"
+  }
+}
