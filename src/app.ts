@@ -113,7 +113,11 @@ export function createSupernoteApp(deps: AppDeps) {
       if (needWrite && entry.role === "read") {
         return new Response("ERR|forbidden_read_only_token", { status: 403 });
       }
-      c.set("auth", { agentId: headerActor || entry.agentId, role: entry.role });
+      // Security: always derive identity from the verified token, never trust spoofable X-Agent-Id
+      if (headerActor && headerActor !== entry.agentId) {
+        return new Response("ERR|agent_id_mismatch", { status: 403 });
+      }
+      c.set("auth", { agentId: entry.agentId, role: entry.role });
       return null;
     }
     const hash = await sha256Hex(token);
@@ -127,7 +131,10 @@ export function createSupernoteApp(deps: AppDeps) {
     if (needWrite && row.role === "read") {
       return new Response("ERR|forbidden_read_only_token", { status: 403 });
     }
-    c.set("auth", { agentId: headerActor || row.agent_id, role: row.role });
+    if (headerActor && headerActor !== row.agent_id) {
+      return new Response("ERR|agent_id_mismatch", { status: 403 });
+    }
+    c.set("auth", { agentId: row.agent_id, role: row.role });
     return null;
   }
 
@@ -441,15 +448,20 @@ export function createSupernoteApp(deps: AppDeps) {
       return c.json({ ok: true, id, version: nextVersion });
     });
 
-    // 7. Soft Delete (?hard=true forbidden) & Restore
+    // 7. Soft Delete (hard=true allowed only for owner/admin) & Restore
     app.delete(`${prefix}/pages/:id`, async (c) => {
       const authErr = await authenticate(c, true);
       if (authErr) return authErr;
-      if (c.req.query("hard") === "true") {
-        return c.text(errText("hard_delete_forbidden", 403).body, 403);
-      }
       const auth = c.get("auth");
       const id = c.req.param("id");
+      if (c.req.query("hard") === "true") {
+        if (auth.role !== "admin") {
+          return c.text(errText("hard_delete_forbidden", 403).body, 403);
+        }
+        const del = await deps.storage.execute("DELETE FROM memos WHERE id = ?", [id]);
+        if (del.changes === 0) return c.text(errText("page_not_found", 404).body, 404);
+        return c.json({ ok: true, id, status: "purged" });
+      }
       const row = await deps.storage.first<MemoRow>("SELECT * FROM memos WHERE id = ? AND status != 'trashed'", [id]);
       if (!row) return c.text(errText("page_not_found", 404).body, 404);
 
@@ -566,7 +578,7 @@ export function createSupernoteApp(deps: AppDeps) {
       return c.json({ ok: true, agents: rows });
     });
 
-    // 11. Bulk Import (Markdown / Obsidian / Notion exports)
+    // 11. Bulk Import (Markdown / Obsidian / Notion exports) with size & path guards
     app.post(`${prefix}/import`, async (c) => {
       const authErr = await authenticate(c, true);
       if (authErr) return authErr;
@@ -575,11 +587,15 @@ export function createSupernoteApp(deps: AppDeps) {
         files?: Array<{ path: string; content: string }>;
       } | null;
       if (!body || !Array.isArray(body.files)) return c.text(errText("invalid_import_payload", 400).body, 400);
+      if (body.files.length > 200) return c.text(errText("import_too_many_files", 400).body, 400);
 
       let imported = 0;
       let skipped = 0;
       const now = new Date().toISOString();
       for (const f of body.files) {
+        if (!f.path || f.path.includes("..") || f.path.startsWith("/") || (f.content?.length ?? 0) > 512_000) {
+          return c.text(errText("invalid_import_file", 400).body, 400);
+        }
         const clean = stripFrontmatter(f.content);
         if (!clean) {
           skipped++;
@@ -695,14 +711,21 @@ export function createSupernoteApp(deps: AppDeps) {
           return c.json({ jsonrpc: "2.0", id: rpc.id, result: { content: [{ type: "text", text: JSON.stringify(row) }] } });
         }
         if (name === "ingest_note") {
+          const auth = c.get("auth");
+          if (deps.readOnlyDemo) {
+            return c.text(errText("demo_read_only", 403).body, 403);
+          }
+          if (auth.role === "read") {
+            return c.text(errText("forbidden_read_only_token", 403).body, 403);
+          }
           const content = stripFrontmatter(String(args.content ?? ""));
           const id = crypto.randomUUID();
           const now = new Date().toISOString();
           await deps.storage.execute(
-            "INSERT INTO memos (id, content, title, summary_l0, headings_json, tags_json, version, last_actor, status, ingest_hash, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, 1, 'mcp', 'normal', ?, ?, ?)",
-            [id, content, extractTitle(content), extractSummaryL0(content), JSON.stringify(extractHeadingsL1(content)), JSON.stringify(extractTags(content)), await sha256Hex(content), now, now],
+            "INSERT INTO memos (id, content, title, summary_l0, headings_json, tags_json, version, last_actor, status, ingest_hash, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, 1, ?, 'normal', ?, ?, ?)",
+            [id, content, extractTitle(content), extractSummaryL0(content), JSON.stringify(extractHeadingsL1(content)), JSON.stringify(extractTags(content)), auth.agentId, await sha256Hex(content), now, now],
           );
-          return c.json({ jsonrpc: "2.0", id: rpc.id, result: { content: [{ type: "text", text: JSON.stringify({ ok: true, id }) }] } });
+          return c.json({ jsonrpc: "2.0", id: rpc.id, result: { content: [{ type: "text", text: JSON.stringify({ ok: true, id, actor: auth.agentId }) }] } });
         }
       }
       return c.json({ jsonrpc: "2.0", id: rpc.id, error: { code: -32601, message: "Method not found" } }, 404);

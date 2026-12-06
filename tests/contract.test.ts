@@ -304,4 +304,37 @@ describe("Supernote v2 Contract Suite (14 checks)", () => {
     const h = await app.request("/api/health");
     expect(h.status).toBe(200);
   });
+
+  it("15. Security: blocks spoofed X-Agent-Id & read-only MCP ingest_note", async () => {
+    const { app } = setupTestApp();
+    const spoof = await app.request("/api/v1/query", {
+      headers: { Authorization: "Bearer tok-read", "X-Agent-Id": "rina-main" },
+    });
+    expect(spoof.status).toBe(403);
+    expect(await spoof.text()).toBe("ERR|agent_id_mismatch");
+
+    const mcpWrite = await app.request("/api/v1/mcp", {
+      method: "POST",
+      headers: { ...H_READ, "Content-Type": "application/json" },
+      body: JSON.stringify({
+        jsonrpc: "2.0",
+        id: 99,
+        method: "tools/call",
+        params: { name: "ingest_note", arguments: { content: "# Spoof" } },
+      }),
+    });
+    expect(mcpWrite.status).toBe(403);
+    expect(await mcpWrite.text()).toBe("ERR|forbidden_read_only_token");
+  });
+
+  it("16. Security: blocks path traversal in /import", async () => {
+    const { app } = setupTestApp();
+    const bad = await app.request("/api/v1/import", {
+      method: "POST",
+      headers: H_WRITE,
+      body: JSON.stringify({ files: [{ path: "../etc/passwd", content: "bad" }] }),
+    });
+    expect(bad.status).toBe(400);
+    expect(await bad.text()).toBe("ERR|invalid_import_file");
+  });
 });
