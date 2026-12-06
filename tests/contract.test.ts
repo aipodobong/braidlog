@@ -32,7 +32,7 @@ const asJson = (r: Response) => r.json() as Promise<any>;
 const H_WRITE = { Authorization: "Bearer tok-write", "Content-Type": "application/json", "X-Agent-Id": "rina-main" };
 const H_READ = { Authorization: "Bearer tok-read", "X-Agent-Id": "muse" };
 
-describe("Supernote v2 Contract Suite (14 checks)", () => {
+describe("Supernote v2 Contract Suite (18 checks)", () => {
   it("1. Health & OpenAPI & 25-line Agent Guide", async () => {
     const { app } = setupTestApp();
     const h = await app.request("/api/v1/health");
@@ -41,7 +41,9 @@ describe("Supernote v2 Contract Suite (14 checks)", () => {
 
     const guide = await app.request("/api/v1/agent/guide");
     expect(guide.status).toBe(200);
-    expect(await guide.text()).toContain("Supernote v2");
+    const guideText = await guide.text();
+    expect(guideText).toContain("Supernote v2");
+    expect(guideText.split("\n").length).toBe(16);
 
     const spec = await app.request("/api/v1/openapi.json");
     expect(spec.status).toBe(200);
@@ -327,7 +329,7 @@ describe("Supernote v2 Contract Suite (14 checks)", () => {
     expect(await mcpWrite.text()).toBe("ERR|forbidden_read_only_token");
   });
 
-  it("16. Security: blocks path traversal in /import", async () => {
+  it("16. Security: blocks path traversal in /import while allowing v1..v2.md", async () => {
     const { app } = setupTestApp();
     const bad = await app.request("/api/v1/import", {
       method: "POST",
@@ -336,5 +338,56 @@ describe("Supernote v2 Contract Suite (14 checks)", () => {
     });
     expect(bad.status).toBe(400);
     expect(await bad.text()).toBe("ERR|invalid_import_file");
+
+    const ok = await app.request("/api/v1/import", {
+      method: "POST",
+      headers: H_WRITE,
+      body: JSON.stringify({ files: [{ path: "v1..v2.md", content: "# Dots OK\n\nValid filename" }] }),
+    });
+    expect(ok.status).toBe(200);
+  });
+
+  it("17. Security: blocks prototype-key Bearer bypass & avoids unauthenticated stats writes", async () => {
+    const { app, storage } = setupTestApp();
+    for (const key of ["constructor", "__proto__", "toString"]) {
+      const res = await app.request("/api/v1/query", {
+        headers: { Authorization: `Bearer ${key}` },
+      });
+      expect(res.status).toBe(401);
+      expect(await res.text()).toBe("ERR|unauthorized");
+    }
+    const cnt = await storage.first<{ c: number }>("SELECT COUNT(*) AS c FROM agent_api_stats");
+    expect(cnt?.c).toBe(0);
+  });
+
+  it("18. Security: TOON cannot spoof actor & admin hard=true purges snapshots", async () => {
+    const { app, storage } = setupTestApp();
+    const res = await app.request("/api/v1/ingest", {
+      method: "POST",
+      headers: { Authorization: "Bearer tok-write", "Content-Type": "text/plain" },
+      body: "@owner-fake|tag1|## Spoof Attempt\n\nBody text",
+    });
+    expect(res.status).toBe(201);
+    const { id } = await asJson(res);
+    const page = await asJson(await app.request(`/api/v1/pages/${id}`, { headers: H_READ }));
+    expect(page.last_actor).toBe("rina-main");
+
+    await app.request(`/api/v1/pages/${id}/blocks`, {
+      method: "PATCH",
+      headers: H_WRITE,
+      body: JSON.stringify({ expected_version: 1, ops: [{ op: "replace", target: "b1", text: "Updated" }] }),
+    });
+
+    const adminApp = createSupernoteApp({
+      storage,
+      bootstrapTokens: { "tok-admin": { agentId: "owner", role: "admin" } },
+    });
+    const purged = await adminApp.request(`/api/v1/pages/${id}?hard=true`, {
+      method: "DELETE",
+      headers: { Authorization: "Bearer tok-admin" },
+    });
+    expect(purged.status).toBe(200);
+    const snaps = await storage.first<{ c: number }>("SELECT COUNT(*) AS c FROM memo_snapshots WHERE memo_id = ?", [id]);
+    expect(snaps?.c).toBe(0);
   });
 });

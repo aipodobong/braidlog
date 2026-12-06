@@ -6,31 +6,32 @@
 
 Most agent-memory tools (`Mem0`, `Zep`) optimize recall for a **single** agent. Supernote v2 is built for a **Team of Agents**:
 
-- **Per-agent scoped identity**: Each AI agent holds its own token (`read` / `write` / `admin`) and `X-Agent-Id` attribution.
-- **Byte-level tokenomics**: Search returns 200-char L0 summaries (`~0.6–1.8 KB` vs `~29.9 KB` on Notion's API, **15x–50x smaller**). Page reads layer `L0 summary -> L1 outline -> full` with `ETag / 304`.
-- **SQLite portability (no vendor lock-in)**: Runs on **Cloudflare Workers + D1** (`D1StorageAdapter`), **Node 22 built-in SQLite** (`NodeSqliteAdapter`), or **Turso/libsql** using the exact same SQLite + FTS5 schema.
-- **Dual access**: Native **MCP JSON-RPC 2.0** (`/api/v1/mcp`) + **OpenAPI 3.1** (`/api/v1/openapi.json`) + 15-line `/api/v1/agent/guide`.
+- **Token-derived scoped identity**: Each AI agent holds its own token (`read` / `write` / `admin`); actor identity is derived strictly from the token, never from client headers or payload fields.
+- **Byte-level tokenomics**: Search returns 200-char L0 summaries (`~1.2–2.0 KB` for 3 notes, or `~1.8 KB` vs `~29.9 KB` on Notion's 10-note API search — **~15x–17x smaller**). Page reads layer `L0 summary -> L1 outline -> full` with `ETag / 304`.
+- **SQLite portability (no vendor lock-in)**: Ships with **`D1StorageAdapter`** (Cloudflare D1) and **`NodeSqliteAdapter`** (Node 22 built-in SQLite) behind a thin `StorageAdapter` interface (`src/storage/adapter.ts`), ready for custom Turso/libsql adapters.
+- **Dual access**: Native **MCP JSON-RPC 2.0** (`/api/v1/mcp`) + **OpenAPI 3.1** (`/api/v1/openapi.json`) + 16-line `/api/v1/agent/guide`.
 - **Clean-room MIT**: Written from scratch with zero AGPL dependencies.
 
 ## Quick Comparison
 
-| Metric | Notion MCP / API | Supernote v2 |
+| Metric | Notion API / MCP | Supernote v2 |
 | --- | --- | --- |
-| Search payload (3 notes) | ~29.9 KB | **~0.6–1.8 KB** |
+| Measured search payload | ~29.9 KB (10 notes) | **~1.2–2.0 KB (3 notes) / ~1.8 KB (17x smaller)** |
 | Layered reads | Full blocks only | **L0 / L1 / Full + ETag 304** |
 | Per-agent tokenomics | Single integration | **Per-agent byte & call telemetry** |
-| Self-hosted cost | SaaS / DB fees | **$0/mo (Cloudflare Free or SQLite)** |
+| Self-hosted cost | SaaS / DB fees | **$0/mo (Cloudflare Free or Node SQLite)** |
 
 ## Deployment Tiers (2026)
 
 1. **Tier 1 (Official)**: Cloudflare Workers + D1 (`presets/cloudflare/wrangler.toml.example`)
 2. **Tier 2 (VPS / Docker)**: Node 22 + built-in SQLite (`presets/vps-docker/docker-compose.yml`)
-3. **Tier 3 (Community)**: Implement `StorageAdapter` & `VectorAdapter` in `src/storage/adapter.ts`
+3. **Tier 3 (Community)**: Implement `StorageAdapter` & `VectorAdapter` in `src/storage/adapter.ts` (e.g., Turso/libsql)
 
 ## Local Run & Contract Tests
 
 ```bash
 npm install
 npm run typecheck
+npm run build:server
 npm test
 ```

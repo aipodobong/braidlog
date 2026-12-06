@@ -2,7 +2,7 @@
 /**
  * Supernote v1 -> v2 lossless migration tool (Step 3).
  * Usage:
- *   V1_URL=https://flaremo.aipodobong.workers.dev V1_TOKEN=... \
+ *   V1_URL=https://your-v1-instance.example.com V1_TOKEN=... \
  *   V2_URL=http://127.0.0.1:8787 V2_TOKEN=... \
  *   node scripts/migrate-v1-to-v2.mjs
  */

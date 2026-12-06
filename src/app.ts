@@ -49,15 +49,15 @@ type Variables = {
   auth: AuthIdentity;
 };
 
-const AGENT_GUIDE_25_LINES = [
+const AGENT_GUIDE = [
   "# Supernote v2 — Team of Agents Guide",
   "1. Read cheap first: GET /api/v1/query?q=...&limit=5 returns 200-char L0 summaries.",
   "2. Layered page read: ?view=summary (L0) -> ?view=outline (L1) -> full (ETag/304).",
-  "3. Always send X-Agent-Id header so per-agent tokenomics stay accurate.",
-  "4. Ingest JSON or compact TOON (`@agent|tag1,tag2|markdown`) via POST /api/v1/ingest.",
+  "3. Identity comes from your Bearer token; optional X-Agent-Id must match it.",
+  "4. Ingest JSON or compact TOON (`@tag1,tag2|markdown`) via POST /api/v1/ingest.",
   "5. Deduplication: repeated identical ingest content returns existing memo (dedup=1).",
   "6. Edits: PATCH /api/v1/pages/:id/blocks requires expected_version (optimistic lock).",
-  "7. Soft-delete only: DELETE /api/v1/pages/:id archives to trash; ?hard=true returns 403.",
+  "7. Soft-delete by default: DELETE /api/v1/pages/:id trashes note; ?hard=true is admin-only (403 otherwise).",
   "8. Restore anytime: POST /api/v1/pages/:id/restore brings trashed notes back.",
   "9. Semantic fallback: query runs FTS5 -> VectorAdapter -> AI synonym OR expansion.",
   "10. Temporal graph: POST /api/v1/graph/sync with single/multi cardinality & valid_until.",
@@ -82,7 +82,8 @@ export function createSupernoteApp(deps: AppDeps) {
     const path = c.req.path;
     if (path.endsWith("/health") || path.endsWith("/openapi.json")) return;
     const auth = c.get("auth") as AuthIdentity | undefined;
-    const agentId = auth?.agentId ?? c.req.header("x-agent-id") ?? "anonymous";
+    if (!auth) return; // Never burn DB writes on unauthenticated / 401 requests
+    const agentId = auth.agentId;
     const cloned = c.res.clone();
     const resText = await cloned.text().catch(() => "");
     const resBytes = new TextEncoder().encode(resText).byteLength;
@@ -108,7 +109,7 @@ export function createSupernoteApp(deps: AppDeps) {
       return new Response("ERR|unauthorized", { status: 401 });
     }
     const headerActor = c.req.header("x-agent-id")?.trim();
-    if (deps.bootstrapTokens?.[token]) {
+    if (deps.bootstrapTokens && Object.hasOwn(deps.bootstrapTokens, token)) {
       const entry = deps.bootstrapTokens[token];
       if (needWrite && entry.role === "read") {
         return new Response("ERR|forbidden_read_only_token", { status: 403 });
@@ -169,7 +170,7 @@ export function createSupernoteApp(deps: AppDeps) {
     );
 
     // 2. Agent Guide
-    app.get(`${prefix}/agent/guide`, (c) => c.text(AGENT_GUIDE_25_LINES));
+    app.get(`${prefix}/agent/guide`, (c) => c.text(AGENT_GUIDE));
 
     // 3. Ingest
     app.post(`${prefix}/ingest`, async (c) => {
@@ -179,7 +180,7 @@ export function createSupernoteApp(deps: AppDeps) {
       const rawBody = await c.req.text();
       let content = "";
       let explicitTags: string[] = [];
-      let actor = auth.agentId;
+      const actor = auth.agentId; // Always token-derived; never allow TOON/body actor spoofing
 
       const ct = c.req.header("content-type") ?? "";
       if (ct.includes("application/json")) {
@@ -189,7 +190,6 @@ export function createSupernoteApp(deps: AppDeps) {
             const parsed = parseToonPayload(body.toon);
             content = parsed.content;
             explicitTags = parsed.tags ?? [];
-            if (parsed.actor) actor = parsed.actor;
           } else {
             content = body.content ?? "";
             explicitTags = body.tags ?? [];
@@ -201,7 +201,6 @@ export function createSupernoteApp(deps: AppDeps) {
         const parsed = parseToonPayload(rawBody);
         content = parsed.content;
         explicitTags = parsed.tags ?? [];
-        if (parsed.actor) actor = parsed.actor;
       }
 
       const cleanContent = stripFrontmatter(content);
@@ -210,11 +209,18 @@ export function createSupernoteApp(deps: AppDeps) {
       }
 
       const ingestHash = await sha256Hex(cleanContent);
-      const existing = await deps.storage.first<{ id: string; version: number }>(
-        "SELECT id, version FROM memos WHERE ingest_hash = ?",
+      const existing = await deps.storage.first<{ id: string; version: number; status: string }>(
+        "SELECT id, version, status FROM memos WHERE ingest_hash = ?",
         [ingestHash],
       );
       if (existing) {
+        if (existing.status === "trashed") {
+          await deps.storage.execute(
+            "UPDATE memos SET status = 'normal', deleted_at = NULL, last_actor = ?, updated_at = ? WHERE id = ?",
+            [actor, new Date().toISOString(), existing.id],
+          );
+          return c.json({ ok: true, id: existing.id, version: existing.version, dedup: 1, restored: 1 });
+        }
         return c.json({ ok: true, id: existing.id, version: existing.version, dedup: 1 });
       }
 
@@ -458,8 +464,15 @@ export function createSupernoteApp(deps: AppDeps) {
         if (auth.role !== "admin") {
           return c.text(errText("hard_delete_forbidden", 403).body, 403);
         }
-        const del = await deps.storage.execute("DELETE FROM memos WHERE id = ?", [id]);
-        if (del.changes === 0) return c.text(errText("page_not_found", 404).body, 404);
+        const exists = await deps.storage.first<{ id: string }>("SELECT id FROM memos WHERE id = ?", [id]);
+        if (!exists) return c.text(errText("page_not_found", 404).body, 404);
+        await deps.storage.batch([
+          { sql: "DELETE FROM memo_snapshots WHERE memo_id = ?", params: [id] },
+          { sql: "DELETE FROM comments WHERE memo_id = ?", params: [id] },
+          { sql: "DELETE FROM edges WHERE memo_id = ?", params: [id] },
+          { sql: "DELETE FROM memos WHERE id = ?", params: [id] },
+        ]);
+        if (deps.vector) await deps.vector.delete(id).catch(() => {});
         return c.json({ ok: true, id, status: "purged" });
       }
       const row = await deps.storage.first<MemoRow>("SELECT * FROM memos WHERE id = ? AND status != 'trashed'", [id]);
@@ -593,7 +606,14 @@ export function createSupernoteApp(deps: AppDeps) {
       let skipped = 0;
       const now = new Date().toISOString();
       for (const f of body.files) {
-        if (!f.path || f.path.includes("..") || f.path.startsWith("/") || (f.content?.length ?? 0) > 512_000) {
+        if (
+          typeof f.path !== "string" ||
+          typeof f.content !== "string" ||
+          !f.path ||
+          /(^|\/)\.\.(\/|$)/.test(f.path) ||
+          f.path.startsWith("/") ||
+          new TextEncoder().encode(f.content).byteLength > 512_000
+        ) {
           return c.text(errText("invalid_import_file", 400).body, 400);
         }
         const clean = stripFrontmatter(f.content);
@@ -675,6 +695,9 @@ export function createSupernoteApp(deps: AppDeps) {
       const rpc = (await c.req.json().catch(() => null)) as { id?: unknown; method?: string; params?: Record<string, unknown> } | null;
       if (!rpc || !rpc.method) return c.json({ jsonrpc: "2.0", id: null, error: { code: -32600, message: "Invalid Request" } }, 400);
 
+      if (rpc.method === "notifications/initialized") {
+        return c.json({ jsonrpc: "2.0", id: rpc.id ?? null, result: {} });
+      }
       if (rpc.method === "initialize") {
         return c.json({
           jsonrpc: "2.0",
@@ -719,11 +742,19 @@ export function createSupernoteApp(deps: AppDeps) {
             return c.text(errText("forbidden_read_only_token", 403).body, 403);
           }
           const content = stripFrontmatter(String(args.content ?? ""));
+          if (!content) {
+            return c.text(errText("empty_content", 400).body, 400);
+          }
+          const hash = await sha256Hex(content);
+          const existing = await deps.storage.first<{ id: string }>("SELECT id FROM memos WHERE ingest_hash = ?", [hash]);
+          if (existing) {
+            return c.json({ jsonrpc: "2.0", id: rpc.id, result: { content: [{ type: "text", text: JSON.stringify({ ok: true, id: existing.id, dedup: 1 }) }] } });
+          }
           const id = crypto.randomUUID();
           const now = new Date().toISOString();
           await deps.storage.execute(
             "INSERT INTO memos (id, content, title, summary_l0, headings_json, tags_json, version, last_actor, status, ingest_hash, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, 1, ?, 'normal', ?, ?, ?)",
-            [id, content, extractTitle(content), extractSummaryL0(content), JSON.stringify(extractHeadingsL1(content)), JSON.stringify(extractTags(content)), auth.agentId, await sha256Hex(content), now, now],
+            [id, content, extractTitle(content), extractSummaryL0(content), JSON.stringify(extractHeadingsL1(content)), JSON.stringify(extractTags(content)), auth.agentId, hash, now, now],
           );
           return c.json({ jsonrpc: "2.0", id: rpc.id, result: { content: [{ type: "text", text: JSON.stringify({ ok: true, id, actor: auth.agentId }) }] } });
         }

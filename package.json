@@ -6,7 +6,8 @@
   "type": "module",
   "scripts": {
     "dev": "wrangler dev",
-    "start:node": "node --experimental-strip-types src/node.ts",
+    "build:server": "tsc -p tsconfig.build.json",
+    "start:node": "node dist/node.js",
     "test": "vitest run --api.host 127.0.0.1 --pool=forks",
     "typecheck": "tsc --noEmit",
     "deploy": "wrangler deploy"

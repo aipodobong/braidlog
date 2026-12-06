@@ -15,7 +15,7 @@ const DEMO_NOTES = [
 for (const content of DEMO_NOTES) {
   const res = await fetch(`${url}/api/v1/ingest`, {
     method: "POST",
-    headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json", "X-Agent-Id": "demo-seed" },
+    headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
     body: JSON.stringify({ content }),
   });
   console.log("seed:", res.status, await res.text());
