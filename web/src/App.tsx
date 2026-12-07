@@ -145,6 +145,7 @@ export function App() {
   const [editing, setEditing] = useState(false);
   const [editDraft, setEditDraft] = useState("");
   const [editSaving, setEditSaving] = useState(false);
+  const [editError, setEditError] = useState<string | null>(null);
   const [wikiPreview, setWikiPreview] = useState<{ title: string; summary: string } | null>(null);
   const [statsOpen, setStatsOpen] = useState(false);
   const [statsRows, setStatsRows] = useState<Array<{ agent_id: string; calls: number; res_bytes: number }>>([]);
@@ -324,6 +325,7 @@ export function App() {
   const handleSaveEdit = async () => {
     if (!detail || !editDraft.trim() || demoMode) return;
     setEditSaving(true);
+    setEditError(null);
     try {
       const res = await fetch(`/api/v1/pages/${detail.id}`, {
         method: "PUT",
@@ -334,10 +336,24 @@ export function App() {
         setEditing(false);
         await openDetail(detail.id);
         await loadList(search);
+      } else if (res.status === 409) {
+        // Optimistic lock lost: someone edited this note first. Keep the draft and say so.
+        setEditError(t("note.editConflict"));
+      } else {
+        setEditError(t("note.editFailed"));
       }
+    } catch {
+      setEditError(t("note.editFailed"));
     } finally {
       setEditSaving(false);
     }
+  };
+
+  const reloadLatestEdit = async () => {
+    if (!detail) return;
+    await openDetail(detail.id);
+    setEditError(null);
+    setEditing(true);
   };
 
   const applySearch = (q: string) => {
@@ -1163,6 +1179,7 @@ export function App() {
                       type="button"
                       onClick={() => {
                         setEditDraft(detail.content_md);
+                        setEditError(null);
                         setEditing((v) => !v);
                       }}
                       disabled={demoMode}
@@ -1218,6 +1235,23 @@ export function App() {
 
                 {editing ? (
                   <div className="flex flex-col gap-3">
+                    {editError && (
+                      <div
+                        role="alert"
+                        className="flex flex-wrap items-center justify-between gap-2 rounded-xl border px-3.5 py-2.5 text-xs leading-relaxed"
+                        style={{ backgroundColor: "var(--surface-2)", borderColor: "var(--accent)", color: "var(--fg)" }}
+                      >
+                        <span className="min-w-0 flex-1">⚠ {editError}</span>
+                        <button
+                          type="button"
+                          onClick={() => void reloadLatestEdit()}
+                          className="stitch-btn h-8 shrink-0 px-3 text-xs"
+                          style={{ backgroundColor: "var(--bg)" }}
+                        >
+                          {t("note.reloadLatest")}
+                        </button>
+                      </div>
+                    )}
                     <textarea
                       rows={16}
                       value={editDraft}
@@ -1228,7 +1262,10 @@ export function App() {
                     <div className="flex justify-end gap-2">
                       <button
                         type="button"
-                        onClick={() => setEditing(false)}
+                        onClick={() => {
+                          setEditing(false);
+                          setEditError(null);
+                        }}
                         className="stitch-btn h-9 px-3 text-xs"
                         style={{ backgroundColor: "var(--surface-2)" }}
                       >

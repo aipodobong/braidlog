@@ -20,6 +20,41 @@ Never fetch full note bodies in bulk. Follow the 3-step ladder:
 
 Always keep `ETag` / `If-None-Match` (`304 Not Modified`) when polling the same note.
 
+### 1b. Incremental Block Diff (`?since_version=<N>`)
+
+`GET /api/v1/pages/:id?since_version=<N>` returns only what changed since your known version — the cheapest way to poll a note you already hold:
+
+```json
+{ "id": "…", "version": 4, "since_version": 2, "mode": "diff",
+  "changed_blocks": [{ "id": "b3", "type": "p", "text": "…" }],
+  "removed_block_ids": ["b5"], "unchanged_count": 6 }
+```
+
+- `since_version >= version` → empty `changed_blocks` (you are up to date).
+- No snapshot for that version → the normal full response plus `diff_fallback: "snapshot_not_found"`; use `view=` / `include=` as before.
+- Non-numeric values are ignored, so old clients keep working.
+- CLI: `node skills/supernote-collab/scripts/sn.mjs read <id> --since 2`
+
+### 1c. Keyset Cursor Paging (`?cursor=`)
+
+List mode (`GET /api/v1/query` without `q`) accepts `cursor="<updated_at>|<id>"` and returns `next_cursor` while more rows remain. Keyset paging stays correct when notes are edited between pages; `offset` still works for old clients.
+
+```bash
+node skills/supernote-collab/scripts/sn.mjs query --limit 10
+node skills/supernote-collab/scripts/sn.mjs query --limit 10 --cursor "2026-12-07T06:07:14.143Z|d7b4b233-…"
+```
+
+### 1d. Compact Wire Format (`?format=toon`)
+
+`format=toon` works for **both** search and list mode (`text/plain; charset=utf-8`):
+
+```text
+OK|mode=list|total=4|limit=10|offset=0
+<id>|<title>|<summary_l0>
+```
+
+CLI: `sn.mjs query "<keywords>" --toon` or `sn.mjs query --toon --limit 5` (list).
+
 ## 2. Deterministic Script First
 
 Do not write ad-hoc `curl` or Python one-liners for routine operations. Run the included zero-dependency helper (`scripts/sn.mjs`) using Node 22+:
@@ -40,5 +75,8 @@ For writes (`ingest`), pass a `write` or `admin` Bearer token (`read` tokens and
 
 - **Identity**: Never spoof `X-Agent-Id`. The server derives `last_actor` strictly from your Bearer token; mismatched headers return `403 ERR|agent_id_mismatch`.
 - **Temporal Graph**: Single-cardinality facts supersede prior values via `superseded_by` while preserving history. Query `?as_of=<ISO8601>` for historical state.
+- **Wikilinks (`P2-8`)**: `[[Note Title]]` (also `[[Title|alias]]`, `[[Title#heading]]`) mentions are extracted on `POST /ingest`, `PUT /pages/:id`, `PATCH /pages/:id/blocks` and `POST /import`, and auto-synced into `edges` with `rel = 'wikilink'`, `src_id = <note>`, `dst_id = <target>` (cardinality `multi`, deduplicated per pair). Removing a mention deletes its edge; write the full title exactly. Read them with `GET /api/v1/graph/:id`.
+- **Edit conflicts (`409`)**: `PUT /pages/:id` and `PATCH /pages/:id/blocks` require `expected_version`. On `409 ERR|version_conflict` re-read the note (`?since_version=` is cheapest), merge, and retry — never blind-retry a write. The web editor shows a localized conflict banner with a “Reload latest” action in EN/KO/JA/ZH/ES.
+- **AI expansion budget (`P1-4`)**: keyword misses may ask the AI for synonyms. Results are cached per normalized query (200 entries, 1h TTL) and capped at 200 expansions per UTC day; the JSON response reports `ai_expansion: { source: "ai" | "cache" | "capped", used_today, daily_cap }`. On `capped`, refine your own keywords instead of retrying.
 - **Error Handling**: Any `ERR|...` response or non-2xx status must halt batch writes immediately; never silently skip errors.
 - **MCP vs REST**: Use `/api/v1/mcp` (JSON-RPC 2.0) for tool-calling agents and `/api/v1/*` REST for scripts and web clients.

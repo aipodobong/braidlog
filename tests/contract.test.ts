@@ -5,6 +5,7 @@ import { describe, expect, it } from "vitest";
 import { createSupernoteApp } from "../src/app.js";
 import { LocalFsBlobAdapter } from "../src/storage/local-blob-adapter.js";
 import { NodeSqliteAdapter } from "../src/storage/sqlite-adapter.js";
+import { createTranslator } from "../web/src/i18n.js";
 
 const initSql = readFileSync(new URL("../migrations/0001_init.sql", import.meta.url), "utf8");
 
@@ -35,8 +36,8 @@ const asJson = (r: Response) => r.json() as Promise<any>;
 const H_WRITE = { Authorization: "Bearer tok-write", "Content-Type": "application/json", "X-Agent-Id": "rina-main" };
 const H_READ = { Authorization: "Bearer tok-read", "X-Agent-Id": "muse" };
 
-describe("Supernote v2 Contract Suite (31 checks)", () => {
-  it("1. Health & OpenAPI & 16-line Agent Guide", async () => {
+describe("Supernote v2 Contract Suite (38 checks)", () => {
+  it("1. Health & OpenAPI & 20-line Agent Guide", async () => {
     const { app } = setupTestApp();
     const h = await app.request("/api/v1/health");
     expect(h.status).toBe(200);
@@ -46,7 +47,7 @@ describe("Supernote v2 Contract Suite (31 checks)", () => {
     expect(guide.status).toBe(200);
     const guideText = await guide.text();
     expect(guideText).toContain("Supernote v2");
-    expect(guideText.split("\n").length).toBe(16);
+    expect(guideText.split("\n").length).toBe(20);
 
     const spec = await app.request("/api/v1/openapi.json");
     expect(spec.status).toBe(200);
@@ -807,5 +808,338 @@ describe("Supernote v2 Contract Suite (31 checks)", () => {
     };
     expect(page.title).toBe("Edited");
     expect(page.content_md).toContain("Second draft");
+
+    // Editing refreshes ingest_hash, so the edited body dedupes back to this note.
+    const dedup = (await asJson(
+      await app.request("/api/v1/ingest", {
+        method: "POST",
+        headers: H_WRITE,
+        body: JSON.stringify({ content: "# Edited\n\nSecond draft #edited" }),
+      }),
+    )) as { dedup: number; id: string };
+    expect(dedup.dedup).toBe(1);
+    expect(dedup.id).toBe(created.id);
+  });
+
+  it("34. P2-9 incremental diff: ?since_version returns changed/removed blocks only", async () => {
+    const { app, storage } = setupTestApp();
+    const created = (await asJson(
+      await app.request("/api/v1/ingest", {
+        method: "POST",
+        headers: H_WRITE,
+        body: JSON.stringify({ content: "# Diff Doc\n\nLine A" }),
+      }),
+    )) as { id: string };
+    const v1 = (await asJson(await app.request(`/api/v1/pages/${created.id}?include=blocks`, { headers: H_READ }))) as {
+      blocks: Array<{ id: string; text: string }>;
+    };
+    expect(v1.blocks.length).toBe(2);
+
+    const edited = (await asJson(
+      await app.request(`/api/v1/pages/${created.id}`, {
+        method: "PUT",
+        headers: H_WRITE,
+        body: JSON.stringify({ expected_version: 1, content_md: "# Diff Doc\n\nLine A changed\n\nBrand new" }),
+      }),
+    )) as { version: number };
+    expect(edited.version).toBe(2);
+
+    const diff = (await asJson(await app.request(`/api/v1/pages/${created.id}?since_version=1`, { headers: H_READ }))) as {
+      mode: string;
+      version: number;
+      changed_blocks: Array<{ id: string; text: string }>;
+      removed_block_ids: string[];
+      unchanged_count: number;
+    };
+    expect(diff.mode).toBe("diff");
+    expect(diff.version).toBe(2);
+    expect(diff.changed_blocks.map((b) => b.id)).toEqual(["b1", "b2"]);
+    expect(diff.changed_blocks[0].text).toBe("Line A changed");
+    expect(diff.removed_block_ids).toEqual([]);
+    expect(diff.unchanged_count).toBe(1);
+
+    const upToDate = (await asJson(await app.request(`/api/v1/pages/${created.id}?since_version=2`, { headers: H_READ }))) as {
+      mode: string;
+      changed_blocks: unknown[];
+      unchanged_count: number;
+    };
+    expect(upToDate.mode).toBe("diff");
+    expect(upToDate.changed_blocks.length).toBe(0);
+    expect(upToDate.unchanged_count).toBe(3);
+
+    const ahead = (await asJson(await app.request(`/api/v1/pages/${created.id}?since_version=9`, { headers: H_READ }))) as {
+      mode: string;
+      changed_blocks: unknown[];
+    };
+    expect(ahead.mode).toBe("diff");
+    expect(ahead.changed_blocks.length).toBe(0);
+
+    // Removal: shrinking the note reports the vanished block ids.
+    await app.request(`/api/v1/pages/${created.id}`, {
+      method: "PUT",
+      headers: H_WRITE,
+      body: JSON.stringify({ expected_version: 2, content_md: "# Diff Doc" }),
+    });
+    const removed = (await asJson(await app.request(`/api/v1/pages/${created.id}?since_version=2`, { headers: H_READ }))) as {
+      removed_block_ids: string[];
+      changed_blocks: unknown[];
+    };
+    expect(removed.removed_block_ids).toEqual(["b1", "b2"]);
+    expect(removed.changed_blocks.length).toBe(0);
+
+    // No snapshot for the requested version -> clean fallback to the full read.
+    await storage.execute("DELETE FROM memo_snapshots WHERE memo_id = ?", [created.id]);
+    const fallback = (await asJson(
+      await app.request(`/api/v1/pages/${created.id}?since_version=2`, { headers: H_READ }),
+    )) as { diff_fallback: string; content_md: string; mode?: string };
+    expect(fallback.diff_fallback).toBe("snapshot_not_found");
+    expect(fallback.content_md).toContain("# Diff Doc");
+    expect(fallback.mode).toBeUndefined();
+
+    // Non-numeric since_version is ignored (backwards compatible full read).
+    const ignored = (await asJson(
+      await app.request(`/api/v1/pages/${created.id}?since_version=abc`, { headers: H_READ }),
+    )) as { content_md?: string };
+    expect(ignored.content_md).toBeTruthy();
+  });
+
+  it("35. P2-6 list mode ?format=toon returns OK|mode=list header and id|title|summary lines", async () => {
+    const { app } = setupTestApp();
+    for (const title of ["Alpha Note", "Beta Note"]) {
+      await app.request("/api/v1/ingest", {
+        method: "POST",
+        headers: H_WRITE,
+        body: JSON.stringify({ content: `# ${title}\n\nBody of ${title}.` }),
+      });
+    }
+
+    const toon = await app.request("/api/v1/query?format=toon", { headers: H_READ });
+    expect(toon.status).toBe(200);
+    expect(toon.headers.get("content-type")).toBe("text/plain; charset=utf-8");
+    const toonText = await toon.text();
+    const lines = toonText.split("\n");
+    expect(lines[0]).toBe("OK|mode=list|total=2|limit=10|offset=0");
+    expect(lines.length).toBe(3);
+    expect(lines[1]).toMatch(/^[0-9a-f-]{36}\|(Alpha Note|Beta Note)\|/);
+    expect(toonText).toContain("|Alpha Note|");
+    expect(toonText).toContain("|Beta Note|");
+
+    const jsonRes = await app.request("/api/v1/query", { headers: H_READ });
+    const jsonText = await jsonRes.text();
+    expect(Buffer.byteLength(toonText, "utf8")).toBeLessThan(Buffer.byteLength(jsonText, "utf8"));
+
+    // Search mode keeps its compact form too.
+    const toonSearch = await app.request("/api/v1/query?q=Alpha&format=toon", { headers: H_READ });
+    expect((await toonSearch.text()).startsWith("OK|mode=")).toBe(true);
+    expect(await (await app.request("/api/v1/query?q=Alpha&format=toon", { headers: H_READ })).text()).toContain("|Alpha Note|");
+
+    // limit/offset are echoed in list mode
+    const paged = await (await app.request("/api/v1/query?format=toon&limit=1&offset=1", { headers: H_READ })).text();
+    expect(paged.split("\n")[0]).toBe("OK|mode=list|total=2|limit=1|offset=1");
+  });
+
+  it("36. P2-8 [[wikilink]] mentions auto-sync graph edges on create, update, dedupe and import", async () => {
+    const { app } = setupTestApp();
+    const beta = (await asJson(
+      await app.request("/api/v1/ingest", {
+        method: "POST",
+        headers: H_WRITE,
+        body: JSON.stringify({ content: "# Beta Target\n\nBody" }),
+      }),
+    )) as { id: string };
+    const alpha = (await asJson(
+      await app.request("/api/v1/ingest", {
+        method: "POST",
+        headers: H_WRITE,
+        body: JSON.stringify({ content: "# Alpha Source\n\nSee [[Beta Target]] and [[Missing Note]]." }),
+      }),
+    )) as { id: string };
+
+    type Edge = { rel: string; src_id: string; dst_id: string; memo_id: string | null };
+    const wikilinksOf = async (id: string) =>
+      ((await asJson(await app.request(`/api/v1/graph/${id}`, { headers: H_READ }))) as { edges: Edge[] }).edges.filter(
+        (e) => e.rel === "wikilink",
+      );
+
+    const created = await wikilinksOf(alpha.id);
+    expect(created.length).toBe(1);
+    expect(created[0].src_id).toBe(alpha.id);
+    expect(created[0].dst_id).toBe(beta.id);
+    expect(created[0].memo_id).toBe(alpha.id);
+
+    // Removing the mention deletes the stale edge.
+    await app.request(`/api/v1/pages/${alpha.id}`, {
+      method: "PUT",
+      headers: H_WRITE,
+      body: JSON.stringify({ expected_version: 1, content_md: "# Alpha Source\n\nNo links now." }),
+    });
+    expect((await wikilinksOf(alpha.id)).length).toBe(0);
+
+    // Repeated mentions (plain + aliased) never duplicate the (src, dst, rel) edge.
+    await app.request(`/api/v1/pages/${alpha.id}`, {
+      method: "PUT",
+      headers: H_WRITE,
+      body: JSON.stringify({
+        expected_version: 2,
+        content_md: "# Alpha Source\n\n[[Beta Target]] again and [[Beta Target|alias]] too.",
+      }),
+    });
+    expect((await wikilinksOf(alpha.id)).length).toBe(1);
+
+    // Block PATCH keeps the graph in sync as well.
+    const page = (await asJson(await app.request(`/api/v1/pages/${alpha.id}?include=blocks`, { headers: H_READ }))) as {
+      blocks: Array<{ id: string }>;
+    };
+    const patched = await app.request(`/api/v1/pages/${alpha.id}/blocks`, {
+      method: "PATCH",
+      headers: H_WRITE,
+      body: JSON.stringify({
+        expected_version: 3,
+        ops: [{ op: "insert", target: page.blocks[1].id, position: "after", text: "Another [[Beta Target]] line" }],
+      }),
+    });
+    expect(patched.status).toBe(200);
+    expect((await wikilinksOf(alpha.id)).length).toBe(1);
+
+    // Import resolves links between notes created in the same batch.
+    const imported = (await asJson(
+      await app.request("/api/v1/import", {
+        method: "POST",
+        headers: H_WRITE,
+        body: JSON.stringify({
+          files: [
+            { path: "gamma.md", content: "# Gamma Note\n\nLinks to [[Delta Note]]." },
+            { path: "delta.md", content: "# Delta Note\n\nBody" },
+          ],
+        }),
+      }),
+    )) as { imported: number; wikilink_edges: number };
+    expect(imported.imported).toBe(2);
+    expect(imported.wikilink_edges).toBe(1);
+  });
+
+  it("37. P1-4 AI query expansion: cache hits and per-UTC-day cap stop repeat AI calls", async () => {
+    const calls: string[] = [];
+    const storage = new NodeSqliteAdapter(":memory:", initSql);
+    const app = createSupernoteApp({
+      storage,
+      aiExpansionDailyCap: 2,
+      bootstrapTokens: {
+        "tok-write": { agentId: "rina-main", role: "write" },
+        "tok-read": { agentId: "muse", role: "read" },
+      },
+      ai: {
+        async expandQuery(q) {
+          calls.push(q);
+          return q.includes("안팔림") ? ["유찰"] : ["nowhere-term"];
+        },
+        async summarize() {
+          return { model: "mock", summary: "s" };
+        },
+      },
+    });
+    await app.request("/api/v1/ingest", {
+      method: "POST",
+      headers: H_WRITE,
+      body: JSON.stringify({ content: "# 경매 결과\n\n유찰 차량 3대" }),
+    });
+
+    type Expansion = { source: string; used_today: number; daily_cap: number };
+    const ask = async (q: string) =>
+      (await asJson(await app.request(`/api/v1/query?q=${encodeURIComponent(q)}`, { headers: H_READ }))) as {
+        mode: string;
+        items: unknown[];
+        ai_expansion?: Expansion;
+      };
+
+    const first = await ask("경매에서 안팔림");
+    expect(first.mode).toBe("semantic");
+    expect(first.items.length).toBe(1);
+    expect(first.ai_expansion?.source).toBe("ai");
+    expect(first.ai_expansion?.daily_cap).toBe(2);
+    expect(calls.length).toBe(1);
+
+    // Same query (even with different spacing/case) is served from cache: zero AI calls.
+    const cached = await ask("경매에서  안팔림");
+    expect(cached.ai_expansion?.source).toBe("cache");
+    expect(cached.items.length).toBe(1);
+    expect(calls.length).toBe(1);
+
+    const secondDistinct = await ask("없는말 하나");
+    expect(secondDistinct.ai_expansion?.source).toBe("ai");
+    expect(calls.length).toBe(2);
+
+    // Cap (2/day) reached: further misses skip the AI entirely.
+    const capped = await ask("없는말 둘");
+    expect(capped.ai_expansion?.source).toBe("capped");
+    expect(capped.ai_expansion?.used_today).toBe(2);
+    expect(calls.length).toBe(2);
+    expect(capped.items.length).toBe(0);
+  });
+
+  it("38. P1-5 cursor keyset pagination + 409 conflict copy in all 5 locales", async () => {
+    const { app } = setupTestApp();
+    for (const title of ["Page One", "Page Two", "Page Three"]) {
+      await app.request("/api/v1/ingest", {
+        method: "POST",
+        headers: H_WRITE,
+        body: JSON.stringify({ content: `# ${title}\n\nBody ${title}.` }),
+      });
+    }
+
+    type ListPage = { items: Array<{ id: string; updated_at: string }>; next_cursor: string | null; total: number };
+    const first = (await asJson(await app.request("/api/v1/query?limit=2", { headers: H_READ }))) as ListPage;
+    expect(first.items.length).toBe(2);
+    expect(first.total).toBe(3);
+    expect(first.next_cursor).toBe(`${first.items[1].updated_at}|${first.items[1].id}`);
+
+    const second = (await asJson(
+      await app.request(`/api/v1/query?limit=2&cursor=${encodeURIComponent(String(first.next_cursor))}`, { headers: H_READ }),
+    )) as ListPage;
+    expect(second.items.length).toBe(1);
+    expect(second.next_cursor).toBeNull();
+    const seen = new Set([...first.items, ...second.items].map((i) => i.id));
+    expect(seen.size).toBe(3);
+
+    // offset stays backwards-compatible and agrees with the cursor page.
+    const offsetPage = (await asJson(await app.request("/api/v1/query?limit=2&offset=2", { headers: H_READ }))) as ListPage;
+    expect(offsetPage.items.length).toBe(1);
+    expect(offsetPage.items[0].id).toBe(second.items[0].id);
+
+    // A malformed cursor degrades to offset mode instead of erroring.
+    const bogus = await app.request("/api/v1/query?limit=2&cursor=not-a-cursor", { headers: H_READ });
+    expect(bogus.status).toBe(200);
+    expect(((await asJson(bogus)) as ListPage).items.length).toBe(2);
+
+    // 409 from a stale edit version — the editor surfaces note.editConflict for it.
+    const created = (await asJson(
+      await app.request("/api/v1/ingest", {
+        method: "POST",
+        headers: H_WRITE,
+        body: JSON.stringify({ content: "# Conflict Note\n\nv1" }),
+      }),
+    )) as { id: string };
+    await app.request(`/api/v1/pages/${created.id}`, {
+      method: "PUT",
+      headers: H_WRITE,
+      body: JSON.stringify({ expected_version: 1, content_md: "# Conflict Note\n\nv2" }),
+    });
+    const stale = await app.request(`/api/v1/pages/${created.id}`, {
+      method: "PUT",
+      headers: H_WRITE,
+      body: JSON.stringify({ expected_version: 1, content_md: "# Conflict Note\n\nstale" }),
+    });
+    expect(stale.status).toBe(409);
+    expect(await stale.text()).toBe("ERR|version_conflict");
+
+    const en = createTranslator("en");
+    expect(en("note.editConflict")).toContain("Reload");
+    for (const locale of ["ko", "ja", "zh", "es"] as const) {
+      const message = createTranslator(locale)("note.editConflict");
+      expect(message.length).toBeGreaterThan(10);
+      expect(message).not.toBe(en("note.editConflict"));
+      const failed = createTranslator(locale)("note.editFailed");
+      expect(failed).not.toBe(en("note.editFailed"));
+    }
   });
 });

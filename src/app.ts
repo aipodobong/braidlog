@@ -4,10 +4,12 @@ import type { BlobAdapter } from "./storage/blob-adapter.js";
 import {
   blocksToMarkdown,
   buildStoreZip,
+  diffBlocks,
   extractHeadingsL1,
   extractSummaryL0,
   extractTags,
   extractTitle,
+  extractWikilinks,
   markdownToBlocks,
   parseToonPayload,
   sha256Hex,
@@ -25,6 +27,10 @@ export interface AppDeps {
   readOnlyDemo?: boolean;
   /** Optional static token map for single-owner/dev mode when agent_tokens table is empty. */
   bootstrapTokens?: Record<string, { agentId: string; role: "read" | "write" | "admin" }>;
+  /** P1-4 knobs for the AI query-expansion cache (defaults: 200 entries / 1h TTL / 200 per UTC day). */
+  aiExpansionCacheMax?: number;
+  aiExpansionCacheTtlMs?: number;
+  aiExpansionDailyCap?: number;
 }
 
 interface MemoRow {
@@ -69,6 +75,10 @@ const AGENT_GUIDE = [
   "13. Bulk import: POST /api/v1/import (markdown/Obsidian/Notion files).",
   "14. Full backup: GET /api/v1/export/obsidian returns uncompressed ZIP.",
   "15. Errors follow `ERR|<code>` (e.g. ERR|unauthorized, ERR|version_conflict).",
+  "16. Incremental diff: GET /api/v1/pages/:id?since_version=<N> returns only changed_blocks + removed_block_ids.",
+  "17. Keyset paging: GET /api/v1/query?cursor=<updated_at>|<id> returns next_cursor (list mode; offset still works).",
+  "18. Wikilinks: [[Note Title]] mentions auto-sync `wikilink` graph edges on ingest/PUT/PATCH/import.",
+  "19. Compact list: GET /api/v1/query?format=toon works for both search and list mode (?q= optional).",
 ].join("\n");
 
 function errText(code: string, status: 400 | 401 | 403 | 404 | 409 | 500) {
@@ -115,6 +125,18 @@ function safeFilename(raw: string): string {
   return cleaned || "file";
 }
 
+/** Parse an opaque keyset cursor `"<updated_at>|<id>"`. Invalid cursors fall back to offset mode. */
+function parseCursor(raw: string): { updatedAt: string; id: string } | null {
+  if (!raw) return null;
+  const idx = raw.indexOf("|");
+  if (idx <= 0 || idx === raw.length - 1) return null;
+  const updatedAt = raw.slice(0, idx);
+  const id = raw.slice(idx + 1);
+  if (!/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?Z$/.test(updatedAt)) return null;
+  if (id.length > 200) return null;
+  return { updatedAt, id };
+}
+
 function mimeFromKey(key: string): string {
   const ext = key.includes(".") ? key.slice(key.lastIndexOf(".") + 1).toLowerCase() : "";
   return MIME_BY_EXT[ext] ?? "application/octet-stream";
@@ -122,6 +144,97 @@ function mimeFromKey(key: string): string {
 
 export function createSupernoteApp(deps: AppDeps) {
   const app = new OpenAPIHono<{ Variables: Variables }>();
+
+  // --- P3 Wikilink auto-graph: keep `wikilink` edges in sync with [[Title]] mentions ---
+  async function syncWikilinkEdges(memoId: string, markdown: string): Promise<{ added: number; removed: number }> {
+    const targets = new Set<string>();
+    for (const title of extractWikilinks(markdown)) {
+      const target = await deps.storage.first<{ id: string }>(
+        "SELECT id FROM memos WHERE LOWER(title) = LOWER(?) AND status != 'trashed' LIMIT 1",
+        [title],
+      );
+      if (target && target.id !== memoId) targets.add(target.id);
+    }
+    const existing = await deps.storage.query<{ id: string; dst_id: string }>(
+      "SELECT id, dst_id FROM edges WHERE src_id = ? AND rel = 'wikilink'",
+      [memoId],
+    );
+    let removed = 0;
+    for (const edge of existing) {
+      if (!targets.has(edge.dst_id)) {
+        await deps.storage.execute("DELETE FROM edges WHERE id = ?", [edge.id]);
+        removed++;
+      }
+    }
+    const kept = new Set(existing.filter((e) => targets.has(e.dst_id)).map((e) => e.dst_id));
+    const now = new Date().toISOString();
+    let added = 0;
+    for (const dst of targets) {
+      if (kept.has(dst)) continue;
+      await deps.storage.execute(
+        `INSERT INTO edges (id, src_id, rel, dst_id, cardinality, valid_from, valid_until, superseded_by, memo_id, created_at)
+         VALUES (?, ?, 'wikilink', ?, 'multi', ?, NULL, NULL, ?, ?)`,
+        [crypto.randomUUID(), memoId, dst, now, memoId, now],
+      );
+      added++;
+    }
+    return { added, removed };
+  }
+
+  /** Keep `ingest_hash` matching the current body after edits; never collide with another note's hash (unique index). */
+  async function resolveIngestHash(memoId: string, content: string): Promise<string | null> {
+    const hash = await sha256Hex(content);
+    const clash = await deps.storage.first<{ id: string }>(
+      "SELECT id FROM memos WHERE ingest_hash = ? AND id != ?",
+      [hash, memoId],
+    );
+    return clash ? null : hash;
+  }
+
+  // --- P1-4 AI query-expansion cache (in-memory, per isolate) + per-UTC-day cost cap ---
+  const expansionCacheMax = deps.aiExpansionCacheMax ?? 200;
+  const expansionCacheTtlMs = deps.aiExpansionCacheTtlMs ?? 3_600_000;
+  const expansionDailyCap = deps.aiExpansionDailyCap ?? 200;
+  const expansionCache = new Map<string, { keywords: string[]; expiresAt: number }>();
+  let expansionDay = new Date().toISOString().slice(0, 10);
+  let expansionCountToday = 0;
+
+  async function expandQueryCached(
+    rawQuery: string,
+  ): Promise<{ keywords: string[]; source: "cache" | "ai" | "capped"; used_today: number; daily_cap: number }> {
+    const key = rawQuery.toLowerCase().replace(/\s+/g, " ").trim();
+    const now = Date.now();
+    const cached = expansionCache.get(key);
+    if (cached) {
+      if (cached.expiresAt > now) {
+        return { keywords: cached.keywords, source: "cache", used_today: expansionCountToday, daily_cap: expansionDailyCap };
+      }
+      expansionCache.delete(key);
+    }
+    const today = new Date().toISOString().slice(0, 10);
+    if (today !== expansionDay) {
+      expansionDay = today;
+      expansionCountToday = 0;
+    }
+    if (expansionCountToday >= expansionDailyCap) {
+      // Miss floods must not run up AI costs: serve the plain keyword result instead.
+      return { keywords: [], source: "capped", used_today: expansionCountToday, daily_cap: expansionDailyCap };
+    }
+    expansionCountToday++;
+    const keywords = deps.ai ? await deps.ai.expandQuery(rawQuery).catch(() => []) : [];
+    if (expansionCache.size >= expansionCacheMax) {
+      for (const [k, v] of expansionCache) {
+        if (v.expiresAt <= now) expansionCache.delete(k);
+      }
+      while (expansionCache.size >= expansionCacheMax) {
+        const oldest = expansionCache.keys().next().value as string | undefined;
+        if (oldest === undefined) break;
+        expansionCache.delete(oldest);
+      }
+    }
+    expansionCache.set(key, { keywords, expiresAt: now + expansionCacheTtlMs });
+    return { keywords, source: "ai", used_today: expansionCountToday, daily_cap: expansionDailyCap };
+  }
 
   // Per-agent byte telemetry middleware for /api/* and /api/v1/*
   app.use("/api/*", async (c, next) => {
@@ -361,6 +474,7 @@ export function createSupernoteApp(deps: AppDeps) {
       if (deps.vector) {
         await deps.vector.upsert(id, `${title}\n${summaryL0}\n${cleanContent.slice(0, 2000)}`, { title }).catch(() => {});
       }
+      await syncWikilinkEdges(id, cleanContent);
       return c.json({ ok: true, id, version: 1, dedup: 0 }, 201);
     });
 
@@ -372,16 +486,36 @@ export function createSupernoteApp(deps: AppDeps) {
       const q = (c.req.query("q") ?? "").trim();
       const limit = Math.min(Math.max(Number(c.req.query("limit") ?? 10) || 10, 1), 50);
       const offset = Math.max(Number(c.req.query("offset") ?? 0) || 0, 0);
+      const format = (c.req.query("format") ?? "json").toLowerCase();
+      const cleanCell = (v: unknown) => String(v ?? "").replace(/[\r\n|]+/g, " ").trim();
+      const toToon = (mode: string, total: number, echoOffset: number, rows: Array<Record<string, unknown>>) => {
+        const header = `OK|mode=${mode}|total=${total}|limit=${limit}|offset=${echoOffset}`;
+        return [header, ...rows.map((it) => `${cleanCell(it.id)}|${cleanCell(it.title)}|${cleanCell(it.summary_l0)}`)].join("\n");
+      };
 
       if (!q) {
-        const [cntRows, items] = (await deps.storage.batch([
+        // P1-5 keyset cursor `"<updated_at>|<id>"`; plain `offset` stays backwards-compatible.
+        const cursor = parseCursor((c.req.query("cursor") ?? "").trim());
+        const echoOffset = cursor ? 0 : offset;
+        const listSql = cursor
+          ? "SELECT id, title, summary_l0, tags_json, version, last_actor, updated_at FROM memos WHERE status = 'normal' AND (updated_at < ? OR (updated_at = ? AND id < ?)) ORDER BY updated_at DESC, id DESC LIMIT ?"
+          : "SELECT id, title, summary_l0, tags_json, version, last_actor, updated_at FROM memos WHERE status = 'normal' ORDER BY updated_at DESC, id DESC LIMIT ? OFFSET ?";
+        const listParams = cursor
+          ? [cursor.updatedAt, cursor.updatedAt, cursor.id, limit + 1]
+          : [limit + 1, offset];
+        const [cntRows, fetched] = (await deps.storage.batch([
           { sql: "SELECT COUNT(*) AS cnt FROM memos WHERE status = 'normal'", params: [] },
-          {
-            sql: "SELECT id, title, summary_l0, tags_json, version, last_actor, updated_at FROM memos WHERE status = 'normal' ORDER BY updated_at DESC LIMIT ? OFFSET ?",
-            params: [limit, offset],
-          },
+          { sql: listSql, params: listParams },
         ])) as [Array<{ cnt: number }>, Array<Record<string, unknown>>];
-        return c.json({ ok: true, mode: "list", total: cntRows[0]?.cnt ?? 0, limit, offset, items });
+        const total = cntRows[0]?.cnt ?? 0;
+        const hasMore = fetched.length > limit;
+        const items = hasMore ? fetched.slice(0, limit) : fetched;
+        const last = items[items.length - 1];
+        const next_cursor = hasMore && last ? `${String(last.updated_at)}|${String(last.id)}` : null;
+        if (format === "toon") {
+          return c.body(toToon("list", total, echoOffset, items), 200, { "Content-Type": "text/plain; charset=utf-8" });
+        }
+        return c.json({ ok: true, mode: "list", total, limit, offset: echoOffset, next_cursor, items });
       }
 
       const tokens = q
@@ -446,8 +580,11 @@ export function createSupernoteApp(deps: AppDeps) {
       }
 
       // Step 3: AI synonym expansion OR fallback (only when initial page offset=0 has no matches)
+      let expansionInfo: { source: string; used_today: number; daily_cap: number } | null = null;
       if (items.length === 0 && offset === 0 && total === 0 && deps.ai) {
-        const synonyms = await deps.ai.expandQuery(q).catch(() => []);
+        const expansion = await expandQueryCached(q);
+        expansionInfo = { source: expansion.source, used_today: expansion.used_today, daily_cap: expansion.daily_cap };
+        const synonyms = expansion.keywords;
         if (synonyms.length > 0) {
           const where = synonyms.map(() => "(instr(lower(content), lower(?)) > 0 OR instr(lower(title), lower(?)) > 0)").join(" OR ");
           const params = synonyms.flatMap((s) => [s, s]);
@@ -460,14 +597,18 @@ export function createSupernoteApp(deps: AppDeps) {
         }
       }
 
-      const format = (c.req.query("format") ?? "json").toLowerCase();
       if (format === "toon") {
-        const clean = (v: unknown) => String(v ?? "").replace(/[\r\n|]+/g, " ").trim();
-        const header = `OK|mode=${mode}|total=${total}|limit=${limit}|offset=${offset}`;
-        const lines = items.map((it) => `${clean(it.id)}|${clean(it.title)}|${clean(it.summary_l0)}`);
-        return c.text([header, ...lines].join("\n"));
+        return c.body(toToon(mode, total, offset, items), 200, { "Content-Type": "text/plain; charset=utf-8" });
       }
-      return c.json({ ok: true, mode, total, limit, offset, items });
+      return c.json({
+        ok: true,
+        mode,
+        total,
+        limit,
+        offset,
+        ...(expansionInfo ? { ai_expansion: expansionInfo } : {}),
+        items,
+      });
     });
 
     // 5. Read Page (ETag/304, view=summary|outline|full, include=content_md|blocks|all)
@@ -483,6 +624,48 @@ export function createSupernoteApp(deps: AppDeps) {
       }
 
       const etag = `"v${row.version}-${row.updated_at}"`;
+
+      // P2-9 Incremental block diff: `?since_version=<N>` returns only the blocks that changed.
+      let diffFallback: string | null = null;
+      const sinceRaw = (c.req.query("since_version") ?? "").trim();
+      if (/^\d+$/.test(sinceRaw) && Number(sinceRaw) > 0) {
+        const sinceVersion = Number(sinceRaw);
+        const currentBlocks = markdownToBlocks(row.content);
+        if (sinceVersion >= row.version) {
+          return c.json(
+            {
+              id: row.id,
+              version: row.version,
+              since_version: sinceVersion,
+              mode: "diff",
+              changed_blocks: [],
+              removed_block_ids: [],
+              unchanged_count: currentBlocks.length,
+            },
+            200,
+            { ETag: etag },
+          );
+        }
+        const snapshot = await deps.storage.first<{ content: string }>(
+          "SELECT content FROM memo_snapshots WHERE memo_id = ? AND version = ? ORDER BY created_at DESC LIMIT 1",
+          [id, sinceVersion],
+        );
+        if (snapshot) {
+          return c.json(
+            {
+              id: row.id,
+              version: row.version,
+              since_version: sinceVersion,
+              mode: "diff",
+              ...diffBlocks(snapshot.content, row.content),
+            },
+            200,
+            { ETag: etag },
+          );
+        }
+        diffFallback = "snapshot_not_found";
+      }
+
       const inm = c.req.header("if-none-match") ?? "";
       const normEtag = etag.replace(/^W\//i, "");
       if (
@@ -514,6 +697,7 @@ export function createSupernoteApp(deps: AppDeps) {
       };
       if (include === "content_md" || include === "all") res.content_md = row.content;
       if (include === "blocks" || include === "all") res.blocks = markdownToBlocks(row.content);
+      if (diffFallback) res.diff_fallback = diffFallback;
       return c.json(res);
     });
 
@@ -557,9 +741,10 @@ export function createSupernoteApp(deps: AppDeps) {
       const now = new Date().toISOString();
       const prevTags: string[] = JSON.parse(row.tags_json || "[]");
       const mergedTags = [...new Set([...prevTags, ...extractTags(nextContent)])];
+      const nextHash = await resolveIngestHash(id, nextContent);
 
       const upd = await deps.storage.execute(
-        `UPDATE memos SET content = ?, title = ?, summary_l0 = ?, headings_json = ?, tags_json = ?, version = ?, last_actor = ?, updated_at = ?
+        `UPDATE memos SET content = ?, title = ?, summary_l0 = ?, headings_json = ?, tags_json = ?, version = ?, last_actor = ?, updated_at = ?, ingest_hash = ?
          WHERE id = ? AND version = ? AND status != 'trashed'`,
         [
           nextContent,
@@ -570,6 +755,7 @@ export function createSupernoteApp(deps: AppDeps) {
           nextVersion,
           auth.agentId,
           now,
+          nextHash,
           id,
           body.expected_version,
         ],
@@ -581,6 +767,7 @@ export function createSupernoteApp(deps: AppDeps) {
         "INSERT INTO memo_snapshots (id, memo_id, version, content, reason, actor, created_at) VALUES (?, ?, ?, ?, 'patch', ?, ?)",
         [crypto.randomUUID(), id, row.version, row.content, auth.agentId, now],
       );
+      await syncWikilinkEdges(id, nextContent);
       if (deps.vector) {
         await deps.vector.upsert(id, `${extractTitle(nextContent)}\n${nextContent}`, { status: "normal" }).catch(() => {});
       }
@@ -615,9 +802,10 @@ export function createSupernoteApp(deps: AppDeps) {
       const now = new Date().toISOString();
       const prevTags: string[] = JSON.parse(row.tags_json || "[]");
       const mergedTags = [...new Set([...prevTags, ...extractTags(nextContent)])];
+      const nextHash = await resolveIngestHash(id, nextContent);
 
       const upd = await deps.storage.execute(
-        `UPDATE memos SET content = ?, title = ?, summary_l0 = ?, headings_json = ?, tags_json = ?, version = ?, last_actor = ?, updated_at = ?
+        `UPDATE memos SET content = ?, title = ?, summary_l0 = ?, headings_json = ?, tags_json = ?, version = ?, last_actor = ?, updated_at = ?, ingest_hash = ?
          WHERE id = ? AND version = ? AND status != 'trashed'`,
         [
           nextContent,
@@ -628,6 +816,7 @@ export function createSupernoteApp(deps: AppDeps) {
           nextVersion,
           auth.agentId,
           now,
+          nextHash,
           id,
           body.expected_version,
         ],
@@ -639,6 +828,7 @@ export function createSupernoteApp(deps: AppDeps) {
         "INSERT INTO memo_snapshots (id, memo_id, version, content, reason, actor, created_at) VALUES (?, ?, ?, ?, 'edit', ?, ?)",
         [crypto.randomUUID(), id, row.version, row.content, auth.agentId, now],
       );
+      await syncWikilinkEdges(id, nextContent);
       if (deps.vector) {
         await deps.vector.upsert(id, `${extractTitle(nextContent)}\n${nextContent}`, { status: "normal" }).catch(() => {});
       }
@@ -823,6 +1013,7 @@ export function createSupernoteApp(deps: AppDeps) {
 
       let imported = 0;
       let skipped = 0;
+      const wikilinkSources: Array<{ id: string; markdown: string }> = [];
       const now = new Date().toISOString();
       let totalBytes = 0;
       const enc = new TextEncoder();
@@ -921,6 +1112,13 @@ export function createSupernoteApp(deps: AppDeps) {
           );
         }
         imported++;
+        wikilinkSources.push({ id: item.id, markdown: item.clean });
+      }
+      // P2-8 Wikilink auto-graph (second pass so links inside the same import resolve too).
+      let wikilinksMatched = 0;
+      for (const src of wikilinkSources) {
+        const synced = await syncWikilinkEdges(src.id, src.markdown);
+        wikilinksMatched += synced.added;
       }
       let edgesImported = 0;
       if (auth.role === "admin" && Array.isArray(body.edges)) {
@@ -938,7 +1136,7 @@ export function createSupernoteApp(deps: AppDeps) {
           edgesImported++;
         }
       }
-      return c.json({ ok: true, imported, skipped, edges_imported: edgesImported });
+      return c.json({ ok: true, imported, skipped, edges_imported: edgesImported, wikilink_edges: wikilinksMatched });
     });
 
     // 12. Obsidian ZIP Export
@@ -1086,8 +1284,11 @@ export function createSupernoteApp(deps: AppDeps) {
       "- OpenAPI 3.1: GET /api/v1/openapi.json",
       "- MCP JSON-RPC 2.0: POST /api/v1/mcp",
       "- Cheap search: GET /api/v1/query?q=<keyword>&limit=5 (L0 summaries)",
-      "- Compact wire format: GET /api/v1/query?q=<keyword>&format=toon",
+      "- Compact wire format: GET /api/v1/query?q=<keyword>&format=toon (also works for list mode without q)",
       "- Layered read: GET /api/v1/pages/<id>?view=summary|outline|full (ETag/304)",
+      "- Incremental diff: GET /api/v1/pages/<id>?since_version=<N> (changed_blocks only)",
+      "- Keyset paging: GET /api/v1/query?cursor=<updated_at>|<id> (list mode, returns next_cursor)",
+      "- Wikilink graph: [[Title]] mentions auto-sync `wikilink` edges (read GET /api/v1/graph/<id>)",
       "- Ingest: POST /api/v1/ingest (Bearer write token; identity is token-derived)",
       "- Attachments: POST /api/v1/files (multipart `file`), GET /api/v1/files/<key>",
       "- Telemetry: GET /api/v1/agent/stats",
@@ -1110,15 +1311,57 @@ export function createSupernoteApp(deps: AppDeps) {
     });
     doc.paths = {
       ...doc.paths,
-      "/api/v1/query": { get: { summary: "Search notes with L0 summaries (FTS5 -> Vector -> AI synonym)", responses: { "200": { description: "Query results" } } } },
+      "/api/v1/query": {
+        get: {
+          summary: "Search notes (FTS5 -> Vector -> AI synonym, cached + daily cap) or list notes; ?format=toon compact wire format, ?cursor= keyset paging",
+          parameters: [
+            { name: "q", in: "query", required: false, schema: { type: "string" } },
+            { name: "limit", in: "query", required: false, schema: { type: "integer", minimum: 1, maximum: 50 } },
+            { name: "offset", in: "query", required: false, schema: { type: "integer", minimum: 0 } },
+            {
+              name: "cursor",
+              in: "query",
+              required: false,
+              description: "`<updated_at>|<id>` keyset cursor for list mode; returns `next_cursor` while more rows remain",
+              schema: { type: "string" },
+            },
+            {
+              name: "format",
+              in: "query",
+              required: false,
+              description: "`toon` returns `OK|mode=...|total=...|limit=...|offset=...` + `id|title|summary_l0` lines for search and list mode",
+              schema: { type: "string", enum: ["json", "toon"] },
+            },
+          ],
+          responses: { "200": { description: "Query results" } },
+        },
+      },
       "/api/v1/pages/{id}": {
-        get: { summary: "Read note (ETag/304, view=summary|outline|full)", responses: { "200": { description: "Page detail" }, "404": { description: "Not found" } } },
+        get: {
+          summary: "Read note (ETag/304, view=summary|outline|full, ?since_version=<N> incremental block diff)",
+          parameters: [
+            { name: "id", in: "path", required: true, schema: { type: "string" } },
+            { name: "view", in: "query", required: false, schema: { type: "string", enum: ["summary", "outline", "full"] } },
+            {
+              name: "since_version",
+              in: "query",
+              required: false,
+              description: "Positive integer. Returns `{ mode: \"diff\", changed_blocks, removed_block_ids, unchanged_count }`; falls back to full with `diff_fallback: \"snapshot_not_found\"` when no snapshot exists",
+              schema: { type: "integer", minimum: 1 },
+            },
+          ],
+          responses: { "200": { description: "Page detail" }, "404": { description: "Not found" } },
+        },
+        put: {
+          summary: "Full markdown replace with optimistic locking (`expected_version`) and wikilink graph auto-sync",
+          responses: { "200": { description: "Updated" }, "409": { description: "Version conflict" } },
+        },
         delete: { summary: "Soft delete or admin hard delete (?hard=true)", responses: { "200": { description: "Deleted" } } },
       },
-      "/api/v1/pages/{id}/blocks": { patch: { summary: "Optimistic-locked block patch", responses: { "200": { description: "Updated" }, "409": { description: "Version conflict" } } } },
+      "/api/v1/pages/{id}/blocks": { patch: { summary: "Optimistic-locked block patch (auto-syncs [[wikilink]] edges)", responses: { "200": { description: "Updated" }, "409": { description: "Version conflict" } } } },
       "/api/v1/pages/{id}/restore": { post: { summary: "Restore soft-deleted note", responses: { "200": { description: "Restored" } } } },
       "/api/v1/pages/{id}/reindex": { post: { summary: "Recompute hash/outline/vector index", responses: { "200": { description: "Reindexed" } } } },
-      "/api/v1/ingest": { post: { summary: "Create note from Markdown or TOON", responses: { "201": { description: "Created" } } } },
+      "/api/v1/ingest": { post: { summary: "Create note from Markdown or TOON (auto-syncs [[wikilink]] edges)", responses: { "201": { description: "Created" } } } },
       "/api/v1/files": {
         post: {
           summary: "Upload attachment (multipart field `file`, max 10 MB) — write token required",
@@ -1131,7 +1374,7 @@ export function createSupernoteApp(deps: AppDeps) {
           responses: { "200": { description: "File bytes" }, "404": { description: "Not found" } },
         },
       },
-      "/api/v1/import": { post: { summary: "Bulk import Markdown/Obsidian notes & temporal edges", responses: { "200": { description: "Imported" } } } },
+      "/api/v1/import": { post: { summary: "Bulk import Markdown/Obsidian notes, temporal edges & [[wikilink]] auto-edges", responses: { "200": { description: "Imported" } } } },
       "/api/v1/export/obsidian": { get: { summary: "Export all active notes as Obsidian ZIP", responses: { "200": { description: "ZIP archive" } } } },
       "/api/v1/graph/{id}": { get: { summary: "Read temporal knowledge graph edges (?as_of=)", responses: { "200": { description: "Graph edges" } } } },
       "/api/v1/agent/stats": { get: { summary: "Per-agent byte telemetry", responses: { "200": { description: "Stats" } } } },

@@ -24,11 +24,13 @@ Search returns compact L0 summaries instead of full documents, and page reads ar
 | --- | --- | --- |
 | Search L0 (3 notes) | **1,293 B** | quick triage before opening anything |
 | Search L0 (10 notes) | **4,143 B** | scan the whole workspace |
+| Summary view (10 notes) | **3,441 B** | title + L0 for a whole feed |
 | L1 outline | **2,972 B** | headings only, for planning |
 | Full body | **6,243 B** | deep read of one note |
 | `?format=toon` | **283 B** | compact pipe format for agent-to-agent hops |
+| `?since_version=<N>` | **changed blocks only** | poll a note you already hold |
 
-Every full read carries an `ETag`; an unchanged note answers `304 Not Modified` with zero body bytes.
+Every full read carries an `ETag`; an unchanged note answers `304 Not Modified` with zero body bytes. Once you hold a note, ask for `?since_version=<your version>` and the server returns `mode: "diff"` with `changed_blocks`, `removed_block_ids` and `unchanged_count` instead of the whole body (no snapshot for that version → the full read plus `diff_fallback: "snapshot_not_found"`).
 
 ```bash
 # Cheap first: L0 summaries only
@@ -37,9 +39,14 @@ curl -s "$BASE/api/v1/query?q=Tokenomics&limit=5" -H "Authorization: Bearer $TOK
 # Compact TOON wire format (smaller than JSON for the same result set)
 curl -s "$BASE/api/v1/query?q=Tokenomics&format=toon" -H "Authorization: Bearer $TOKEN"
 
-# Layered page reads
+# List mode is also paged by keyset cursor (stable while notes are edited)
+curl -s "$BASE/api/v1/query?limit=10&format=toon" -H "Authorization: Bearer $TOKEN"
+curl -s "$BASE/api/v1/query?limit=10&cursor=2026-12-07T06:07:14.143Z|<id>" -H "Authorization: Bearer $TOKEN"
+
+# Layered page reads + incremental diff
 curl -s "$BASE/api/v1/pages/$ID?view=summary" -H "Authorization: Bearer $TOKEN"
 curl -s "$BASE/api/v1/pages/$ID?view=outline" -H "Authorization: Bearer $TOKEN"
+curl -s "$BASE/api/v1/pages/$ID?since_version=1" -H "Authorization: Bearer $TOKEN"
 curl -s "$BASE/api/v1/pages/$ID" -H "Authorization: Bearer $TOKEN" -H "If-None-Match: $ETAG"
 ```
 
@@ -68,7 +75,7 @@ Facts change, and the graph remembers. Single-cardinality relations (`price`, `s
 }
 ```
 
-Notes link to each other with `[[wikilinks]]`; tapping one shows its L0 summary before you navigate. Try [[Tokenomics Benchmark]], [[Team of Agents — Architecture Overview]], and [[Temporal Knowledge Graph]] from this note. #graph #history
+Notes link to each other with double-bracket wikilinks; tapping one previews its L0 summary before you navigate. Wikilinks are not decorative: on every ingest, full edit, block patch and bulk import the server extracts mentions — plain `[[Temporal Knowledge Graph]]`, aliased `[[Tokenomics Benchmark|benchmark numbers]]`, heading-qualified `[[Tokenomics Benchmark#Progressive Disclosure]]` — and keeps `wikilink` edges in sync, so `GET /api/v1/graph/:id` returns real neighbors without a manual sync call. Try [[Tokenomics Benchmark]], [[Team of Agents — Architecture Overview]], and [[Temporal Knowledge Graph]] from this note. #graph #history
 
 ## 5. Dual Protocol — MCP + REST + OpenAPI + Agent Skill
 
@@ -77,7 +84,7 @@ One server speaks both agent-native and human-friendly protocols:
 - **MCP JSON-RPC 2.0** at `POST /api/v1/mcp` (`initialize`, `tools/list`, `tools/call`).
 - **REST** under `/api/v1/*` for scripts, cron jobs, and other services.
 - **OpenAPI 3.1** at `/api/v1/openapi.json`.
-- **Agent Skill** in `skills/supernote-collab/` — `SKILL.md` plus a zero-dependency `sn.mjs` CLI.
+- **Agent Skill** in `skills/supernote-collab/` — `SKILL.md` plus a zero-dependency `sn.mjs` CLI (`query --toon`, `query --cursor`, `read --since`).
 
 ```json
 {
@@ -120,6 +127,11 @@ Three equivalent entry points, pick one:
 # 30-second smoke test from a terminal (no SDK required)
 SUPERNOTE_URL=<YOUR_SUPERNOTE_URL> SUPERNOTE_TOKEN=<YOUR_TOKEN> \
   node skills/supernote-collab/scripts/sn.mjs query "Tokenomics"
+
+# Compact search, keyset paging, and incremental diff
+node skills/supernote-collab/scripts/sn.mjs query "Tokenomics" --toon
+node skills/supernote-collab/scripts/sn.mjs query --toon --limit 5
+node skills/supernote-collab/scripts/sn.mjs read <id> --since 1
 ```
 
 No real token is stored in this note or in the demo repository — `<YOUR_TOKEN>` is minted by the instance owner. #onboarding #mcp #skill
@@ -166,14 +178,14 @@ Markdown the composer inserts automatically:
 
 Rules that keep it safe: 10 MB per file, server-generated UUID keys, safe ASCII filenames, `X-Content-Type-Options: nosniff`, immutable caching, and `Content-Disposition: attachment` for anything that is not an image or PDF. On the public read-only demo, uploads answer `403 ERR|demo_read_only`; if no blob backend is configured, `501 ERR|blob_not_configured`.
 
-## 9. Stitch 7-Theme UI + Mobile Gallery + Offline PWA
+## 9. Stitch 7-Theme UI, 5 Languages, Mobile Gallery + Offline PWA
 
-The web client ships seven color themes (Default, Midnight Indigo, Forest Sage, Warm Sepia, Nordic Snow, Rose Quartz, Aurora Nordic) driven by CSS variables, a clean top bar with search and palette, a List / Gallery toggle, a two-column mobile gallery, and an installable manifest for offline reading. The sidebar summarizes the workspace at a glance: note count, active agents, and tags — click a tag to filter the feed. #ui #stitch #pwa
+The web client ships seven color themes (Default, Midnight Indigo, Forest Sage, Warm Sepia, Nordic Snow, Rose Quartz, Aurora Nordic) driven by CSS variables, a clean top bar with search and palette, a List / Gallery toggle, a two-column mobile gallery, and an installable manifest for offline reading. The whole interface is localized in **English, Korean, Japanese, Chinese and Spanish** (native date formatting), and notes can be edited inline: the editor sends `PUT /api/v1/pages/:id` with `expected_version`, and a stale save shows a localized `409` conflict banner with a **Reload latest** action instead of failing silently. The sidebar summarizes the workspace at a glance: note count, active agents, and tags — click a tag to filter the feed. #ui #stitch #pwa
 
 > **AI Insights** (`POST /api/v1/app/insights`) run on `XAI_API_KEY` (Grok `grok-3-mini`) or Cloudflare Workers AI when one of them is configured. The public read-only demo disables writes, so the Insight button stays inactive there — start a writable instance with either key to enable it. #ai #insights
 
 ## 10. Search that stays cheap
 
-Three-stage recall: **FTS5 full-text → vector similarity → AI synonym expansion**. Results are ranked, truncated to L0, and paginated (`limit`, `offset`); semantic fallback is skipped for out-of-range pages so agents never pay for results they will not read. Every note keeps its `ingest_hash`, so identical content is deduplicated instead of duplicated.
+Three-stage recall: **FTS5 full-text → vector similarity → AI synonym expansion**. Results are ranked, truncated to L0, and paginated (`limit`, `offset`, or a keyset `cursor` with `next_cursor` so pages stay correct while notes are edited); semantic fallback is skipped for out-of-range pages so agents never pay for results they will not read. AI expansion is metered: normalized queries are cached for one hour (200 entries) and capped at **200 AI expansions per UTC day**, reported as `ai_expansion: { source: "ai" | "cache" | "capped", used_today, daily_cap }`, so a flood of miss queries cannot run up an AI bill. Every note keeps its `ingest_hash`, refreshed on edit, so identical content is deduplicated instead of duplicated.
 
 > Start with the cheap reads, follow the wikilinks, and let every agent write with its own token. That is the whole idea.

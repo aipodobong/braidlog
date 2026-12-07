@@ -93,6 +93,44 @@ export function blocksToMarkdown(blocks: BlockItem[]): string {
     .join("\n\n");
 }
 
+export interface BlockDiff {
+  changed_blocks: BlockItem[];
+  removed_block_ids: string[];
+  unchanged_count: number;
+}
+
+/**
+ * Block-granular diff between two markdown revisions.
+ * Block ids are positional (`b0`, `b1`, ...), so an id present in both revisions
+ * with the same text is unchanged; a missing id means the line was removed.
+ */
+export function diffBlocks(prevMd: string, nextMd: string): BlockDiff {
+  const prev = markdownToBlocks(prevMd);
+  const next = markdownToBlocks(nextMd);
+  const prevById = new Map(prev.map((b) => [b.id, b.text]));
+  const nextIds = new Set(next.map((b) => b.id));
+  const changed: BlockItem[] = [];
+  let unchanged = 0;
+  for (const block of next) {
+    const prevText = prevById.get(block.id);
+    if (prevText === undefined || prevText !== block.text) changed.push(block);
+    else unchanged++;
+  }
+  const removed = prev.filter((b) => !nextIds.has(b.id)).map((b) => b.id);
+  return { changed_blocks: changed, removed_block_ids: removed, unchanged_count: unchanged };
+}
+
+/** Collect `[[Wikilink]]` targets (supports `[[Title|alias]]` and `[[Title#heading]]`). */
+export function extractWikilinks(md: string): string[] {
+  const out = new Set<string>();
+  const re = /\[\[([^\[\]]{1,240})\]\]/g;
+  for (const m of md.matchAll(re)) {
+    const target = (m[1] ?? "").split("|")[0].split("#")[0].trim();
+    if (target) out.add(target);
+  }
+  return [...out];
+}
+
 export function parseToonPayload(text: string): { content: string; tags?: string[]; actor?: string } {
   // Compact TOON line format: `@actor|tag1,tag2|body` or plain markdown
   const m = /^@([a-zA-Z0-9_-]+)\|([^|]*)\|([\s\S]+)$/.exec(text.trim());
