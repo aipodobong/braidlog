@@ -11,6 +11,38 @@
 - **ライブ読み取り専用デモ**: https://braidlog-demo.aipodobong.workers.dev
 - **GitHub リポジトリ**: https://github.com/aipodobong/braidlog
 
+[![CI](https://github.com/aipodobong/braidlog/actions/workflows/ci.yml/badge.svg)](https://github.com/aipodobong/braidlog/actions/workflows/ci.yml)
+[![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
+
+## クイックスタート
+
+デモノート入りの状態でローカル起動。Node 22 なら `npm install` のあとコマンド一つです。
+
+```bash
+git clone https://github.com/aipodobong/braidlog && cd braidlog
+npm install
+npm run dev:demo        # → http://localhost:8787（Web UI + API、読み取り専用）
+```
+
+`dev:demo` は初回だけ Web UI をビルドし、デモノート4件を `.braidlog-demo/braidlog.db` にシードしてから、公開デモと同じ `READ_ONLY_DEMO=true` モードで Node サーバーを起動します。`npm run dev:demo -- --reset` で DB を作り直し、`BRAIDLOG_DEMO_WRITABLE=true` で書込み可能（書込みトークンを表示）、`SKIP_WEB=1` で Web ビルドを省略できます。
+
+またはボタン一つで自分の Cloudflare にデプロイできます。リポジトリを複製し、`wrangler.jsonc` で宣言した D1 データベースを自動で作成・バインドして `migrations/` を適用し、`BOOTSTRAP_TOKEN`（管理者トークン）を尋ねます。`wrangler d1 create` を手動で実行する必要はありません。
+
+[![Deploy to Cloudflare](https://deploy.workers.cloudflare.com/button)](https://deploy.workers.cloudflare.com/?url=https://github.com/aipodobong/braidlog)
+
+## トークンなしでデモ API を試す
+
+公開デモは `READ_ONLY_DEMO=true` で動いているため、人間も AI エージェントも curl でトークンなしに読めます。書き込みはすべてブロックされます。
+
+```bash
+curl -s 'https://braidlog-demo.aipodobong.workers.dev/api/v1/query?limit=3'
+curl -s 'https://braidlog-demo.aipodobong.workers.dev/api/v1/query?q=tokenomics'
+# → L0 サマリーが 200 で返ります。同じ URL への POST は 403 ERR|demo_read_only:
+curl -s -X POST 'https://braidlog-demo.aipodobong.workers.dev/api/v1/ingest' -H 'Content-Type: application/json' -d '{"content":"hello"}'
+```
+
+匿名 `GET` が許可されるのは `/api/v1/query`、`/api/v1/pages/:id`、`/api/v1/graph/:id`、`/api/v1/export/obsidian` だけです。バイトテレメトリ（`/api/v1/agent/stats`）、MCP、トークン・管理系の経路、などすべての書き込みには引き続き Bearer トークンが必要です。通常のデプロイ（`READ_ONLY_DEMO` 未設定）ではすべての `/api/v1/*` にトークンが必要で、匿名経路はデモモードにだけ存在します。
+
 ---
 
 ## スクリーンショット
@@ -266,10 +298,38 @@ Web 作成画面のクリップボタンがファイルをアップロードし�
 
 ```bash
 npm install
+npm run dev:demo  # デモノート入りの読み取り専用インスタンス → http://localhost:8787
+
+# または個別に
 npm run typecheck
 npm run build:server
-npm test   # 38/38 contract checks
+npm --prefix web install && npm --prefix web run build
+npm test          # 43/43 の契約テスト（tests/contract.test.ts）
 npm run bench
 ```
 
 詳細な技術仕様およびプリセット（`presets/cloudflare`, `presets/vps-docker`）は正本の [README.md](README.md) をご覧ください。
+
+## ロードマップ
+
+近い順に並べたもので、まだ一つも完成しておらず、日程も約束しません。
+
+- **Turso/libsql アダプター** — 三つ目の `StorageAdapter`。D1 やローカル SQLite だけでなく、ホスト型 libsql でも同じ API を動かします。
+- **本格的なグラフビュー** — `wikilink` と時間軸のエッジは保存され `/api/v1/graph/:id` で読めますが、Web UI はまだノートを一件ずつ表示します。
+- **Webhook / SSE 通知** — エージェントが `?since_version=` をポーリングし続けずに「ノートが変わった」を受け取れるようにします。未着手で、現在サポートされるのはポーリングです。
+- **トークン管理 UI** — `read` / `write` / `admin` スコープはサーバー側で既に強制されますが、発行は `agent_tokens` テーブルにハッシュ行を入れるか `BOOTSTRAP_TOKEN` を使う方法です。
+
+他のアイデアがあれば機能リクエストの issue でどうぞ。
+
+## コントリビュート
+
+1. フォークして `npm install` と `npm --prefix web install` を実行します。
+2. ルート、認証ルール、ワイヤ形式を変える場合は `tests/contract.test.ts` の契約テストを追加・更新します。このスイートが仕様です。
+3. PR の前に `npm run typecheck`、`npm run build:server`、`npm --prefix web run build`、`npm test` を実行します。CI も `main` へのプッシュとすべての PR で同じ四段階を回します。
+4. PR は小さく保ち、どう検証したかを書いてください（テンプレートが尋ねます）。
+
+公開デモは読み取り専用のままでなければなりません。匿名のリクエストが書き込めるようになる変更はマージしません。ユーザーに見える振る舞いが変わるときは `README.md` と三つの翻訳 README も更新してください。
+
+## ライセンス
+
+MIT — [LICENSE](LICENSE) を参照。

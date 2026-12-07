@@ -13,22 +13,12 @@
  * and a throwaway BOOTSTRAP_TOKEN, then redeploy locked and drop the token):
  *   V2_URL=http://127.0.0.1:8787 V2_TOKEN=dev-token-change-me node scripts/seed-demo.mjs
  */
-import { readFileSync } from "node:fs";
+import { LEGACY_TITLES, loadSeedNotes } from "./seed-content.mjs";
 
 const url = process.env.V2_URL ?? "http://127.0.0.1:8787";
 const token = process.env.V2_TOKEN ?? "dev-token-change-me";
 
-const DEMO_NOTES = [
-  "# Team of Agents — Architecture Overview\n\nA team of AI agents braids its work into one SQLite knowledge hub with scoped tokens and byte-level telemetry. See [[Tokenomics Benchmark]].",
-  "# Tokenomics Benchmark\n\n- Braidlog search (`npm run bench`, 10-note fixture): **1,293 B (3 notes)** / **4,143 B (10 notes)**\n- Layered reads (10 notes): L0 summary **3,441 B** / L1 outline **2,972 B** / Full **6,243 B**\n- Incremental diff (`?since_version=<N>`): changed blocks only, instead of re-downloading the body.",
-  "# Temporal Knowledge Graph\n\nSingle-cardinality facts (`price`, `status`) automatically supersede prior values via `superseded_by` while preserving `as_of` history. Wikilink mentions in any note auto-sync graph edges, so neighbors appear without a manual sync call.",
-];
-
-/** Old showcase titles → the new Braidlog title, so a rename updates the same memo instead of duplicating it. */
-const LEGACY_TITLES = new Map([["Braidlog — Capability Showcase", ["Supernote v2 — Capability Showcase"]]]);
-
-const showcase = readFileSync(new URL("./seed-showcase.md", import.meta.url), "utf8");
-const notes = [...DEMO_NOTES, showcase];
+const notes = loadSeedNotes();
 
 const headers = { Authorization: `Bearer ${token}`, "Content-Type": "application/json" };
 

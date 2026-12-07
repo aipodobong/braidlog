@@ -4,6 +4,7 @@ dist/
 dist-web/
 .wrangler/
 .dev.vars
+.braidlog-demo/
 *.db
 *.db-wal
 *.db-shm

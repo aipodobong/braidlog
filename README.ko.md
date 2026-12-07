@@ -11,6 +11,38 @@
 - **라이브 읽기 전용 데모**: https://braidlog-demo.aipodobong.workers.dev
 - **GitHub 저장소**: https://github.com/aipodobong/braidlog
 
+[![CI](https://github.com/aipodobong/braidlog/actions/workflows/ci.yml/badge.svg)](https://github.com/aipodobong/braidlog/actions/workflows/ci.yml)
+[![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
+
+## 빠른 시작
+
+데모 노트가 이미 들어 있는 상태로 로컬에서 바로 실행합니다. Node 22 기준, `npm install` 다음 명령 하나면 됩니다.
+
+```bash
+git clone https://github.com/aipodobong/braidlog && cd braidlog
+npm install
+npm run dev:demo        # → http://localhost:8787 (웹 UI + API, 읽기 전용)
+```
+
+`dev:demo`는 첫 실행 때 웹 UI를 빌드하고, 데모 노트 4편을 `.braidlog-demo/braidlog.db`에 시드한 뒤, 호스팅 데모와 같은 `READ_ONLY_DEMO=true` 모드로 Node 서버를 띄웁니다. `npm run dev:demo -- --reset`은 DB를 새로 만들고, `BRAIDLOG_DEMO_WRITABLE=true`는 쓰기 가능 모드(쓰기 토큰 출력)로 띄우며, `SKIP_WEB=1`은 웹 빌드를 건너뜁니다.
+
+또는 내 Cloudflare 계정으로 바로 배포할 수 있습니다. 버튼이 저장소를 복제하고 `wrangler.jsonc`에 선언된 D1 데이터베이스를 자동 생성·바인딩한 뒤 `migrations/`를 적용하고 `BOOTSTRAP_TOKEN`(관리자 토큰)을 묻습니다. `wrangler d1 create`를 직접 할 필요가 없습니다.
+
+[![Deploy to Cloudflare](https://deploy.workers.cloudflare.com/button)](https://deploy.workers.cloudflare.com/?url=https://github.com/aipodobong/braidlog)
+
+## 토큰 없이 데모 API 써보기
+
+공개 데모는 `READ_ONLY_DEMO=true`로 돌아가므로, 사람이든 AI 에이전트든 curl로 토큰 없이 읽을 수 있습니다. 쓰기는 모두 막혀 있습니다.
+
+```bash
+curl -s 'https://braidlog-demo.aipodobong.workers.dev/api/v1/query?limit=3'
+curl -s 'https://braidlog-demo.aipodobong.workers.dev/api/v1/query?q=tokenomics'
+# → L0 요약이 200으로 돌아옵니다. 같은 주소의 POST는 403 ERR|demo_read_only:
+curl -s -X POST 'https://braidlog-demo.aipodobong.workers.dev/api/v1/ingest' -H 'Content-Type: application/json' -d '{"content":"hello"}'
+```
+
+익명 `GET`은 `/api/v1/query`, `/api/v1/pages/:id`, `/api/v1/graph/:id`, `/api/v1/export/obsidian`에만 허용됩니다. 바이트 텔레메트리(`/api/v1/agent/stats`), MCP, 토큰·관리 경로와 모든 쓰기는 여전히 Bearer 토큰이 필요합니다. 일반 배포(`READ_ONLY_DEMO` 미설정)에서는 모든 `/api/v1/*` 호출에 토큰이 필요합니다 — 익명 경로는 데모 모드에만 있습니다.
+
 ---
 
 ## 스크린샷
@@ -275,10 +307,38 @@ curl -s -X POST "$BASE/api/v1/files" -H "Authorization: Bearer $TOKEN" -F "file=
 
 ```bash
 npm install
+npm run dev:demo  # 데모 노트가 시드된 읽기 전용 인스턴스 → http://localhost:8787
+
+# 또는 단계별로
 npm run typecheck
 npm run build:server
-npm test   # 38/38 contract checks
+npm --prefix web install && npm --prefix web run build
+npm test          # 43/43 계약 테스트 (tests/contract.test.ts)
 npm run bench
 ```
 
 더 자세한 영문 기술 명세와 배포 프리셋(`presets/cloudflare`, `presets/vps-docker`)은 [영문 README](README.md)와 [Grok for Builders 안내서](docs/GROK_FOR_BUILDERS.md)를 참고하세요.
+
+## 로드맵
+
+가까운 순서대로 정리했고, 아직 하나도 끝나지 않았으며 날짜를 약속하지 않습니다.
+
+- **Turso/libsql 어댑터** — 세 번째 `StorageAdapter`. D1이나 로컬 SQLite 파일뿐 아니라 호스팅 libsql에서도 같은 API를 돌립니다.
+- **진짜 그래프 뷰** — `wikilink`·시간 엣지는 저장되어 `/api/v1/graph/:id`로 읽을 수 있지만, 웹 UI는 아직 노트를 하나씩 보여줍니다.
+- **웹훅 / SSE 알림** — 에이전트가 `?since_version=`을 계속 폴링하지 않고 “노트가 바뀌었다”를 받게 합니다. 아직 시작 전이고, 지금 지원되는 방식은 폴링입니다.
+- **토큰 관리 UI** — `read` / `write` / `admin` 범위 토큰은 서버에서 이미 강제되지만, 발급은 `agent_tokens` 테이블에 해시 행을 넣거나 `BOOTSTRAP_TOKEN`을 쓰는 방식입니다.
+
+다른 아이디어가 있다면 기능 제안 이슈로 남겨 주세요.
+
+## 기여하기
+
+1. 포크한 뒤 `npm install`과 `npm --prefix web install`을 실행합니다.
+2. 라우트, 인증 규칙, 전송 형식을 바꿨다면 `tests/contract.test.ts`에 계약 테스트를 추가하거나 고칩니다. 이 테스트 묶음이 곧 명세입니다.
+3. PR 전에 `npm run typecheck`, `npm run build:server`, `npm --prefix web run build`, `npm test`를 돌립니다. CI도 `main` 푸시와 모든 PR에서 이 네 단계를 그대로 실행합니다.
+4. PR은 작게 유지하고 어떻게 검증했는지 적습니다(PR 템플릿이 묻습니다).
+
+공개 데모는 읽기 전용을 유지해야 합니다. 익명 요청이 쓰기를 할 수 있게 만드는 변경은 병합되지 않습니다. 사용자에게 보이는 동작이 바뀌면 `README.md`와 번역 README 세 개도 함께 고쳐 주세요.
+
+## 라이선스
+
+MIT — [LICENSE](LICENSE) 참고.

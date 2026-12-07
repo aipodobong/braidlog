@@ -9,8 +9,8 @@ import { createTranslator } from "../web/src/i18n.js";
 
 const initSql = readFileSync(new URL("../migrations/0001_init.sql", import.meta.url), "utf8");
 
-function setupTestApp(opts?: { readOnlyDemo?: boolean }) {
-  const storage = new NodeSqliteAdapter(":memory:", initSql);
+function setupTestApp(opts?: { readOnlyDemo?: boolean; storage?: NodeSqliteAdapter }) {
+  const storage = opts?.storage ?? new NodeSqliteAdapter(":memory:", initSql);
   const app = createSupernoteApp({
     storage,
     buildSha: "test-sha",
@@ -36,7 +36,7 @@ const asJson = (r: Response) => r.json() as Promise<any>;
 const H_WRITE = { Authorization: "Bearer tok-write", "Content-Type": "application/json", "X-Agent-Id": "rina-main" };
 const H_READ = { Authorization: "Bearer tok-read", "X-Agent-Id": "muse" };
 
-describe("Braidlog Contract Suite (38 checks)", () => {
+describe("Braidlog Contract Suite (43 checks)", () => {
   it("1. Health & OpenAPI & 20-line Agent Guide", async () => {
     const { app } = setupTestApp();
     const h = await app.request("/api/v1/health");
@@ -1141,5 +1141,114 @@ describe("Braidlog Contract Suite (38 checks)", () => {
       const failed = createTranslator(locale)("note.editFailed");
       expect(failed).not.toBe(en("note.editFailed"));
     }
+  });
+});
+
+describe("READ_ONLY_DEMO public read access (5 checks)", () => {
+  const seedNote = async (app: ReturnType<typeof setupTestApp>["app"], content: string) =>
+    (await asJson(
+      await app.request("/api/v1/ingest", {
+        method: "POST",
+        headers: H_WRITE,
+        body: JSON.stringify({ content }),
+      }),
+    )) as { id: string };
+
+  it("39. Normal mode: anonymous GET/POST on /api/v1 stays 401", async () => {
+    const { app } = setupTestApp();
+    for (const path of ["/api/v1/query", "/api/v1/pages/anything", "/api/v1/graph/anything", "/api/v1/export/obsidian"]) {
+      const res = await app.request(path);
+      expect(res.status).toBe(401);
+      expect(await res.text()).toBe("ERR|unauthorized");
+    }
+    const post = await app.request("/api/v1/ingest", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ content: "anonymous write" }),
+    });
+    expect(post.status).toBe(401);
+  });
+
+  it("40. READ_ONLY_DEMO: anonymous GET query/pages/graph/export return 200", async () => {
+    const { app: writer, storage } = setupTestApp();
+    const created = await seedNote(writer, "# Demo Note\n\nAnyone may read this. See [[Demo Note]]");
+    const demo = setupTestApp({ storage, readOnlyDemo: true }).app;
+
+    const query = await demo.request("/api/v1/query?limit=3");
+    expect(query.status).toBe(200);
+    expect((await asJson(query)).items.length).toBe(1);
+
+    const page = await demo.request(`/api/v1/pages/${created.id}`);
+    expect(page.status).toBe(200);
+    expect((await asJson(page)).title).toBe("Demo Note");
+
+    const graph = await demo.request(`/api/v1/graph/${created.id}`);
+    expect(graph.status).toBe(200);
+
+    const exportZip = await demo.request("/api/v1/export/obsidian");
+    expect(exportZip.status).toBe(200);
+    expect(exportZip.headers.get("content-type")).toContain("application/zip");
+  });
+
+  it("41. READ_ONLY_DEMO: writes, insights and deletes return 403 ERR|demo_read_only", async () => {
+    const { app: writer, storage } = setupTestApp();
+    const created = await seedNote(writer, "# Protected Note\n\nSeed only.");
+    const demo = setupTestApp({ storage, readOnlyDemo: true }).app;
+
+    const ingest = await demo.request("/api/v1/ingest", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ content: "anonymous write" }),
+    });
+    expect(ingest.status).toBe(403);
+    expect(await ingest.text()).toBe("ERR|demo_read_only");
+
+    for (const [method, path] of [
+      ["DELETE", `/api/v1/pages/${created.id}`],
+      ["PUT", `/api/v1/pages/${created.id}`],
+      ["POST", "/api/v1/app/insights"],
+      ["POST", "/api/v1/import"],
+    ] as const) {
+      const res = await demo.request(path, {
+        method,
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ content: "x", content_md: "x", files: [] }),
+      });
+      expect(res.status).toBe(403);
+      expect(await res.text()).toBe("ERR|demo_read_only");
+    }
+  });
+
+  it("42. READ_ONLY_DEMO: admin/telemetry and MCP still require a Bearer token", async () => {
+    const { app: writer, storage } = setupTestApp();
+    await seedNote(writer, "# Admin Surface\n\nTelemetry stays private.");
+    const demo = setupTestApp({ storage, readOnlyDemo: true }).app;
+
+    // Byte telemetry is an owner surface, not public demo data.
+    const stats = await demo.request("/api/v1/agent/stats");
+    expect(stats.status).toBe(401);
+    expect(await stats.text()).toBe("ERR|unauthorized");
+
+    // MCP is a POST endpoint whose tools can ingest: keep it token-only.
+    const mcp = await demo.request("/api/v1/mcp", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/list" }),
+    });
+    expect(mcp.status).toBe(401);
+
+    // There is no token-management API in Braidlog v2, so the path is simply absent.
+    const tokens = await demo.request("/api/v1/tokens");
+    expect(tokens.status).toBe(404);
+  });
+
+  it("43. READ_ONLY_DEMO: a bogus Bearer token is rejected, never downgraded to the demo actor", async () => {
+    const { app: writer, storage } = setupTestApp();
+    await seedNote(writer, "# Token Check\n\nBad tokens must fail.");
+    const demo = setupTestApp({ storage, readOnlyDemo: true }).app;
+
+    const res = await demo.request("/api/v1/query", { headers: { Authorization: "Bearer not-a-real-token" } });
+    expect(res.status).toBe(401);
+    expect(await res.text()).toBe("ERR|unauthorized");
   });
 });

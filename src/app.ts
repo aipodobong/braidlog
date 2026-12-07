@@ -85,6 +85,24 @@ function errText(code: string, status: 400 | 401 | 403 | 404 | 409 | 500) {
   return { body: `ERR|${code}`, status };
 }
 
+/**
+ * Read-only endpoints an anonymous visitor may call **only** when READ_ONLY_DEMO=true.
+ * Every write, delete, token/admin and telemetry route stays behind a Bearer token.
+ * (`GET /api/v1/files/:key` is public in every mode: attachment keys are immutable UUIDs.)
+ * Keep this list in sync with the public demo documented in the READMEs.
+ */
+const DEMO_PUBLIC_READ_PATHS: RegExp[] = [
+  /^\/api(?:\/v1)?\/query$/,
+  /^\/api(?:\/v1)?\/pages\/[^/]+$/,
+  /^\/api(?:\/v1)?\/graph\/[^/]+$/,
+  /^\/api(?:\/v1)?\/export\/obsidian$/,
+];
+
+function isDemoPublicRead(method: string, path: string): boolean {
+  if (method !== "GET" && method !== "HEAD") return false;
+  return DEMO_PUBLIC_READ_PATHS.some((re) => re.test(path));
+}
+
 /** Attachment upload limits & safe-key rules. */
 const MAX_UPLOAD_BYTES = 10 * 1024 * 1024;
 const SAFE_KEY = /^[A-Za-z0-9._-]{1,200}$/;
@@ -261,13 +279,25 @@ export function createSupernoteApp(deps: AppDeps) {
   });
 
   // Auth middleware for protected routes
-  async function authenticate(c: { req: { header: (k: string) => string | undefined }; set: (k: "auth", v: AuthIdentity) => void }, needWrite = false): Promise<Response | null> {
+  async function authenticate(
+    c: {
+      req: { header: (k: string) => string | undefined; method: string; path: string };
+      set: (k: "auth", v: AuthIdentity) => void;
+    },
+    needWrite = false,
+  ): Promise<Response | null> {
     if (deps.readOnlyDemo && needWrite) {
-      return c instanceof Object ? new Response("ERR|demo_read_only", { status: 403 }) : null;
+      return new Response("ERR|demo_read_only", { status: 403 });
     }
     const rawAuth = c.req.header("authorization") ?? "";
     const token = rawAuth.startsWith("Bearer ") ? rawAuth.slice(7).trim() : "";
     if (!token) {
+      // READ_ONLY_DEMO only: let anonymous visitors (and agents) read public data
+      // with a synthetic read-only identity. Never in a normal deployment.
+      if (deps.readOnlyDemo && !needWrite && isDemoPublicRead(c.req.method, c.req.path)) {
+        c.set("auth", { agentId: "demo-visitor", role: "read" });
+        return null;
+      }
       return new Response("ERR|unauthorized", { status: 401 });
     }
     const headerActor = c.req.header("x-agent-id")?.trim();

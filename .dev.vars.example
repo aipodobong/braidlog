@@ -1,0 +1,10 @@
+# Secrets the "Deploy to Cloudflare" button asks for at setup time,
+# and the values `wrangler dev` / `npm run dev` read locally.
+# Copy to `.dev.vars` (git-ignored) — never commit real values.
+
+# Admin token for the first write. Pick 16+ random characters.
+# Without it the deployed instance is effectively read-only.
+BOOTSTRAP_TOKEN=
+
+# Optional: an xAI (Grok) key for the AI Insight panel. Workers AI is used otherwise.
+# XAI_API_KEY=

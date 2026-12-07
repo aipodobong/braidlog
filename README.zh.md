@@ -11,6 +11,38 @@
 - **在线只读演示**: https://braidlog-demo.aipodobong.workers.dev
 - **GitHub 仓库**: https://github.com/aipodobong/braidlog
 
+[![CI](https://github.com/aipodobong/braidlog/actions/workflows/ci.yml/badge.svg)](https://github.com/aipodobong/braidlog/actions/workflows/ci.yml)
+[![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
+
+## 快速开始
+
+带着演示笔记在本地直接运行。Node 22 下 `npm install` 之后只需一条命令。
+
+```bash
+git clone https://github.com/aipodobong/braidlog && cd braidlog
+npm install
+npm run dev:demo        # → http://localhost:8787（Web UI + API，只读）
+```
+
+`dev:demo` 首次会构建 Web UI，将 4 篇演示笔记写入 `.braidlog-demo/braidlog.db`，然后以与在线演示相同的 `READ_ONLY_DEMO=true` 模式启动 Node 服务器。`npm run dev:demo -- --reset` 重建数据库，`BRAIDLOG_DEMO_WRITABLE=true` 以可写模式启动（会打印写入令牌），`SKIP_WEB=1` 跳过 Web 构建。
+
+或者一键部署到你自己的 Cloudflare。按钮会克隆仓库，自动创建并绑定 `wrangler.jsonc` 中声明的 D1 数据库，应用 `migrations/`，并询问 `BOOTSTRAP_TOKEN`（管理员令牌）——无需手动执行 `wrangler d1 create`。
+
+[![Deploy to Cloudflare](https://deploy.workers.cloudflare.com/button)](https://deploy.workers.cloudflare.com/?url=https://github.com/aipodobong/braidlog)
+
+## 无需令牌试用演示 API
+
+在线演示以 `READ_ONLY_DEMO=true` 运行，所以人用 curl、AI 智能体都能匿名读取，写入则全部被阻止。
+
+```bash
+curl -s 'https://braidlog-demo.aipodobong.workers.dev/api/v1/query?limit=3'
+curl -s 'https://braidlog-demo.aipodobong.workers.dev/api/v1/query?q=tokenomics'
+# → 返回 200 和 L0 摘要。对同一地址的 POST 返回 403 ERR|demo_read_only：
+curl -s -X POST 'https://braidlog-demo.aipodobong.workers.dev/api/v1/ingest' -H 'Content-Type: application/json' -d '{"content":"hello"}'
+```
+
+匿名 `GET` 仅允许 `/api/v1/query`、`/api/v1/pages/:id`、`/api/v1/graph/:id`、`/api/v1/export/obsidian`。字节统计（`/api/v1/agent/stats`）、MCP、令牌与管理路径以及所有写入仍需 Bearer 令牌。常规部署（未设置 `READ_ONLY_DEMO`）下所有 `/api/v1/*` 调用都需要令牌——匿名路径只存在于演示模式。
+
 ---
 
 ## 界面截图
@@ -266,10 +298,38 @@ curl -s -X POST "$BASE/api/v1/files" -H "Authorization: Bearer $TOKEN" -F "file=
 
 ```bash
 npm install
+npm run dev:demo  # 带演示数据的只读实例 → http://localhost:8787
+
+# 或逐步执行
 npm run typecheck
 npm run build:server
-npm test   # 38/38 contract checks
+npm --prefix web install && npm --prefix web run build
+npm test          # 43/43 契约测试（tests/contract.test.ts）
 npm run bench
 ```
 
 完整英文技术文档与部署模板（`presets/cloudflare`、`presets/vps-docker`）请参阅权威正本 [README.md](README.md)。
+
+## 路线图
+
+按时间远近排列，均未完成，也不承诺日期。
+
+- **Turso/libsql 适配器** —— 第三个 `StorageAdapter`，让同一套 API 跑在托管 libsql 上，而不只是 D1 或本地 SQLite 文件。
+- **真正的图谱视图** —— `wikilink` 和时间边已经保存，可通过 `/api/v1/graph/:id` 读取，但 Web UI 仍一次只展示一篇笔记。
+- **Webhook / SSE 通知** —— 让智能体不必一直轮询 `?since_version=` 就能得知“笔记变了”。尚未开始，目前支持的方式是轮询。
+- **令牌管理 UI** —— `read` / `write` / `admin` 作用域已在服务端强制，但目前签发令牌需要向 `agent_tokens` 表插入哈希行，或使用 `BOOTSTRAP_TOKEN`。
+
+有其他想法？欢迎提交功能建议 issue。
+
+## 参与贡献
+
+1. Fork 后执行 `npm install` 和 `npm --prefix web install`。
+2. 改动路由、认证规则或传输格式时，在 `tests/contract.test.ts` 中新增或更新契约测试——这套测试就是规范。
+3. 提交 PR 前运行 `npm run typecheck`、`npm run build:server`、`npm --prefix web run build` 和 `npm test`。CI 在每次推送到 `main` 和每个 PR 上执行同样四步。
+4. PR 保持小而专注，并说明如何验证（PR 模板会询问）。
+
+公开演示必须保持只读：让匿名请求能够写入的改动不会被合并。面向用户的行为变化请同时更新 `README.md` 和三份本地化 README。
+
+## 许可证
+
+MIT —— 见 [LICENSE](LICENSE)。

@@ -7,12 +7,15 @@
   "type": "module",
   "scripts": {
     "dev": "wrangler dev",
+    "dev:demo": "npm run build:server && node scripts/run-local-demo.mjs",
+    "build": "npm --prefix web install --no-audit --no-fund && npm --prefix web run build",
     "build:server": "tsc -p tsconfig.build.json",
     "start:node": "node dist/node.js",
     "test": "vitest run --api.host 127.0.0.1 --pool=forks",
     "typecheck": "tsc --noEmit",
     "bench": "npm run build:server && node scripts/bench-payload.mjs",
-    "deploy": "wrangler deploy"
+    "seed:demo": "node scripts/seed-demo.mjs",
+    "deploy": "wrangler d1 migrations apply DB --remote && wrangler deploy"
   },
   "dependencies": {
     "@hono/node-server": "^2.1.11",

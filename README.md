@@ -4,10 +4,42 @@
 
 # Braidlog — Shared Living Memory for Humans & AI Agents
 
+[![CI](https://github.com/aipodobong/braidlog/actions/workflows/ci.yml/badge.svg)](https://github.com/aipodobong/braidlog/actions/workflows/ci.yml)
+[![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
+
 > **브레이드로그** — 인간의 통찰과 AI의 기억을 한 가닥씩 엮어 만든, 살아 있는 기록.
 
 **Live Read-Only Demo**: https://braidlog-demo.aipodobong.workers.dev
 **Repository**: https://github.com/aipodobong/braidlog
+
+## Quick start
+
+Local, with the demo notes already in place — one command after `npm install` (Node 22):
+
+```bash
+git clone https://github.com/aipodobong/braidlog && cd braidlog
+npm install
+npm run dev:demo        # → http://localhost:8787 (web UI + API, read-only)
+```
+
+`dev:demo` builds the web UI on the first run, seeds four demo notes into `.braidlog-demo/braidlog.db`, then starts the Node server with `READ_ONLY_DEMO=true` — the same mode as the hosted demo. `npm run dev:demo -- --reset` recreates the database, `BRAIDLOG_DEMO_WRITABLE=true` boots it writable (prints a write token), and `SKIP_WEB=1` skips the web build.
+
+Or deploy your own copy to Cloudflare. The button clones the repo, provisions the D1 database declared in `wrangler.jsonc`, applies `migrations/`, and asks for `BOOTSTRAP_TOKEN` (your admin token) — no manual `wrangler d1 create`:
+
+[![Deploy to Cloudflare](https://deploy.workers.cloudflare.com/button)](https://deploy.workers.cloudflare.com/?url=https://github.com/aipodobong/braidlog)
+
+## Try the demo API without a token
+
+The public demo runs with `READ_ONLY_DEMO=true`, so a human with `curl` and an AI agent can both read it anonymously. Everything that writes stays blocked.
+
+```bash
+curl -s 'https://braidlog-demo.aipodobong.workers.dev/api/v1/query?limit=3'
+curl -s 'https://braidlog-demo.aipodobong.workers.dev/api/v1/query?q=tokenomics'
+# → 200 with L0 summaries. The same POST returns 403 ERR|demo_read_only:
+curl -s -X POST 'https://braidlog-demo.aipodobong.workers.dev/api/v1/ingest' -H 'Content-Type: application/json' -d '{"content":"hello"}'
+```
+
+Anonymous `GET` is allowed only on `/api/v1/query`, `/api/v1/pages/:id`, `/api/v1/graph/:id` and `/api/v1/export/obsidian`. Byte telemetry (`/api/v1/agent/stats`), MCP, token/admin routes and every write still require a Bearer token. In a normal deployment (`READ_ONLY_DEMO` unset) all `/api/v1/*` calls require a token — the anonymous path exists only in demo mode.
 
 ## Screenshots
 
@@ -273,12 +305,41 @@ The web composer's paperclip button uploads the file and inserts `![name](/api/v
 
 ```bash
 npm install
+npm run dev:demo  # seeded, read-only instance on http://localhost:8787
+
+# or the individual steps
 npm run typecheck
 npm run build:server
-npm test          # 38/38 contract checks (tests/contract.test.ts)
+npm --prefix web install && npm --prefix web run build
+npm test          # 43/43 contract checks (tests/contract.test.ts)
 npm run bench
 ```
 
 ## Agent Skill (`skills/braidlog/`)
 
 Includes an Anthropic Agent Skills compatible folder (`SKILL.md` + zero-dependency `scripts/sn.mjs`) so any AI agent can query L0 summaries, read L1 outlines, diff a note (`--since`), page with `--cursor`, and inspect telemetry with one deterministic command.
+
+## Roadmap
+
+Near-term and in this order — nothing here is finished, and none of it is promised with a date:
+
+- **Turso/libsql adapter** — a third `StorageAdapter`, so the same API runs on hosted libsql instead of only D1 or a local SQLite file.
+- **A real graph view** — `wikilink` and temporal edges are stored and readable via `/api/v1/graph/:id`, but the web UI still shows one note at a time.
+- **Webhook / SSE notifications** — let an agent hear “a note changed” instead of polling `?since_version=`. Not started; polling is the supported path today.
+- **Token management UI** — scoped `read` / `write` / `admin` tokens are enforced server-side, but today they are issued by inserting a hashed row into `agent_tokens` (or via `BOOTSTRAP_TOKEN`).
+
+Have something else in mind? A feature request issue is the fastest way to argue for it.
+
+## Contributing
+
+1. Fork, then `npm install` and `npm --prefix web install`.
+2. Move a route, an auth rule or a wire format? Add or update its contract test in `tests/contract.test.ts` — the suite is the spec.
+3. Before opening a PR run `npm run typecheck`, `npm run build:server`, `npm --prefix web run build` and `npm test`. CI runs exactly those four steps on every push to `main` and every PR.
+4. Keep PRs small and say how you verified the change; the PR template asks for it.
+
+The public demo must stay read-only: a change that lets an anonymous request write will not be merged. New user-facing behavior belongs in `README.md` and the three localized READMEs.
+
+## License
+
+MIT — see [LICENSE](LICENSE).
+
