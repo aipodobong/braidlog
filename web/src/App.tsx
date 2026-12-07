@@ -21,13 +21,13 @@ import { createTranslator, type Locale } from "./i18n";
 import { MarkdownView } from "./lib/markdown";
 
 const THEMES = [
-  { id: "default", label: "기본 (Default)" },
-  { id: "midnight-indigo", label: "미드나잇 인디고" },
-  { id: "forest-sage", label: "포레스트 세이지" },
-  { id: "warm-sepia", label: "웜 세피아" },
-  { id: "nordic-snow", label: "노르딕 스노우" },
-  { id: "rose-quartz", label: "로즈 쿼츠" },
-  { id: "aurora-nordic", label: "오로라 노르딕" },
+  { id: "default", ko: "기본 (Default)", en: "Default" },
+  { id: "midnight-indigo", ko: "미드나잇 인디고", en: "Midnight Indigo" },
+  { id: "forest-sage", ko: "포레스트 세이지", en: "Forest Sage" },
+  { id: "warm-sepia", ko: "웜 세피아", en: "Warm Sepia" },
+  { id: "nordic-snow", ko: "노르딕 스노우", en: "Nordic Snow" },
+  { id: "rose-quartz", ko: "로즈 쿼츠", en: "Rose Quartz" },
+  { id: "aurora-nordic", ko: "오로라 노르딕", en: "Aurora Nordic" },
 ] as const;
 
 interface MemoSummary {
@@ -150,8 +150,22 @@ export function App() {
   }, [theme]);
 
   useEffect(() => {
+    document.documentElement.lang = locale;
     localStorage.setItem("sn2.locale", locale);
   }, [locale]);
+
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key !== "Escape") return;
+      setDeleteOpen(false);
+      setWikiPreview(null);
+      setImportOpen(false);
+      setStatsOpen(false);
+      setThemeMenuOpen(false);
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, []);
 
   const authHeaders = () => ({
     ...(token ? { Authorization: `Bearer ${token}` } : {}),
@@ -598,6 +612,7 @@ export function App() {
         <div className="flex max-h-52 flex-col gap-1 overflow-y-auto pr-0.5">
           <button
             type="button"
+            aria-pressed={tagFilter === null}
             onClick={() => setTagFilter(null)}
             className={`flex min-h-[36px] items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-[13px] ${
               tagFilter === null ? "stitch-accent-soft" : "hover:opacity-80"
@@ -612,6 +627,7 @@ export function App() {
             <button
               key={tag}
               type="button"
+              aria-pressed={tagFilter === tag}
               onClick={() => {
                 toggleTag(tag);
                 onClose?.();
@@ -768,7 +784,7 @@ export function App() {
             ) : (
               <>
                 <span
-                  className="stitch-btn h-9 w-9 cursor-default"
+                  className="inline-flex h-9 w-9 shrink-0 items-center justify-center"
                   style={{ color: "var(--muted)" }}
                   aria-hidden="true"
                 >
@@ -823,7 +839,7 @@ export function App() {
                         theme === th.id ? "stitch-accent-soft" : "hover:opacity-80"
                       }`}
                     >
-                      {th.label}
+                      {locale === "ko" ? th.ko : th.en}
                     </button>
                   ))}
                 </div>
@@ -1017,7 +1033,7 @@ export function App() {
                 </div>
               ) : visibleItems.length === 0 ? (
                 <div className="stitch-card px-4 py-10 text-center text-[13px]" style={{ color: "var(--muted)" }}>
-                  {tagFilter ? t("empty.filter") : t("empty.notes")}
+                  {tagFilter ? t("empty.filter") : search ? t("empty.search") : t("empty.notes")}
                 </div>
               ) : (
                 <div
@@ -1137,7 +1153,7 @@ export function App() {
                       type="button"
                       onClick={() => setDeleteOpen(true)}
                       disabled={demoMode}
-                      title={demoMode ? t("note.insightDemoNote") : t("note.delete")}
+                      title={demoMode ? t("note.deleteDemoNote") : t("note.delete")}
                       className="stitch-btn h-8 px-2.5 text-xs text-red-500 disabled:cursor-not-allowed disabled:opacity-45"
                       style={{ backgroundColor: "var(--surface-2)" }}
                     >
@@ -1202,10 +1218,26 @@ export function App() {
                     {t("note.noOutline")}
                   </div>
                 ) : (
-                  <ul className="flex flex-col gap-1.5 text-xs">
+                  <ul className="flex flex-col gap-1 text-xs">
                     {headings.map((h, idx) => (
-                      <li key={idx} className="truncate">
-                        {h}
+                      <li key={idx}>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            const hs = mainRef.current?.querySelectorAll("h1, h2, h3");
+                            if (!hs) return;
+                            for (const el of hs) {
+                              if ((el.textContent ?? "").trim() === h.trim()) {
+                                el.scrollIntoView({ behavior: "smooth", block: "start" });
+                                break;
+                              }
+                            }
+                          }}
+                          className="w-full truncate rounded px-1.5 py-1 text-left hover:opacity-80"
+                          style={{ color: "var(--muted)" }}
+                        >
+                          {h}
+                        </button>
                       </li>
                     ))}
                   </ul>
@@ -1248,6 +1280,8 @@ export function App() {
       {/* Wikilink L0 Preview */}
       {wikiPreview && (
         <div
+          role="dialog"
+          aria-modal="true"
           className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4"
           onClick={() => setWikiPreview(null)}
         >
@@ -1256,7 +1290,17 @@ export function App() {
             style={{ backgroundColor: "var(--surface)", borderColor: "var(--border)" }}
             onClick={(e) => e.stopPropagation()}
           >
-            <div className="mb-1 text-sm font-bold">[[{wikiPreview.title}]]</div>
+            <div className="mb-1 flex items-center justify-between gap-2">
+              <div className="truncate text-sm font-bold">[[{wikiPreview.title}]]</div>
+              <button
+                type="button"
+                aria-label="Close"
+                onClick={() => setWikiPreview(null)}
+                className="stitch-btn h-7 w-7 shrink-0 hover:opacity-80"
+              >
+                <X className="size-4" />
+              </button>
+            </div>
             <p className="text-xs leading-relaxed" style={{ color: "var(--muted)" }}>
               {wikiPreview.summary}
             </p>
@@ -1267,6 +1311,8 @@ export function App() {
       {/* Import Modal */}
       {importOpen && (
         <div
+          role="dialog"
+          aria-modal="true"
           className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4"
           onClick={() => setImportOpen(false)}
         >
@@ -1275,7 +1321,17 @@ export function App() {
             style={{ backgroundColor: "var(--surface)", borderColor: "var(--border)" }}
             onClick={(e) => e.stopPropagation()}
           >
-            <h3 className="mb-3 text-sm font-bold">{t("import.title")}</h3>
+            <div className="mb-3 flex items-center justify-between gap-2">
+              <h3 className="text-sm font-bold">{t("import.title")}</h3>
+              <button
+                type="button"
+                aria-label="Close"
+                onClick={() => setImportOpen(false)}
+                className="stitch-btn h-7 w-7 shrink-0 hover:opacity-80"
+              >
+                <X className="size-4" />
+              </button>
+            </div>
             <input
               type="file"
               multiple
@@ -1290,6 +1346,8 @@ export function App() {
       {/* Agent Stats Modal */}
       {statsOpen && (
         <div
+          role="dialog"
+          aria-modal="true"
           className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4"
           onClick={() => setStatsOpen(false)}
         >
@@ -1298,7 +1356,17 @@ export function App() {
             style={{ backgroundColor: "var(--surface)", borderColor: "var(--border)" }}
             onClick={(e) => e.stopPropagation()}
           >
-            <h3 className="mb-3 text-sm font-bold">{t("stats.title")}</h3>
+            <div className="mb-3 flex items-center justify-between gap-2">
+              <h3 className="text-sm font-bold">{t("stats.title")}</h3>
+              <button
+                type="button"
+                aria-label="Close"
+                onClick={() => setStatsOpen(false)}
+                className="stitch-btn h-7 w-7 shrink-0 hover:opacity-80"
+              >
+                <X className="size-4" />
+              </button>
+            </div>
             <div className="flex flex-col gap-2 text-xs">
               {statsRows.map((r) => (
                 <div
