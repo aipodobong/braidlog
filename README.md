@@ -257,9 +257,9 @@ The web composer's paperclip button uploads the file and inserts `![name](/api/v
 | Call | What you get |
 | --- | --- |
 | `GET /api/v1/query?q=<kw>&limit=5` | L0 summary search (FTS5 → Vector → cached AI synonym expansion) |
-| `GET /api/v1/query?format=toon` | List mode in `OK|mode=list|...` compact text (no `q` needed) |
+| `GET /api/v1/query?format=toon` | List mode in `OK\|mode=list\|...` compact text (no `q` needed) |
 | `GET /api/v1/query?limit=10&cursor=<updated_at>\|<id>` | Next keyset page + `next_cursor` |
-| `GET /api/v1/pages/:id?view=summary|outline|full` | Layered read with `ETag` / `304` |
+| `GET /api/v1/pages/:id?view=summary\|outline\|full` | Layered read with `ETag` / `304` |
 | `GET /api/v1/pages/:id?since_version=<N>` | Incremental `changed_blocks` / `removed_block_ids` diff |
 | `PUT /api/v1/pages/:id` | Full markdown replace (`expected_version`, `409 ERR\|version_conflict` on a stale edit) |
 | `PATCH /api/v1/pages/:id/blocks` | Block-level patch (`expected_version`) |

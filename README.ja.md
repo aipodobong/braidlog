@@ -250,9 +250,9 @@ Web 作成画面のクリップボタンがファイルをアップロードし�
 | 呼び出し | 得られるもの |
 | --- | --- |
 | `GET /api/v1/query?q=<kw>&limit=5` | L0 サマリー検索（FTS5 → ベクトル → キャッシュ済み AI 同義語拡張） |
-| `GET /api/v1/query?format=toon` | `OK|mode=list|...` の圧縮テキスト一覧（`q` 不要） |
+| `GET /api/v1/query?format=toon` | `OK\|mode=list\|...` の圧縮テキスト一覧（`q` 不要） |
 | `GET /api/v1/query?limit=10&cursor=<updated_at>\|<id>` | 次のキーセットページ + `next_cursor` |
-| `GET /api/v1/pages/:id?view=summary|outline|full` | `ETag` / `304` 付き階層読み取り |
+| `GET /api/v1/pages/:id?view=summary\|outline\|full` | `ETag` / `304` 付き階層読み取り |
 | `GET /api/v1/pages/:id?since_version=<N>` | `changed_blocks` / `removed_block_ids` の差分 |
 | `PUT /api/v1/pages/:id` | Markdown 全文置換（`expected_version`、古い編集は `409 ERR\|version_conflict`） |
 | `PATCH /api/v1/pages/:id/blocks` | ブロック単位パッチ（`expected_version`） |

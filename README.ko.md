@@ -259,9 +259,9 @@ curl -s -X POST "$BASE/api/v1/files" -H "Authorization: Bearer $TOKEN" -F "file=
 | 호출 | 얻는 것 |
 | --- | --- |
 | `GET /api/v1/query?q=<kw>&limit=5` | L0 요약 검색(FTS5 → 벡터 → 캐시된 AI 동의어 확장) |
-| `GET /api/v1/query?format=toon` | `OK|mode=list|...` 압축 텍스트 목록(`q` 없이도 가능) |
+| `GET /api/v1/query?format=toon` | `OK\|mode=list\|...` 압축 텍스트 목록(`q` 없이도 가능) |
 | `GET /api/v1/query?limit=10&cursor=<updated_at>\|<id>` | 다음 키셋 페이지 + `next_cursor` |
-| `GET /api/v1/pages/:id?view=summary|outline|full` | `ETag` / `304` 계층 읽기 |
+| `GET /api/v1/pages/:id?view=summary\|outline\|full` | `ETag` / `304` 계층 읽기 |
 | `GET /api/v1/pages/:id?since_version=<N>` | `changed_blocks` / `removed_block_ids` 증분 diff |
 | `PUT /api/v1/pages/:id` | 마크다운 전체 교체(`expected_version`, 오래된 편집은 `409 ERR\|version_conflict`) |
 | `PATCH /api/v1/pages/:id/blocks` | 블록 단위 패치(`expected_version`) |

@@ -250,9 +250,9 @@ curl -s -X POST "$BASE/api/v1/files" -H "Authorization: Bearer $TOKEN" -F "file=
 | 调用 | 得到什么 |
 | --- | --- |
 | `GET /api/v1/query?q=<kw>&limit=5` | L0 摘要搜索（FTS5 → 向量 → 缓存的 AI 同义词扩展） |
-| `GET /api/v1/query?format=toon` | `OK|mode=list|...` 紧凑文本列表（无需 `q`） |
+| `GET /api/v1/query?format=toon` | `OK\|mode=list\|...` 紧凑文本列表（无需 `q`） |
 | `GET /api/v1/query?limit=10&cursor=<updated_at>\|<id>` | 下一页键集分页 + `next_cursor` |
-| `GET /api/v1/pages/:id?view=summary|outline|full` | 带 `ETag` / `304` 的分层读取 |
+| `GET /api/v1/pages/:id?view=summary\|outline\|full` | 带 `ETag` / `304` 的分层读取 |
 | `GET /api/v1/pages/:id?since_version=<N>` | `changed_blocks` / `removed_block_ids` 增量差异 |
 | `PUT /api/v1/pages/:id` | 整篇 Markdown 替换（`expected_version`，过期编辑返回 `409 ERR\|version_conflict`） |
 | `PATCH /api/v1/pages/:id/blocks` | 块级补丁（`expected_version`） |
