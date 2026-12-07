@@ -97,6 +97,7 @@ export function App() {
 
   const [theme, setTheme] = useState<string>(() => localStorage.getItem("sn2.theme") || "midnight-indigo");
   const [themeMenuOpen, setThemeMenuOpen] = useState(false);
+  const [langMenuOpen, setLangMenuOpen] = useState(false);
 
   const [token, setToken] = useState<string>(() => localStorage.getItem("sn2.token") || "");
   const [viewMode, setViewMode] = useState<"list" | "gallery">(
@@ -695,23 +696,58 @@ export function App() {
 
       {/* Footer: language + token */}
       <div className="mt-auto flex flex-col gap-2.5 pt-4">
-        <div className="flex items-center justify-between gap-2">
+        <div className="relative flex items-center justify-between gap-2">
           <span className="text-xs font-semibold uppercase tracking-wider" style={{ color: "var(--muted)" }}>
             {t("lang.label")}
           </span>
-          <select
+          <button
+            type="button"
             aria-label={t("lang.label")}
-            value={locale}
-            onChange={(e) => setLocale(e.target.value as Locale)}
-            className="h-9 rounded-lg border px-2.5 text-xs font-semibold outline-none"
+            aria-expanded={langMenuOpen}
+            onClick={() => setLangMenuOpen((v) => !v)}
+            className="stitch-btn h-9 gap-1.5 rounded-lg border px-2.5 text-xs font-semibold"
             style={{ borderColor: "var(--border)", backgroundColor: "var(--bg)", color: "var(--text)" }}
           >
-            {LOCALE_OPTIONS.map((opt) => (
-              <option key={opt.id} value={opt.id}>
-                {opt.label}
-              </option>
-            ))}
-          </select>
+            <span>{LOCALE_OPTIONS.find((o) => o.id === locale)?.label ?? "English"}</span>
+            <ChevronDown className={`size-3.5 transition-transform ${langMenuOpen ? "rotate-180" : ""}`} />
+          </button>
+          {langMenuOpen && (
+            <>
+              <div
+                className="fixed inset-0 z-40"
+                onClick={() => setLangMenuOpen(false)}
+                aria-hidden="true"
+              />
+              <div
+                role="menu"
+                aria-label={t("lang.label")}
+                className="absolute bottom-full right-0 z-50 mb-1.5 w-44 rounded-xl border p-1.5 shadow-2xl"
+                style={{ backgroundColor: "var(--surface)", borderColor: "var(--border)" }}
+              >
+                {LOCALE_OPTIONS.map((opt) => {
+                  const active = locale === opt.id;
+                  return (
+                    <button
+                      key={opt.id}
+                      type="button"
+                      role="menuitemradio"
+                      aria-checked={active}
+                      onClick={() => {
+                        setLocale(opt.id);
+                        setLangMenuOpen(false);
+                      }}
+                      className={`flex h-9 w-full items-center justify-between rounded-lg px-2.5 text-left text-xs font-medium transition-colors ${
+                        active ? "stitch-accent-soft font-semibold" : "hover:bg-white/5"
+                      }`}
+                    >
+                      <span>{opt.label}</span>
+                      {active && <Check className="size-3.5 shrink-0" />}
+                    </button>
+                  );
+                })}
+              </div>
+            </>
+          )}
         </div>
         <input
           type="password"
