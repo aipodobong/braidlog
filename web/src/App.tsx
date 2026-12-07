@@ -3,8 +3,11 @@ import {
   BarChart3,
   Check,
   ChevronDown,
+  ChevronRight,
   Download,
   Copy,
+  Globe,
+  KeyRound,
   LayoutGrid,
   List,
   Menu,
@@ -97,7 +100,8 @@ export function App() {
 
   const [theme, setTheme] = useState<string>(() => localStorage.getItem("sn2.theme") || "midnight-indigo");
   const [themeMenuOpen, setThemeMenuOpen] = useState(false);
-  const [langMenuOpen, setLangMenuOpen] = useState(false);
+  const [accountMenuOpen, setAccountMenuOpen] = useState(false);
+  const [accountSub, setAccountSub] = useState<"none" | "lang" | "theme" | "token">("none");
 
   const [token, setToken] = useState<string>(() => localStorage.getItem("sn2.token") || "");
   const [viewMode, setViewMode] = useState<"list" | "gallery">(
@@ -540,15 +544,15 @@ export function App() {
 
   const sidebar = (onClose?: () => void) => (
     <>
-      <div className="mb-3 flex items-center justify-between gap-2 px-1">
+      <div className="relative mb-3 flex items-center justify-between gap-2 px-1">
         <button
           type="button"
+          aria-expanded={accountMenuOpen}
           onClick={() => {
-            clearSearch();
-            if (selectedId) closeDetail();
-            onClose?.();
+            setAccountMenuOpen((v) => !v);
+            setAccountSub("none");
           }}
-          className="flex min-w-0 items-center gap-2.5 text-left"
+          className="flex min-w-0 items-center gap-2.5 rounded-xl px-1.5 py-1 text-left transition-colors hover:bg-white/5"
         >
           <span
             className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full text-[12px] font-bold"
@@ -560,7 +564,7 @@ export function App() {
           <span className="flex min-w-0 flex-col leading-tight">
             <span className="flex items-center gap-1 text-[13px] font-bold tracking-wide">
               {t("sidebar.owner")}
-              <ChevronDown className="size-3.5 opacity-60" />
+              <ChevronDown className={`size-3.5 opacity-60 transition-transform ${accountMenuOpen ? "rotate-180" : ""}`} />
             </span>
             <span className="truncate text-xs" style={{ color: "var(--muted)" }}>
               {t("app.subtitle")}
@@ -576,6 +580,168 @@ export function App() {
           >
             <X className="size-5" />
           </button>
+        )}
+
+        {accountMenuOpen && (
+          <>
+            <div
+              className="fixed inset-0 z-40"
+              onClick={() => {
+                setAccountMenuOpen(false);
+                setAccountSub("none");
+              }}
+              aria-hidden="true"
+            />
+            <div
+              role="menu"
+              className="absolute left-0 right-0 top-full z-50 mt-2 overflow-hidden rounded-2xl border shadow-2xl"
+              style={{ backgroundColor: "var(--surface)", borderColor: "var(--border)" }}
+            >
+              <div className="flex items-center gap-3 border-b px-4 py-3.5" style={{ borderColor: "var(--border)" }}>
+                <span
+                  className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full text-sm font-bold"
+                  style={{ backgroundColor: "var(--accent-soft)", color: "var(--accent-soft-text)" }}
+                >
+                  H
+                </span>
+                <div className="min-w-0">
+                  <div className="text-sm font-bold">{t("sidebar.owner")}</div>
+                  <div className="truncate text-xs" style={{ color: "var(--muted)" }}>
+                    {t("app.subtitle")}
+                  </div>
+                </div>
+              </div>
+
+              <div className="flex flex-col p-1.5 text-[13px]">
+                <button
+                  type="button"
+                  onClick={() => setAccountSub((s) => (s === "token" ? "none" : "token"))}
+                  className="flex h-10 items-center justify-between rounded-xl px-3 hover:bg-white/5"
+                >
+                  <span className="flex items-center gap-2.5">
+                    <KeyRound className="size-4 opacity-75" />
+                    {t("token.label")}
+                  </span>
+                  <ChevronRight className={`size-4 opacity-60 transition-transform ${accountSub === "token" ? "rotate-90" : ""}`} />
+                </button>
+                {accountSub === "token" && (
+                  <div className="px-2 pb-2 pt-1">
+                    <input
+                      type="password"
+                      aria-label={t("token.label")}
+                      value={token}
+                      onChange={(e) => {
+                        setToken(e.target.value);
+                        localStorage.setItem("sn2.token", e.target.value);
+                      }}
+                      placeholder={t("token.placeholder")}
+                      className="h-9 w-full rounded-lg border px-2.5 text-xs outline-none"
+                      style={{ borderColor: "var(--border)", backgroundColor: "var(--bg)" }}
+                    />
+                  </div>
+                )}
+
+                <button
+                  type="button"
+                  onClick={() => setAccountSub((s) => (s === "theme" ? "none" : "theme"))}
+                  className="flex h-10 items-center justify-between rounded-xl px-3 hover:bg-white/5"
+                >
+                  <span className="flex items-center gap-2.5">
+                    <Palette className="size-4 opacity-75" />
+                    {t("theme.label")}
+                  </span>
+                  <span className="flex items-center gap-1 text-xs" style={{ color: "var(--muted)" }}>
+                    {THEMES.find((th) => th.id === theme)?.[locale === "ko" ? "ko" : "en"] ?? theme}
+                    <ChevronRight className={`size-4 opacity-60 transition-transform ${accountSub === "theme" ? "rotate-90" : ""}`} />
+                  </span>
+                </button>
+                {accountSub === "theme" && (
+                  <div className="mx-2 mb-1.5 flex flex-col gap-0.5 rounded-xl border p-1" style={{ borderColor: "var(--border)", backgroundColor: "var(--bg)" }}>
+                    {THEMES.map((th) => (
+                      <button
+                        key={th.id}
+                        type="button"
+                        onClick={() => setTheme(th.id)}
+                        className={`flex h-8 items-center justify-between rounded-lg px-2.5 text-xs ${
+                          theme === th.id ? "stitch-accent-soft font-semibold" : "hover:bg-white/5"
+                        }`}
+                      >
+                        <span>{locale === "ko" ? th.ko : th.en}</span>
+                        {theme === th.id && <Check className="size-3.5" />}
+                      </button>
+                    ))}
+                  </div>
+                )}
+
+                <button
+                  type="button"
+                  onClick={() => setAccountSub((s) => (s === "lang" ? "none" : "lang"))}
+                  className="flex h-10 items-center justify-between rounded-xl px-3 hover:bg-white/5"
+                >
+                  <span className="flex items-center gap-2.5">
+                    <Globe className="size-4 opacity-75" />
+                    {t("lang.label")}
+                  </span>
+                  <span className="flex items-center gap-1 text-xs" style={{ color: "var(--muted)" }}>
+                    {LOCALE_OPTIONS.find((o) => o.id === locale)?.label ?? "English"}
+                    <ChevronRight className={`size-4 opacity-60 transition-transform ${accountSub === "lang" ? "rotate-90" : ""}`} />
+                  </span>
+                </button>
+                {accountSub === "lang" && (
+                  <div className="mx-2 mb-1.5 flex flex-col gap-0.5 rounded-xl border p-1" style={{ borderColor: "var(--border)", backgroundColor: "var(--bg)" }}>
+                    {LOCALE_OPTIONS.map((opt) => (
+                      <button
+                        key={opt.id}
+                        type="button"
+                        onClick={() => {
+                          setLocale(opt.id);
+                          setAccountSub("none");
+                        }}
+                        className={`flex h-8 items-center justify-between rounded-lg px-2.5 text-xs ${
+                          locale === opt.id ? "stitch-accent-soft font-semibold" : "hover:bg-white/5"
+                        }`}
+                      >
+                        <span>{opt.label}</span>
+                        {locale === opt.id && <Check className="size-3.5" />}
+                      </button>
+                    ))}
+                  </div>
+                )}
+              </div>
+
+              <div className="flex flex-col border-t p-1.5 text-[13px]" style={{ borderColor: "var(--border)" }}>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setAccountMenuOpen(false);
+                    onClose?.();
+                    void exportObsidian();
+                  }}
+                  className="flex h-10 items-center gap-2.5 rounded-xl px-3 hover:bg-white/5"
+                >
+                  <Download className="size-4 opacity-75" />
+                  {t("nav.export")}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setAccountMenuOpen(false);
+                    onClose?.();
+                    setImportOpen(true);
+                  }}
+                  className="flex h-10 items-center gap-2.5 rounded-xl px-3 hover:bg-white/5"
+                >
+                  <Upload className="size-4 opacity-75" />
+                  {t("nav.import")}
+                </button>
+              </div>
+
+              <div className="flex items-center justify-between border-t px-4 py-2.5 text-xs" style={{ borderColor: "var(--border)", color: "var(--muted)" }}>
+                <span>Supernote v2</span>
+                <span>MIT</span>
+              </div>
+            </div>
+          </>
         )}
       </div>
 
@@ -626,26 +792,6 @@ export function App() {
         >
           <BarChart3 className="size-[17px]" /> {t("nav.stats")}
         </button>
-        <button
-          type="button"
-          onClick={() => {
-            onClose?.();
-            setImportOpen(true);
-          }}
-          className="flex h-10 items-center gap-3 rounded-lg px-3 text-left font-medium hover:opacity-80"
-        >
-          <Upload className="size-[17px]" /> {t("nav.import")}
-        </button>
-        <button
-          type="button"
-          onClick={() => {
-            onClose?.();
-            void exportObsidian();
-          }}
-          className="flex h-10 items-center gap-3 rounded-lg px-3 text-left font-medium hover:opacity-80"
-        >
-          <Download className="size-[17px]" /> {t("nav.export")}
-        </button>
       </nav>
 
       {/* Tag filter section */}
@@ -692,75 +838,6 @@ export function App() {
             </span>
           )}
         </div>
-      </div>
-
-      {/* Footer: language + token */}
-      <div className="mt-auto flex flex-col gap-2.5 pt-4">
-        <div className="relative flex items-center justify-between gap-2">
-          <span className="text-xs font-semibold uppercase tracking-wider" style={{ color: "var(--muted)" }}>
-            {t("lang.label")}
-          </span>
-          <button
-            type="button"
-            aria-label={t("lang.label")}
-            aria-expanded={langMenuOpen}
-            onClick={() => setLangMenuOpen((v) => !v)}
-            className="stitch-btn h-9 gap-1.5 rounded-lg border px-2.5 text-xs font-semibold"
-            style={{ borderColor: "var(--border)", backgroundColor: "var(--bg)", color: "var(--text)" }}
-          >
-            <span>{LOCALE_OPTIONS.find((o) => o.id === locale)?.label ?? "English"}</span>
-            <ChevronDown className={`size-3.5 transition-transform ${langMenuOpen ? "rotate-180" : ""}`} />
-          </button>
-          {langMenuOpen && (
-            <>
-              <div
-                className="fixed inset-0 z-40"
-                onClick={() => setLangMenuOpen(false)}
-                aria-hidden="true"
-              />
-              <div
-                role="menu"
-                aria-label={t("lang.label")}
-                className="absolute bottom-full right-0 z-50 mb-1.5 w-44 rounded-xl border p-1.5 shadow-2xl"
-                style={{ backgroundColor: "var(--surface)", borderColor: "var(--border)" }}
-              >
-                {LOCALE_OPTIONS.map((opt) => {
-                  const active = locale === opt.id;
-                  return (
-                    <button
-                      key={opt.id}
-                      type="button"
-                      role="menuitemradio"
-                      aria-checked={active}
-                      onClick={() => {
-                        setLocale(opt.id);
-                        setLangMenuOpen(false);
-                      }}
-                      className={`flex h-9 w-full items-center justify-between rounded-lg px-2.5 text-left text-xs font-medium transition-colors ${
-                        active ? "stitch-accent-soft font-semibold" : "hover:bg-white/5"
-                      }`}
-                    >
-                      <span>{opt.label}</span>
-                      {active && <Check className="size-3.5 shrink-0" />}
-                    </button>
-                  );
-                })}
-              </div>
-            </>
-          )}
-        </div>
-        <input
-          type="password"
-          aria-label={t("token.label")}
-          value={token}
-          onChange={(e) => {
-            setToken(e.target.value);
-            localStorage.setItem("sn2.token", e.target.value);
-          }}
-          placeholder={t("token.placeholder")}
-          className="h-9 w-full rounded-lg border px-2.5 text-[12px]"
-          style={{ borderColor: "var(--border)", backgroundColor: "var(--bg)" }}
-        />
       </div>
     </>
   );
