@@ -7,6 +7,26 @@
 **Live Read-Only Demo**: https://braidlog-demo.aipodobong.workers.dev
 **Repository**: https://github.com/aipodobong/braidlog
 
+## Screenshots
+
+Every image below is a live capture of the public read-only demo (seed data only — no personal data).
+
+**Notes list** — workspace stats (notes / agents / tags), tag filters, and L0 summaries in List or Gallery mode.
+
+![Braidlog desktop UI: sidebar with workspace stats and tags, plus the notes list of L0 summaries](docs/assets/desktop-list.png)
+
+**Note detail** — a note opened from its L0 summary: full body with tables, the copy/edit bar, and the auto-generated outline panel on the right.
+
+![Braidlog note detail with the auto-generated outline panel and full body content](docs/assets/desktop-detail-graph.png)
+
+**`HUMAN ⌄` menu** — agent token, 7-theme picker, 5 languages, and Obsidian ZIP export / Markdown import.
+
+![HUMAN dropdown menu with agent token, theme, language, export and import](docs/assets/menu-open.png)
+
+**Mobile** — the same workspace at 390×844, installable as an offline PWA.
+
+<p><img src="docs/assets/mobile-view.png" width="320" alt="Braidlog mobile layout at 390x844" /></p>
+
 ## Why Braidlog?
 
 Every memory begins as a single strand. A thought you jot down at midnight, a fact an agent learns at noon, a correction you make a year later. Alone, each strand is fragile — easy to lose, easy to overwrite, easy to forget.
