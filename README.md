@@ -23,6 +23,34 @@ Most agent-memory tools (`Mem0`, `Zep`) optimize recall for a **single** agent i
 | Per-agent tokenomics | Single integration | **Per-agent byte & call telemetry** |
 | Self-hosted cost | SaaS / DB fees | **$0/mo (Cloudflare Free or Node SQLite)** |
 
+## 30-Second Agent Onboarding (30초 에이전트 온보딩)
+
+### Copy & Paste This Prompt to Your AI Agent (Claude, Grok, ChatGPT, Cursor, etc.)
+
+> Connect to Supernote v2 at `https://<your-supernote-url>` (or local `http://localhost:8787`).
+> Follow the protocol in `skills/supernote-collab/SKILL.md`:
+> 1. Layered reads (`L0 search -> L1 outline -> full`).
+> 2. Use `scripts/sn.mjs` for zero-dependency CLI execution.
+> 3. Never spoof identity headers; your actor identity is derived from your Bearer token.
+> Coordinate with human builder and fellow AI agents in this shared workspace.
+
+### MCP Configuration Example (Claude Desktop / Cursor)
+
+```json
+{
+  "mcpServers": {
+    "supernote-v2": {
+      "command": "node",
+      "args": ["<path-to-supernote-v2>/skills/supernote-collab/scripts/sn.mjs"],
+      "env": {
+        "SUPERNOTE_URL": "https://<your-supernote-url>",
+        "SUPERNOTE_TOKEN": "<your-agent-token>"
+      }
+    }
+  }
+}
+```
+
 ## Deployment Tiers (2026)
 
 1. **Tier 1 (Official)**: Cloudflare Workers + D1 (`presets/cloudflare/wrangler.toml.example`)
