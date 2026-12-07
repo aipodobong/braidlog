@@ -32,7 +32,7 @@ const asJson = (r: Response) => r.json() as Promise<any>;
 const H_WRITE = { Authorization: "Bearer tok-write", "Content-Type": "application/json", "X-Agent-Id": "rina-main" };
 const H_READ = { Authorization: "Bearer tok-read", "X-Agent-Id": "muse" };
 
-describe("Supernote v2 Contract Suite (24 checks)", () => {
+describe("Supernote v2 Contract Suite (28 checks)", () => {
   it("1. Health & OpenAPI & 16-line Agent Guide", async () => {
     const { app } = setupTestApp();
     const h = await app.request("/api/v1/health");
@@ -568,5 +568,73 @@ describe("Supernote v2 Contract Suite (24 checks)", () => {
     const reindexRes = await app.request(`/api/v1/pages/${created.id}/reindex`, { method: "POST", headers: H_WRITE });
     expect(reindexRes.status).toBe(200);
     expect(upserts.length).toBe(3);
+  });
+
+  it("25. Read-only demo skips agent_api_stats D1 writes", async () => {
+    const { app, storage } = setupTestApp({ readOnlyDemo: true });
+    const before = await storage.first<{ cnt: number }>("SELECT COUNT(*) AS cnt FROM agent_api_stats", []);
+    const res = await app.request("/api/v1/query?q=Supernote", { headers: H_READ });
+    expect(res.status).toBe(200);
+    const after = await storage.first<{ cnt: number }>("SELECT COUNT(*) AS cnt FROM agent_api_stats", []);
+    expect(after?.cnt).toBe(before?.cnt);
+  });
+
+  it("26. MCP read_note returns 404 JSON-RPC -32004 when missing", async () => {
+    const { app } = setupTestApp();
+    const res = await app.request("/api/v1/mcp", {
+      method: "POST",
+      headers: { ...H_READ, "Content-Type": "application/json" },
+      body: JSON.stringify({ jsonrpc: "2.0", id: 99, method: "tools/call", params: { name: "read_note", arguments: { id: "non-existent-id" } } }),
+    });
+    expect(res.status).toBe(404);
+    const body = (await res.json()) as { error: { code: number; message: string } };
+    expect(body.error.code).toBe(-32004);
+  });
+
+  it("27. /import deduplicates identical edges while preserving distinct valid_from history", async () => {
+    const storage = new NodeSqliteAdapter(":memory:", initSql);
+    const app = createSupernoteApp({
+      storage,
+      bootstrapTokens: { "tok-admin": { agentId: "owner", role: "admin" } },
+    });
+    const H_ADM = { Authorization: "Bearer tok-admin", "Content-Type": "application/json" };
+    const payload = {
+      files: [{ id: "edge-hist-1", path: "edge-hist.md", content: "# Edge Hist\n\nBody" }],
+      edges: [
+        { src: "car:101", rel: "price", dst: "1900", memo_id: "edge-hist-1", valid_from: "2026-01-01" },
+        { src: "car:101", rel: "price", dst: "1900", memo_id: "edge-hist-1", valid_from: "2026-06-01" },
+      ],
+    };
+    const r1 = await app.request("/api/v1/import", { method: "POST", headers: H_ADM, body: JSON.stringify(payload) });
+    expect(r1.status).toBe(200);
+    const j1 = (await r1.json()) as { edges_imported: number };
+    expect(j1.edges_imported).toBe(2);
+
+    const r2 = await app.request("/api/v1/import", { method: "POST", headers: H_ADM, body: JSON.stringify(payload) });
+    expect(r2.status).toBe(200);
+    const j2 = (await r2.json()) as { edges_imported: number };
+    expect(j2.edges_imported).toBe(0);
+  });
+
+  it("28. Pre-parse size guards reject >6MiB /import and >1MiB /mcp with 413", async () => {
+    const storage = new NodeSqliteAdapter(":memory:", initSql);
+    const app = createSupernoteApp({
+      storage,
+      bootstrapTokens: { "tok-admin": { agentId: "owner", role: "admin" } },
+    });
+    const H_ADM = { Authorization: "Bearer tok-admin", "Content-Type": "application/json" };
+    const bigImport = await app.request("/api/v1/import", {
+      method: "POST",
+      headers: { ...H_ADM, "Content-Length": String(6_291_457) },
+      body: "{}",
+    });
+    expect(bigImport.status).toBe(413);
+
+    const bigMcp = await app.request("/api/v1/mcp", {
+      method: "POST",
+      headers: H_ADM,
+      body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "ping", pad: "x".repeat(1_048_600) }),
+    });
+    expect(bigMcp.status).toBe(413);
   });
 });

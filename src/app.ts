@@ -752,8 +752,8 @@ export function createSupernoteApp(deps: AppDeps) {
         for (const e of body.edges) {
           if (!e?.src || !e?.rel || !e?.dst) continue;
           const dup = await deps.storage.first(
-            "SELECT id FROM edges WHERE src_id = ? AND rel = ? AND dst_id = ? AND COALESCE(memo_id, '') = COALESCE(?, '')",
-            [e.src, e.rel, e.dst, e.memo_id ?? null],
+            "SELECT id FROM edges WHERE src_id = ? AND rel = ? AND dst_id = ? AND COALESCE(memo_id, '') = COALESCE(?, '') AND COALESCE(valid_from, '') = COALESCE(?, '')",
+            [e.src, e.rel, e.dst, e.memo_id ?? null, e.valid_from ?? null],
           );
           if (dup) continue;
           await deps.storage.execute(
