@@ -101,6 +101,8 @@ export function App() {
   );
 
   const [items, setItems] = useState<MemoSummary[]>([]);
+  const [allItems, setAllItems] = useState<MemoSummary[]>([]);
+  const [workspaceTotal, setWorkspaceTotal] = useState<number | null>(null);
   const [totalNotes, setTotalNotes] = useState(0);
   const [search, setSearch] = useState("");
   const [searchText, setSearchText] = useState("");
@@ -165,8 +167,14 @@ export function App() {
     }
     if (!res.ok) return;
     const data = await res.json();
-    setItems(data.items ?? []);
-    setTotalNotes(Number(data.total ?? (data.items?.length ?? 0)));
+    const list = (data.items ?? []) as MemoSummary[];
+    const tot = Number(data.total ?? list.length);
+    setItems(list);
+    setTotalNotes(tot);
+    if (!q.trim()) {
+      setAllItems(list);
+      setWorkspaceTotal(tot);
+    }
   };
 
   useEffect(() => {
@@ -191,6 +199,19 @@ export function App() {
     void loadList("");
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [token]);
+
+  useEffect(() => {
+    if (!searchOpen) return;
+    const trimmed = searchText.trim();
+    if (trimmed === search) return;
+    const timer = window.setTimeout(() => {
+      setSearch(trimmed);
+      setTagFilter(null);
+      void loadList(trimmed);
+    }, 300);
+    return () => window.clearTimeout(timer);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [searchText, searchOpen]);
 
   useLayoutEffect(() => {
     const el = mainRef.current;
@@ -439,15 +460,17 @@ export function App() {
 
   const headings = headingsOf(detail?.content_md ?? "");
 
+  const statsSource = allItems.length > 0 ? allItems : items;
+
   const allTags = useMemo(() => {
     const counts = new Map<string, number>();
-    for (const item of items) {
+    for (const item of statsSource) {
       for (const tag of tagsOf(item)) counts.set(tag, (counts.get(tag) ?? 0) + 1);
     }
     return [...counts.entries()].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0])).map(([tag]) => tag);
-  }, [items]);
+  }, [statsSource]);
 
-  const agentCount = useMemo(() => new Set(items.map((i) => i.last_actor)).size, [items]);
+  const agentCount = useMemo(() => new Set(statsSource.map((i) => i.last_actor)).size, [statsSource]);
 
   const visibleItems = tagFilter ? items.filter((i) => tagsOf(i).includes(tagFilter)) : items;
 
@@ -498,7 +521,7 @@ export function App() {
         style={{ borderColor: "var(--border)", backgroundColor: "var(--surface)" }}
       >
         {[
-          { value: totalNotes, label: t("stats.notes") },
+          { value: workspaceTotal ?? totalNotes, label: t("stats.notes") },
           { value: agentCount, label: t("stats.agents") },
           { value: allTags.length, label: t("stats.tags") },
         ].map((stat, idx) => (
