@@ -83,6 +83,7 @@ export function createSupernoteApp(deps: AppDeps) {
     if (path.endsWith("/health") || path.endsWith("/openapi.json")) return;
     const auth = c.get("auth") as AuthIdentity | undefined;
     if (!auth) return; // Never burn DB writes on unauthenticated / 401 requests
+    if (deps.readOnlyDemo) return;
     const agentId = auth.agentId;
     const cloned = c.res.clone();
     const resText = await cloned.text().catch(() => "");
@@ -750,8 +751,13 @@ export function createSupernoteApp(deps: AppDeps) {
       if (auth.role === "admin" && Array.isArray(body.edges)) {
         for (const e of body.edges) {
           if (!e?.src || !e?.rel || !e?.dst) continue;
+          const dup = await deps.storage.first(
+            "SELECT id FROM edges WHERE src_id = ? AND rel = ? AND dst_id = ? AND COALESCE(memo_id, '') = COALESCE(?, '')",
+            [e.src, e.rel, e.dst, e.memo_id ?? null],
+          );
+          if (dup) continue;
           await deps.storage.execute(
-            "INSERT OR IGNORE INTO edges (id, src_id, rel, dst_id, cardinality, valid_from, valid_until, superseded_by, memo_id, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, NULL, ?, ?)",
+            "INSERT INTO edges (id, src_id, rel, dst_id, cardinality, valid_from, valid_until, superseded_by, memo_id, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, NULL, ?, ?)",
             [crypto.randomUUID(), e.src, e.rel, e.dst, e.cardinality ?? "single", e.valid_from ?? now, e.valid_until ?? null, e.memo_id ?? null, now],
           );
           edgesImported++;
@@ -852,6 +858,9 @@ export function createSupernoteApp(deps: AppDeps) {
         }
         if (name === "read_note") {
           const row = await deps.storage.first("SELECT id, title, content, version FROM memos WHERE id = ? AND status = 'normal'", [String(args.id ?? "")]);
+          if (!row) {
+            return c.json({ jsonrpc: "2.0", id: rpc.id, error: { code: -32004, message: "Note not found" } }, 404);
+          }
           return c.json({ jsonrpc: "2.0", id: rpc.id, result: { content: [{ type: "text", text: JSON.stringify(row) }] } });
         }
         if (name === "ingest_note") {

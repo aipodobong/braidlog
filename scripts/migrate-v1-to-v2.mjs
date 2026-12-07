@@ -16,7 +16,10 @@ if (!v1Url || !v1Token || !v2Url || !v2Token) {
   process.exit(1);
 }
 
-const sha256 = (s) => createHash("sha256").update(s.trim()).digest("hex");
+const sha256 = (s) =>
+  createHash("sha256")
+    .update(s.replace(/^---\r?\n(?:[\s\S]*?\r?\n)?---(?:\r?\n|$)/, "").trim())
+    .digest("hex");
 
 let offset = 0;
 let totalSource = 0;
@@ -41,7 +44,7 @@ while (true) {
     items = rawQuery
       .split("\n")
       .map((l) => l.trim())
-      .filter((l) => l && !l.startsWith("#") && l.includes("|"))
+      .filter((l) => l && !l.startsWith("#") && !l.startsWith("OK|") && !l.startsWith("ERR|") && l.includes("|"))
       .map((l) => ({ id: l.split("|")[0].trim() }))
       .filter((x) => x.id && x.id !== "id");
   }
