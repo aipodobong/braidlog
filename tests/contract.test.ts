@@ -32,7 +32,7 @@ const asJson = (r: Response) => r.json() as Promise<any>;
 const H_WRITE = { Authorization: "Bearer tok-write", "Content-Type": "application/json", "X-Agent-Id": "rina-main" };
 const H_READ = { Authorization: "Bearer tok-read", "X-Agent-Id": "muse" };
 
-describe("Supernote v2 Contract Suite (28 checks)", () => {
+describe("Supernote v2 Contract Suite (29 checks)", () => {
   it("1. Health & OpenAPI & 16-line Agent Guide", async () => {
     const { app } = setupTestApp();
     const h = await app.request("/api/v1/health");
@@ -636,5 +636,20 @@ describe("Supernote v2 Contract Suite (28 checks)", () => {
       body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "ping", pad: "x".repeat(1_048_600) }),
     });
     expect(bigMcp.status).toBe(413);
+  });
+
+  it("29. Pagination offset > 0 skips semantic fallback & OpenAPI covers core endpoints", async () => {
+    const { app } = setupTestApp();
+    await app.request("/api/v1/ingest", {
+      method: "POST",
+      headers: H_WRITE,
+      body: JSON.stringify({ content: "# 유찰 테스트\n\n유찰 매물 본문" }),
+    });
+    const outOfRange = await asJson(await app.request("/api/v1/query?q=%EC%95%88%ED%8C%94%EB%A6%BC&offset=99999", { headers: H_READ }));
+    expect(outOfRange.items.length).toBe(0);
+
+    const spec = await asJson(await app.request("/api/v1/openapi.json"));
+    expect(Object.keys(spec.paths)).toContain("/api/v1/query");
+    expect(Object.keys(spec.paths)).toContain("/api/v1/mcp");
   });
 });

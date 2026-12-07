@@ -327,8 +327,8 @@ export function createSupernoteApp(deps: AppDeps) {
         total = cntRows[0]?.cnt ?? 0;
       }
 
-      // Step 2: VectorAdapter fallback
-      if (items.length === 0 && deps.vector) {
+      // Step 2: VectorAdapter fallback (only when initial page offset=0 has no matches)
+      if (items.length === 0 && offset === 0 && total === 0 && deps.vector) {
         const matches = await deps.vector.search(q, limit).catch(() => []);
         if (matches.length > 0) {
           const ids = matches.map((m) => m.id);
@@ -342,8 +342,8 @@ export function createSupernoteApp(deps: AppDeps) {
         }
       }
 
-      // Step 3: AI synonym expansion OR fallback
-      if (items.length === 0 && deps.ai) {
+      // Step 3: AI synonym expansion OR fallback (only when initial page offset=0 has no matches)
+      if (items.length === 0 && offset === 0 && total === 0 && deps.ai) {
         const synonyms = await deps.ai.expandQuery(q).catch(() => []);
         if (synonyms.length > 0) {
           const where = synonyms.map(() => "(instr(lower(content), lower(?)) > 0 OR instr(lower(title), lower(?)) > 0)").join(" OR ");
@@ -901,13 +901,34 @@ export function createSupernoteApp(deps: AppDeps) {
   registerApiRoutes("/api/v1");
   registerApiRoutes("/api");
 
-  app.doc("/api/v1/openapi.json", {
-    openapi: "3.1.0",
-    info: {
-      title: "Supernote v2 — Team of Agents API",
-      version: "2.0.0",
-      description: "Multi-agent collaboration hub with byte-level tokenomics and SQLite portability.",
-    },
+  app.get("/api/v1/openapi.json", (c) => {
+    const doc = app.getOpenAPIDocument({
+      openapi: "3.1.0",
+      info: {
+        title: "Supernote v2 — Team of Agents API",
+        version: "2.0.0",
+        description: "Multi-agent collaboration hub with byte-level tokenomics and SQLite portability.",
+      },
+    });
+    doc.paths = {
+      ...doc.paths,
+      "/api/v1/query": { get: { summary: "Search notes with L0 summaries (FTS5 -> Vector -> AI synonym)", responses: { "200": { description: "Query results" } } } },
+      "/api/v1/pages/{id}": {
+        get: { summary: "Read note (ETag/304, view=summary|outline|full)", responses: { "200": { description: "Page detail" }, "404": { description: "Not found" } } },
+        delete: { summary: "Soft delete or admin hard delete (?hard=true)", responses: { "200": { description: "Deleted" } } },
+      },
+      "/api/v1/pages/{id}/blocks": { patch: { summary: "Optimistic-locked block patch", responses: { "200": { description: "Updated" }, "409": { description: "Version conflict" } } } },
+      "/api/v1/pages/{id}/restore": { post: { summary: "Restore soft-deleted note", responses: { "200": { description: "Restored" } } } },
+      "/api/v1/pages/{id}/reindex": { post: { summary: "Recompute hash/outline/vector index", responses: { "200": { description: "Reindexed" } } } },
+      "/api/v1/ingest": { post: { summary: "Create note from Markdown or TOON", responses: { "201": { description: "Created" } } } },
+      "/api/v1/import": { post: { summary: "Bulk import Markdown/Obsidian notes & temporal edges", responses: { "200": { description: "Imported" } } } },
+      "/api/v1/export/obsidian": { get: { summary: "Export all active notes as Obsidian ZIP", responses: { "200": { description: "ZIP archive" } } } },
+      "/api/v1/graph/{id}": { get: { summary: "Read temporal knowledge graph edges (?as_of=)", responses: { "200": { description: "Graph edges" } } } },
+      "/api/v1/agent/stats": { get: { summary: "Per-agent byte telemetry", responses: { "200": { description: "Stats" } } } },
+      "/api/v1/app/insights": { post: { summary: "Generate AI insight via Grok / Workers AI", responses: { "200": { description: "Insight" } } } },
+      "/api/v1/mcp": { post: { summary: "MCP JSON-RPC 2.0 endpoint", responses: { "200": { description: "JSON-RPC response" } } } },
+    };
+    return c.json(doc);
   });
 
   return app;

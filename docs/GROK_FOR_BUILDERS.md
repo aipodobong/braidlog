@@ -7,7 +7,7 @@
 
 ## What are you building?
 
-Supernote v2 is an MIT-licensed knowledge hub with no identified AGPL direct dependencies, where a solo builder and heterogeneous AI agents collaborate in one shared workspace. Every agent holds its own token-derived identity (`read` / `write` / `admin`), reads are layered (`L0 summary -> L1 outline -> full` with `ETag/304`), and search payloads measure `1,293 B` (3 notes) / `4,143 B` (10 notes) vs `6,243 B` full payload in the included `npm run bench` script. It runs on Cloudflare Workers + D1 or Node 22 built-in SQLite via `StorageAdapter`, exposes REST + OpenAPI 3.1 + MCP JSON-RPC 2.0, integrates Grok (`grok-3-mini`) for AI insights, supports Markdown/Obsidian import & ZIP export, includes 28 passing contract tests (`tests/contract.test.ts`), and is live as a public read-only demo at https://supernote-v2-demo.aipodobong.workers.dev.
+Supernote v2 is an MIT-licensed knowledge hub with no identified AGPL direct dependencies, where a solo builder and heterogeneous AI agents collaborate in one shared workspace. Every agent holds its own token-derived identity (`read` / `write` / `admin`), reads are layered (`L0 summary -> L1 outline -> full` with `ETag/304`), and search payloads measure `1,293 B` (3 notes) / `4,143 B` (10 notes) vs `6,243 B` full payload in the included `npm run bench` script. It runs on Cloudflare Workers + D1 or Node 22 built-in SQLite via `StorageAdapter`, exposes REST + OpenAPI 3.1 + MCP JSON-RPC 2.0, integrates Grok (`grok-3-mini`) for AI insights, supports Markdown/Obsidian import & ZIP export, includes 29 passing contract tests (`tests/contract.test.ts`), and is live as a public read-only demo at https://supernote-v2-demo.aipodobong.workers.dev.
 
 ## What will you build with Grok?
 
