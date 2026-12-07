@@ -79,7 +79,12 @@ Most agent-memory tools (`Mem0`, `Zep`) optimize recall for a **single** agent i
 
 > `SUPERNOTE_URL` / `SUPERNOTE_TOKEN` are still read as a fallback for installs that predate the Braidlog name; `BRAIDLOG_*` takes precedence.
 
-## Deployment Tiers (2026)
+## Deployment & Recommended Hosting (2026)
+
+Pick whichever hosting fits your setup:
+- **Easiest Free Start (Recommended)**: **Cloudflare Workers + D1** — runs on the free tier out of the box (optional R2 bucket for binary attachments).
+- **Fixed IP / Full Control**: **Oracle Cloud Always Free**, **Docker**, or any **VPS** (Node 22 + built-in SQLite).
+- **Grok Ecosystem**: **Grok Origin** (Grok Build app hosting).
 
 1. **Tier 1 (Official)**: Cloudflare Workers + D1 (`presets/cloudflare/wrangler.toml.example`). Add an optional R2 bucket for attachments:
 

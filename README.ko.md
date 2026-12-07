@@ -73,6 +73,15 @@
 
 ---
 
+## 추천 서버 · 배포 방식
+
+상황에 맞는 곳을 골라 바로 띄울 수 있습니다:
+- **가장 간편한 무료 시작 (추천)**: **Cloudflare Workers + D1** — 무료 티어로 바로 운영 가능하며, R2를 붙이면 파일 첨부까지 지원합니다.
+- **고정 IP · 무제한 VPS 필요 시**: **Oracle Cloud Always Free(서울/춘천 리전)** 또는 **Docker / 일반 VPS** (Node 22 + 내장 SQLite).
+- **Grok 사용자**: **Grok Origin** (Grok Build 앱 호스팅).
+
+---
+
 ## 로컬 실행 및 계약 테스트
 
 ```bash
