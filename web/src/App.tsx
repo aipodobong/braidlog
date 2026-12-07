@@ -18,7 +18,7 @@ import {
   X,
 } from "lucide-react";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import { createTranslator, type Locale } from "./i18n";
+import { createTranslator, LOCALE_OPTIONS, type Locale } from "./i18n";
 import { MarkdownView } from "./lib/markdown";
 
 const THEMES = [
@@ -80,13 +80,14 @@ function formatStamp(iso: string, locale: Locale): string {
   if (Number.isNaN(d.getTime())) return "";
   const now = Date.now();
   const diffMs = now - d.getTime();
-  const rtf = new Intl.RelativeTimeFormat(locale === "ko" ? "ko-KR" : "en-US", { numeric: "auto" });
+  const locTag = locale === "ko" ? "ko-KR" : locale === "ja" ? "ja-JP" : locale === "zh" ? "zh-CN" : locale === "es" ? "es-ES" : "en-US";
+  const rtf = new Intl.RelativeTimeFormat(locTag, { numeric: "auto" });
   const diffHours = Math.round(diffMs / 3_600_000);
   if (diffHours < 1) return rtf.format(0, "day");
   if (diffHours < 24) return rtf.format(-diffHours, "hour");
   const diffDays = Math.round(diffMs / 86_400_000);
   if (diffDays < 30) return rtf.format(-diffDays, "day");
-  return d.toLocaleDateString(locale === "ko" ? "ko-KR" : "en-US", { month: "short", day: "numeric" });
+  return d.toLocaleDateString(locTag, { month: "short", day: "numeric" });
 }
 
 export function App() {
@@ -677,30 +678,23 @@ export function App() {
 
       {/* Footer: language + token */}
       <div className="mt-auto flex flex-col gap-2.5 pt-4">
-        <div className="flex items-center justify-between">
+        <div className="flex items-center justify-between gap-2">
           <span className="text-xs font-semibold uppercase tracking-wider" style={{ color: "var(--muted)" }}>
             {t("lang.label")}
           </span>
-          <div
-            className="flex h-9 items-center gap-0.5 rounded-lg border p-0.5"
-            style={{ borderColor: "var(--border)", backgroundColor: "var(--bg)" }}
-            role="group"
+          <select
             aria-label={t("lang.label")}
+            value={locale}
+            onChange={(e) => setLocale(e.target.value as Locale)}
+            className="h-9 rounded-lg border px-2.5 text-xs font-semibold outline-none"
+            style={{ borderColor: "var(--border)", backgroundColor: "var(--bg)", color: "var(--text)" }}
           >
-            {(["ko", "en"] as const).map((loc) => (
-              <button
-                key={loc}
-                type="button"
-                aria-pressed={locale === loc}
-                onClick={() => setLocale(loc)}
-                className={`stitch-btn h-full min-w-[40px] px-2 text-xs font-semibold ${
-                  locale === loc ? "stitch-accent-soft" : "hover:opacity-80"
-                }`}
-              >
-                {loc.toUpperCase()}
-              </button>
+            {LOCALE_OPTIONS.map((opt) => (
+              <option key={opt.id} value={opt.id}>
+                {opt.label}
+              </option>
             ))}
-          </div>
+          </select>
         </div>
         <input
           type="password"
