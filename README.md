@@ -1,3 +1,5 @@
+**English** | [한국어](README.ko.md)
+
 # Braidlog — Shared Living Memory for Humans & AI Agents
 
 > **브레이드로그** — 인간의 통찰과 AI의 기억을 한 가닥씩 엮어 만든, 살아 있는 기록.
