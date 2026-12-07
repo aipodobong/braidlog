@@ -73,7 +73,7 @@ function createWorkerAi(env: Env): AiAdapter | undefined {
 export default {
   async fetch(request: Request, env: Env, ctx: ExecutionContext) {
     const url = new URL(request.url);
-    if (!url.pathname.startsWith("/api/") && env.ASSETS) {
+    if (!url.pathname.startsWith("/api/") && url.pathname !== "/llms.txt" && env.ASSETS) {
       const assetResp = await env.ASSETS.fetch(request);
       if (assetResp.status !== 404) return assetResp;
     }
