@@ -1,0 +1,44 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    name: Typecheck · build · contract tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Install server dependencies
+        run: npm ci
+
+      - name: Typecheck (server + tests)
+        run: npm run typecheck
+
+      - name: Build server (dist/)
+        run: npm run build:server
+
+      - name: Install web dependencies
+        run: npm --prefix web ci
+
+      - name: Build web client (dist-web/)
+        run: npm --prefix web run build
+
+      - name: Contract tests
+        run: npm test
