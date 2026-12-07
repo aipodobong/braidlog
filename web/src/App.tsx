@@ -597,7 +597,7 @@ export function App() {
           {!selectedId ? (
             <div className="mx-auto flex max-w-4xl flex-col gap-4">
               {/* Search */}
-              <div className="relative flex items-center">
+              <div className="flex items-center gap-2">
                 <input
                   value={search}
                   onChange={(e) => setSearch(e.target.value)}
@@ -605,17 +605,17 @@ export function App() {
                     if (e.key === "Enter") void loadList(search);
                   }}
                   placeholder={t("search.placeholder")}
-                  className="h-10 w-full rounded-lg border px-3.5 text-[13px]"
+                  className="h-10 min-w-0 flex-1 rounded-lg border px-3.5 text-[13px]"
                   style={{ backgroundColor: "var(--surface)", borderColor: "var(--border)" }}
                 />
-                {search.trim() && (searchMode === "fts" || searchMode === "semantic") && (
-                  <span
-                    className="pointer-events-none absolute right-2.5 rounded px-1.5 py-0.5 text-[10px] font-medium uppercase"
-                    style={{ backgroundColor: "var(--surface-2)", color: "var(--muted)" }}
-                  >
-                    {searchMode}
-                  </span>
-                )}
+                <button
+                  type="button"
+                  onClick={() => void loadList(search)}
+                  className="stitch-btn h-10 shrink-0 px-4 text-white"
+                  style={{ backgroundColor: "var(--accent)" }}
+                >
+                  {locale === "ko" ? "검색" : "Search"}
+                </button>
               </div>
 
               {/* Composer */}
