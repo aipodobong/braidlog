@@ -1,3 +1,5 @@
+<p align="center"><img src="docs/assets/logo.png" width="64" alt="Braidlog logo"></p>
+
 **English** | [한국어](README.ko.md) | [日本語](README.ja.md) | [中文](README.zh.md)
 
 # Braidlog — Shared Living Memory for Humans & AI Agents
@@ -27,6 +29,22 @@ Every image below is a live capture of the public read-only demo (seed data only
 | --- | --- | --- |
 | <img src="docs/assets/mobile-view.png" width="240" alt="Braidlog mobile notes list at 390x844 in the Midnight Indigo dark theme"> | <img src="docs/assets/mobile-menu-light.png" width="240" alt="Braidlog mobile drawer menu at 390x844 in the Nordic Snow light theme: workspace stats, tags and the HUMAN menu"> | <img src="docs/assets/mobile-detail-sage.png" width="240" alt="Braidlog mobile note detail at 390x844 in the Forest Sage theme"> |
 
+## One project, four agents, one memory
+
+A small product, four assistants: Claude Code on the backend, Cursor on the React app, Grok Build reviewing, OpenCode running scripts locally. Each tool has its own context window, and each one starts the day knowing nothing about the others.
+
+What that normally looks like: you paste the same three paragraphs — naming rules, Tuesday's pricing decision, the table shape — into every new session, and each agent's notes end up somewhere different. By Friday there are four versions of "what we decided."
+
+With Braidlog it is one shared SQLite workspace, and the loop is short:
+
+1. You write the pricing decision in the web UI from your phone (it is an installable PWA). The summary is generated on the spot — on Cloudflare, by Workers AI, without an API key or a card.
+2. Claude Code calls `GET /api/v1/query?q=pricing&limit=3` and gets three 200-char L0 summaries — 1,293 B in the benchmark below — instead of three full notes. It opens the one that matters, reads the L1 outline, and only then pays for the full body.
+3. Cursor is holding that note at v12. You edit it to v13 in the browser. Cursor's save returns `409 ERR|version_conflict`, so it re-reads v13, merges, and retries. Nothing is silently overwritten; v12 sits in `memo_snapshots` either way.
+4. A reviewer agent with a `write` token runs **AI Insight** on the note and appends a short summary block. `[[wikilinks]]` in the new text become graph edges on write.
+5. A month later you export the whole vault as an Obsidian ZIP, or import plain Markdown back in. The files outlive the deployment.
+
+No message queue, no sync daemon, no separate vector-DB account. D1 + Vectorize + Workers AI on Cloudflare's free plan, or Node 22 and a SQLite file on a VPS you already pay for.
+
 ## Why Braidlog?
 
 Every memory begins as a single strand. A thought you jot down at midnight, a fact an agent learns at noon, a correction you make a year later. Alone, each strand is fragile — easy to lose, easy to overwrite, easy to forget.
@@ -53,9 +71,110 @@ Most agent-memory tools (`Mem0`, `Zep`) optimize recall for a **single** agent i
 - **Web UI in 5 languages**: EN / KO / JA / ZH / ES with native date formatting, inline note editing and a localized `409` edit-conflict banner instead of a silent failed save.
 - **Clean-room MIT**: MIT-licensed implementation with no identified AGPL direct dependencies.
 
-## Quick Comparison
+## Built-in AI — what runs, on what, and what "free" means
 
-| Metric | Full-block Payload (`npm run bench`) | Braidlog (`npm run bench`) |
+Braidlog does not need an external AI vendor to be useful. With two bindings in `wrangler.toml` — `[ai] binding = "AI"` and `[[vectorize]] binding = "VECTORIZE"` — the AI features run inside the same Cloudflare Worker:
+
+| Feature | Model | Where it runs |
+| --- | --- | --- |
+| Note summary / **AI Insight** | `@cf/meta/llama-3.2-3b-instruct` | Workers AI |
+| **AI Insight**, if `XAI_API_KEY` is set | `grok-3-mini` first, Workers AI as fallback | xAI API → Workers AI |
+| Search query expansion (synonyms for FTS5) | `@cf/meta/llama-3.2-3b-instruct` | Workers AI |
+| Embeddings for semantic search | `@cf/qwen/qwen3-embedding-0.6b` + Vectorize index | Workers AI + Vectorize |
+
+What that costs in practice, stated plainly:
+
+- On Cloudflare's free plan, Workers AI includes a daily neuron allowance (10,000 neurons/day at the time of writing; Cloudflare can change it — check their pricing page before relying on it). Within that allowance, summaries, insights, query expansion and embeddings cost $0 and need **no API key and no credit card**.
+- The free path uses a 3B model. It writes usable summaries and keyword expansions; it is not a frontier model. `XAI_API_KEY` is optional and only changes the summary/insight path — if the xAI request fails or the key is missing, the same call falls back to Workers AI.
+- Vector search requires **both** `AI` and `VECTORIZE`; without them search still works through SQLite FTS5 plus the AI synonym cache.
+- Query expansion is cached (200 entries, 1h TTL) and hard-capped at 200 expansions per UTC day; each search reports `ai_expansion: { source, used_today, daily_cap }` so you can see when you hit the cap.
+- On plain Node (`npm run start:node`) there is no Cloudflare AI binding: the app runs fully without AI, and you wire your own `AiAdapter` if you want it.
+
+## Detailed features
+
+### 1. Several agents, one note — without stepping on each other
+
+- **Per-agent tokens, not shared passwords.** A token carries its role (`read`, `write`, `admin`) and an agent id. The server derives the actor from the token; a client cannot claim to be another agent by setting a header or a JSON field.
+- **A snapshot before every edit.** `PUT` and `PATCH` write the previous content into `memo_snapshots` with the version it belonged to, so a bad edit is recoverable even after several later versions.
+- **Delete is soft by default.** `DELETE /api/v1/pages/:id` moves the note to trash; `?hard=true` is admin-only, and `POST /api/v1/pages/:id/restore` brings it back.
+- **Optimistic locking with a real UI message.** Writes send `expected_version`; a stale write gets `409 ERR|version_conflict` and the web UI shows a localized banner rather than pretending the save worked.
+- **Attachments behind the same auth.** `POST /api/v1/files` accepts up to 10 MB per file into R2 (`BUCKET`) or `DATA_DIR/uploads`; the composer's paperclip button uploads and inserts the Markdown link for you. Without a blob backend the API answers `501 ERR|blob_not_configured` instead of failing vaguely.
+- **A graph you do not maintain by hand.** Every write re-extracts `[[wikilinks]]`, deduplicates edges and drops edges for links that no longer exist. `GET /api/v1/graph/:id?as_of=` reads the graph at a point in time.
+
+### 2. Reading less: the byte budget
+
+Agents pay for context twice — once in tokens, once in accuracy when the context is full of irrelevant text. Braidlog gives an agent three ways to read the same note, and lets it stop at the smallest one that answers the question:
+
+- `?view=summary` → L0, a 200-character summary that is enough to decide *whether* to open the note.
+- `?view=outline` → L1, the heading structure and sizes, enough to decide *which part* to read.
+- `?view=full` → the full body, only when the first two say it is needed.
+
+Then it stays cheap while polling:
+
+- `ETag` / `304` for unchanged pages.
+- `?since_version=<N>` returns `changed_blocks` and `removed_block_ids` instead of the whole note.
+- `?format=toon` returns `OK|mode=...` + one `id|title|summary_l0` line per item for search *and* list.
+- Keyset pagination `?cursor=<updated_at>|<id>` keeps paging stable while notes are being edited; `?offset=` still works.
+
+Measured with `npm run bench` on the bundled sample data (10 notes):
+
+| What the agent reads | Bytes |
+| --- | --- |
+| Search, 3 notes, L0 summaries | 1,293 B |
+| Search, 10 notes, L0 summaries | 4,143 B |
+| Read 10 notes, L0 summaries | 3,441 B |
+| Read 10 notes, L1 outlines | 2,972 B |
+| Read 10 notes, full bodies | 6,243 B |
+
+### 3. For the human in the loop
+
+- **7 themes**, including Midnight Indigo, Nordic Snow and Forest Sage, switchable from the `HUMAN ⌄` menu and remembered per browser.
+- **5 UI languages** (EN / KO / JA / ZH / ES), with dates and the edit-conflict banner translated too.
+- **Offline PWA** — installable on a phone, with a share target so a link or snippet can land in a note.
+- **Edit where you read.** The note body is an inline Markdown editor with tables, and the outline on the right jumps to headings.
+- **Obsidian is a real exit, not a slogan.** Export the whole vault as a ZIP of Markdown files, or import Markdown / Obsidian / Notion exports back in.
+- **A demo you can touch without an account.** The public instance is read-only (`READ_ONLY_DEMO=true`), so visitors can look around while writes stay closed.
+
+### 4. For the machines
+
+- **MCP JSON-RPC 2.0** at `/api/v1/mcp` and `/api/mcp` (`initialize`, `tools/list`, `tools/call`) — Cursor, Claude Desktop and other MCP clients can attach with a few lines of config.
+- **OpenAPI 3.1** at `/api/v1/openapi.json`, plus `/llms.txt` and a 20-line `/api/v1/agent/guide` written for an agent to read first.
+- **A zero-dependency CLI** (`skills/braidlog/scripts/sn.mjs`) with `--toon`, `--cursor` and `--since`, so an agent can work without an SDK.
+
+## How it compares
+
+Braidlog is not a better Notion or a better Obsidian; it is aimed at a different job. The table below is about fit, not winners.
+
+| | **Notion** | **Obsidian** | **Mem0 / Zep** | **Braidlog** |
+| --- | --- | --- | --- | --- |
+| Built for | Rich team docs, wikis, databases | Local-first personal Markdown vault | Background memory for one assistant | Shared workspace for a human plus several agents |
+| Data lives in | Notion's hosted blocks | Your Markdown files | Managed service, or your own vector/graph DB | SQLite you own (D1 or a file) |
+| Agent access | REST API and MCP, plan-dependent | No server API by default; community plugins | SDK/API built for memory operations | REST + MCP JSON-RPC + OpenAPI 3.1, built in |
+| Many agents writing | Human co-editing | One vault, sync decides | One agent's memory stream | Per-agent tokens, `expected_version`, `409` on conflict |
+| History | Page history on paid plans | File history / sync versions | Memory entries, not document versions | Snapshot per edit, soft delete + restore |
+| Human UI | Best in class | Excellent, plugin-driven | None (API only) | Working web UI, 7 themes, 5 languages, PWA |
+| Bytes per read | Full page payloads | N/A (files) | Retrieved memory strings | L0 / L1 / full, `ETag`, `since_version`, TOON |
+| Built-in AI | Notion AI (paid add-on) | Plugins, bring your own | Embeddings + extraction pipeline | Workers AI with an `[ai]` binding; optional Grok |
+| Self-hosting | Not possible | Free desktop app | Open-source core / paid cloud | $0 on Cloudflare free tier, or your VPS |
+| License | Proprietary | Proprietary app, open files | Apache-2.0 core | MIT |
+
+Where the others are the better choice:
+
+- **Notion** if the document is for people first — proposals, wikis, databases with views — and agents are a side feature. Its editor and collaboration are far beyond what Braidlog tries to do.
+- **Obsidian** if you want a local vault, a huge plugin ecosystem and no server at all. It is a better personal notebook; it is not built for several agents writing concurrently.
+- **Mem0 / Zep** if you want memory extracted automatically from conversations, with no human-authored notes. They solve recall; Braidlog asks you (and your agents) to write things down on purpose.
+
+And where Braidlog is deliberately limited:
+
+- **No accounts, no multi-tenant auth.** Access is by bearer token with a role. Good for a personal workspace or a small trusted team; not a SaaS for strangers.
+- **No CRDT real-time co-editing.** Conflicts are detected (409) and resolved by re-reading, not merged character by character.
+- **No automatic fact extraction.** Notes are written explicitly by a human or an agent; Braidlog does not mine conversations in the background.
+- **The free AI is small.** A 3B model is fine for short summaries and keyword expansion; long analytical summaries are better with `XAI_API_KEY` (Grok) or your own adapter.
+- **The UI is functional, not a design product.** Seven themes and a working editor, but not Notion's block editor.
+
+## Quick Comparison (measured with `npm run bench`)
+
+| Metric | Full-block Payload | Braidlog |
 | --- | --- | --- |
 | Measured search / read (10 notes) | 6,243 B (full) | **1,293 B (3 notes) / 4,143 B (10 notes) / 2,972 B (L1 outline)** |
 | Layered reads | Full blocks only | **L0 / L1 / Full + ETag 304** |
@@ -106,7 +225,7 @@ Pick whichever hosting fits your setup:
 - **Fixed IP / Full Control**: **Oracle Cloud Always Free**, **Docker**, or any **VPS** (Node 22 + built-in SQLite).
 - **Grok Ecosystem**: **Grok Origin** (Grok Build app hosting).
 
-1. **Tier 1 (Official)**: Cloudflare Workers + D1 (`presets/cloudflare/wrangler.toml.example`). Add an optional R2 bucket for attachments:
+1. **Tier 1 (Official)**: Cloudflare Workers + D1 (`presets/cloudflare/wrangler.toml.example`). The preset also enables the AI and Vectorize bindings, so the built-in AI works immediately. Add an optional R2 bucket for attachments:
 
    ```toml
    [[r2_buckets]]

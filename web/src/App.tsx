@@ -544,6 +544,10 @@ export function App() {
 
   const sidebar = (onClose?: () => void) => (
     <>
+      <div className="mb-2 flex items-center gap-2 px-2">
+        <img src="/logo.png" alt="" width={24} height={24} className="size-6 shrink-0 rounded-md" />
+        <span className="text-[13px] font-bold tracking-wide">{t("app.title")}</span>
+      </div>
       <div className="relative mb-3 flex items-center justify-between gap-2 px-1">
         <button
           type="button"

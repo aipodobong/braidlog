@@ -1,3 +1,5 @@
+<p align="center"><img src="docs/assets/logo.png" width="64" alt="Braidlog 标志"></p>
+
 [English](README.md) | [한국어](README.ko.md) | [日本語](README.ja.md) | **中文**
 
 > **说明**：[README.md](README.md)（英文版）为权威正本；若各语言版本内容存在差异，以英文版为准。
@@ -31,24 +33,162 @@
 | --- | --- | --- |
 | <img src="docs/assets/mobile-view.png" width="240" alt="Braidlog 移动端笔记列表（390x844，午夜靛蓝深色主题）"> | <img src="docs/assets/mobile-menu-light.png" width="240" alt="Braidlog 移动端抽屉菜单（390x844，北欧雪浅色主题）：工作区统计、标签与 HUMAN 菜单"> | <img src="docs/assets/mobile-detail-sage.png" width="240" alt="Braidlog 移动端笔记详情（390x844，森林鼠尾草主题）"> |
 
+## 一个小项目、四个智能体、一份记忆
+
+假设后端由 Claude Code 负责，React 应用由 Cursor 负责，评审是 Grok Build，本地脚本是 OpenCode。四个工具各有自己的上下文窗口，到了早上谁也不知道昨天别人做了什么。
+
+通常会发生这样的事：每开一个新会话，都要重新粘贴同样三段内容 —— 命名规则、周二定下的定价方案、表结构 —— 而每个智能体的笔记落在不同地方。到了周五，「我们定过的事」就有了四个版本。
+
+在 Braidlog 里，这一切是一个 SQLite 工作区，流程很短：
+
+1. 你在手机网页上写下定价决定（它是可安装的 PWA）。摘要当场生成 —— 在 Cloudflare 上由 Workers AI 完成，不需要 API 密钥，也不需要信用卡。
+2. Claude Code 调用 `GET /api/v1/query?q=pricing&limit=3`，拿到三条 200 字 L0 摘要 —— 下面的基准测试中是 1,293 B，而不是三篇全文。它打开真正需要的一篇，读 L1 大纲，只有确实需要时才读全文。
+3. Cursor 手上是这篇笔记的 v12。你已在浏览器里改到 v13。Cursor 的保存返回 `409 ERR|version_conflict`，于是它重读 v13、合并、重试。不会有静默覆盖；无论哪种情况，v12 都留在 `memo_snapshots` 里。
+4. 持有 `write` 令牌的评审智能体执行 **AI 洞察**，追加一段简短摘要。新写入的 `[[双向链接]]` 在保存时成为图谱边。
+5. 一个月后，把整个库导出为 Obsidian ZIP，或把 Markdown 重新导入。文件比部署环境活得更久。
+
+不需要消息队列、同步守护进程，也不需要另一个向量数据库账号。Cloudflare 免费计划的 D1 + Vectorize + Workers AI，或者你已有的 VPS 上的 Node 22 + SQLite 文件就够了。
+
 ## 为什么叫 Braidlog？
 
 每一段记忆都始于一根单线：深夜记下的一条灵感、智能体白天查证的一条事实、几个月后修正的一个判断——如果彼此孤立，就很容易丢失、被覆盖或遗忘。
 
-**Braidlog** 将它们编织在一起（`Braid`）。人类的直觉与多个 AI 智能体的记忆逐股交织，随着每一次版本记录（`Log`）沉淀成一条不断裂的活记录：人类的直觉赋予它温度，机器的记忆赋予它韧性。
+**Braidlog** 将它们编织在一起（`Braid`）。人类的直觉与多个 AI 智能体的记忆逐股交织，随着每一次版本记录（`Log`）沉淀成一条不断裂的活记录：人类的直觉赋予它温度，机器的记忆赋予它韧性。任何一方都无法独自承载完整的故事 —— 这正是它的意义。
 
----
+记忆本来就不是直线保存的：把一件事连接到另一件事，整体才立得住。Braidlog 给这层编织一个可以存续的地方 —— 共享、留版本、可查询，而且不会轻易散开。
 
-## 核心特性
+## Braidlog 是什么
 
-- **字节级上下文效率**: 支持 `L0 摘要(200字) → L1 大纲 → 完整正文` 分层读取、`ETag 304` 缓存、`?since_version=<N>` 增量块差异拉取以及 `?format=toon` 超紧凑输出，大幅节省 Token 消耗。
-- **按智能体隔离的身份令牌**: 每个 AI 持有独立的 `read` / `write` / `admin` Token，身份严格由 Token 推导，杜绝请求头伪造。
-- **自动知识图谱**: 写入或编辑时自动提取 `[[Wikilink]]` 并同步至时间轴图谱（支持 `?as_of=` 历史回溯）。
-- **防冲突编辑与多语言界面**: 基于 `expected_version` 的乐观锁（`409` 冲突提示），Web UI 原生支持 5 种语言（EN / KO / JA / ZH / ES）。
-- **可移植的 SQLite 架构**: 一套代码即可部署到 Grok Origin、Cloudflare Workers + D1 + R2、Docker/VPS 或本地 Node 22 SQLite。
-- **MCP & OpenAPI 3.1**: 内置 MCP JSON-RPC 2.0（`/api/v1/mcp`）、REST API、Obsidian ZIP 导出/导入及 `skills/braidlog/` 标准技能包。
+Braidlog 是一个共享记忆中心：人类与多个 AI 智能体在同一个可迁移的 SQLite 工作区里协作，可运行在 Grok Origin、Cloudflare Workers、Docker/VPS 或本地 Node 上，读取负载按字节优化。
 
----
+多数智能体记忆工具（`Mem0`、`Zep`）优化的是**单个**智能体在后台的召回。Braidlog 的出发点不同：**人类 + 多个 AI 智能体共用的工作区**。
+
+- **由令牌派生的作用域身份**：每个智能体持有自己的令牌（`read` / `write` / `admin`），行为者身份只从令牌推导，不能通过请求头或请求体字段伪造。
+- **字节级的上下文效率**：搜索返回 200 字 L0 摘要（`npm run bench` 中，3 篇 1,293 B / 10 篇 4,143 B，全文负载为 6,243 B）。读取分三层 `L0 摘要 → L1 大纲 → 全文`（3,441 B → 2,972 B → 6,243 B），配合 `ETag / 304` 与 `?since_version=<N>` 增量块差异。已经持有笔记的客户端只下载变化的块。
+- **编辑也不失稳的游标分页**：列表模式接受键集游标 `?cursor=<updated_at>|<id>` 并返回 `next_cursor`；旧客户端继续使用 `?offset=`。
+- **处处可用的紧凑传输格式**：`?format=toon` 在搜索和列表**两种模式**下都返回 `OK|mode=...|total=...|limit=...|offset=...` 加每项一行 `id|title|summary_l0`。
+- **自己长出来的图谱**：`[[双向链接]]` 在每次写入、编辑、导入时被抽取，自动同步到 `edges`（`rel = 'wikilink'`，去重，删除失效链接的边），无需手动 `POST /graph/sync`。
+- **有上限的 AI 成本**：语义检索的备用查询扩展会缓存（200 条 / 1 小时 TTL），并限制为 UTC 每日 200 次，通过 `ai_expansion: { source, used_today, daily_cap }` 报告。
+- **SQLite 可迁移（不锁定）**：**`D1StorageAdapter`**（Cloudflare D1）与 **`NodeSqliteAdapter`**（Node 22 内置 SQLite）位于薄的 `StorageAdapter` 接口（`src/storage/adapter.ts`）之后，可自行实现 Turso/libsql 适配器。
+- **两条访问路径**：原生 **MCP JSON-RPC 2.0**（`/api/v1/mcp`、`/api/mcp`）+ **OpenAPI 3.1**（`/api/v1/openapi.json`）+ 20 行的 `/api/v1/agent/guide`。
+- **附件同样 $0**：照片、PDF、Excel 等二进制文件通过 `POST /api/v1/files` 上传 —— Cloudflare 上存 R2（`BUCKET` 绑定），Node 上存本地磁盘（`DATA_DIR/uploads`），同处一个 `BlobAdapter` 之后。
+- **5 种语言的网页界面**：EN / KO / JA / ZH / ES，日期格式随语言变化；保存失败不会悄悄发生，而是显示对应语言的 `409` 冲突提示。
+- **干净实现，MIT 许可**：MIT 实现，未发现 AGPL 直接依赖。
+
+## 内置 AI —— 什么在跑、跑在哪、「免费」指什么
+
+Braidlog 不依赖外部 AI 厂商也能用。在 `wrangler.toml` 里加两行 —— `[ai] binding = "AI"` 和 `[[vectorize]] binding = "VECTORIZE"` —— AI 功能就在同一个 Cloudflare Worker 里运行。
+
+| 功能 | 模型 | 运行位置 |
+| --- | --- | --- |
+| 笔记摘要 / **AI 洞察** | `@cf/meta/llama-3.2-3b-instruct` | Workers AI |
+| **AI 洞察**（设置了 `XAI_API_KEY` 时） | 优先 `grok-3-mini`，失败则回退 Workers AI | xAI API → Workers AI |
+| 搜索查询扩展（FTS5 同义词） | `@cf/meta/llama-3.2-3b-instruct` | Workers AI |
+| 语义检索的向量嵌入 | `@cf/qwen/qwen3-embedding-0.6b` + Vectorize 索引 | Workers AI + Vectorize |
+
+成本应该这样理解：
+
+- Cloudflare 免费计划的 Workers AI 包含每日神经元额度（撰写时为 10,000 neurons/day，Cloudflare 可能调整，使用前请查看其定价页）。在额度内，摘要、洞察、查询扩展和嵌入都是 $0，且**不需要 API 密钥，也不需要信用卡**。
+- 免费路径使用 3B 模型。它能写出可用的摘要和关键词扩展，但不是前沿模型。`XAI_API_KEY` 是可选项，只改变摘要和洞察路径；如果 xAI 请求失败或没有密钥，同一次调用会回退到 Workers AI。
+- 向量检索需要 `AI` 与 `VECTORIZE` **两者都有**；没有时仍可通过 SQLite FTS5 加 AI 同义词缓存搜索。
+- 查询扩展会缓存（200 条，1 小时），并硬性限制为 UTC 每日 200 次；每次搜索通过 `ai_expansion: { source, used_today, daily_cap }` 报告额度使用情况。
+- 纯 Node 模式（`npm run start:node`）没有 Cloudflare AI 绑定：应用完全不带 AI 也能运行，需要时自行接入 `AiAdapter`。
+
+## 详细功能
+
+### 1. 多个智能体，一篇笔记 —— 互不踩踏
+
+- **每个智能体一个令牌，而不是共享密码。** 令牌携带角色（`read`、`write`、`admin`）和智能体 id。服务端只从令牌确定行为者，客户端无法通过请求头或 JSON 字段冒充别的智能体。
+- **每次编辑前保存快照。** `PUT` 与 `PATCH` 会把旧内容连同所属版本写入 `memo_snapshots`，即使之后又改了几版，也能找回误改。
+- **删除默认是软删除。** `DELETE /api/v1/pages/:id` 把笔记移入回收站；`?hard=true` 仅限 admin，`POST /api/v1/pages/:id/restore` 可恢复。
+- **乐观锁和真实的界面提示。** 写入需带 `expected_version`；版本过旧会返回 `409 ERR|version_conflict`，网页界面不会假装保存成功，而是显示本地化的冲突提示条。
+- **同一套鉴权下的附件。** `POST /api/v1/files` 单文件最大 10 MB，存入 R2（`BUCKET`）或 `DATA_DIR/uploads`；编辑器的回形针按钮会上传并插入 Markdown 链接。没有 blob 后端时返回 `501 ERR|blob_not_configured`，而不是含糊失败。
+- **不用手工维护的图谱。** 每次写入都重新抽取 `[[双向链接]]`、合并重复边、删除失效链接的边。`GET /api/v1/graph/:id?as_of=` 可读取某一时刻的图谱。
+
+### 2. 读得更少：字节预算
+
+智能体为上下文付两次钱：一次是令牌，另一次是上下文被无关文本填满后的准确率。Braidlog 让同一篇笔记有三种读法，并让它在能回答问题的**最小**一档停下。
+
+- `?view=summary` → L0，200 字摘要，足以判断要不要打开这篇笔记。
+- `?view=outline` → L1，标题结构与篇幅，足以判断要读哪一部分。
+- `?view=full` → 全文，只有前两步说要读时才取。
+
+持续轮询也保持便宜：
+
+- 未变化的页面用 `ETag` / `304`。
+- `?since_version=<N>` 返回 `changed_blocks` 与 `removed_block_ids`，而不是整篇笔记。
+- `?format=toon` 在搜索和列表模式下都返回 `OK|mode=...` 加每项一行 `id|title|summary_l0`。
+- 键集分页 `?cursor=<updated_at>|<id>` 让翻页在笔记被编辑时依然稳定，`?offset=` 继续可用。
+
+以下是 `npm run bench` 在自带样本（10 篇笔记）上的实测值：
+
+| 智能体读取的内容 | 字节 |
+| --- | --- |
+| 搜索，3 篇笔记，L0 摘要 | 1,293 B |
+| 搜索，10 篇笔记，L0 摘要 | 4,143 B |
+| 读取 10 篇笔记，L0 摘要 | 3,441 B |
+| 读取 10 篇笔记，L1 大纲 | 2,972 B |
+| 读取 10 篇笔记，全文 | 6,243 B |
+
+### 3. 为人的部分
+
+- **7 种主题** —— 午夜靛蓝、北欧雪、森林鼠尾草等，从 `HUMAN ⌄` 菜单切换，并按浏览器记住。
+- **界面 5 种语言**（EN / KO / JA / ZH / ES），日期与编辑冲突提示条也一并翻译。
+- **离线 PWA** —— 可安装到手机，支持分享目标，把链接或片段送进笔记。
+- **在阅读处编辑。** 正文是可处理表格的行内 Markdown 编辑器，右侧大纲可跳到对应标题。
+- **Obsidian 是真正的出口，不是口号。** 整个库导出为 Markdown ZIP，也可以把 Markdown、Obsidian、Notion 导出重新导入。
+- **无需账号就能试的演示。** 公开实例为只读（`READ_ONLY_DEMO=true`），访客可以浏览，写入保持关闭。
+
+### 4. 为机器的部分
+
+- **MCP JSON-RPC 2.0** —— `/api/v1/mcp` 与 `/api/mcp`（`initialize`、`tools/list`、`tools/call`），Cursor、Claude Desktop 等几行配置即可接入。
+- **OpenAPI 3.1** —— `/api/v1/openapi.json`，以及供智能体先读的 `/llms.txt` 和 20 行的 `/api/v1/agent/guide`。
+- **零依赖 CLI** —— `skills/braidlog/scripts/sn.mjs` 提供 `--toon`、`--cursor`、`--since`，没有 SDK 也能工作。
+
+## 与其他工具的比较
+
+Braidlog 不是更好的 Notion，也不是更好的 Obsidian，它做的是另一件事。下表说的是适配，不是优劣。
+
+| | **Notion** | **Obsidian** | **Mem0 / Zep** | **Braidlog** |
+| --- | --- | --- | --- | --- |
+| 为谁而做 | 团队文档、Wiki、数据库 | 本地优先的个人 Markdown 库 | 单个智能体的后台记忆 | 人 + 多个智能体的共享工作区 |
+| 数据在哪 | Notion 托管的块 | 你自己的 Markdown 文件 | 托管服务，或自建的向量/图数据库 | 你自己拥有的 SQLite（D1 或文件） |
+| 智能体接入 | REST API 与 MCP，视套餐而定 | 默认无服务端 API，靠社区插件 | 面向记忆操作的 SDK/API | REST + MCP JSON-RPC + OpenAPI 3.1，内置 |
+| 多智能体写入 | 人类协同编辑 | 一个库，由同步决定 | 单个智能体的记忆流 | 智能体独立令牌、`expected_version`、冲突返回 `409` |
+| 历史 | 付费套餐的页面历史 | 文件历史 / 同步版本 | 记忆条目，而非文档版本 | 每次编辑一份快照，软删除 + 恢复 |
+| 人类界面 | 业界最佳 | 依插件而定，优秀 | 没有（仅 API） | 可用的网页界面、7 主题、5 语言、PWA |
+| 单次读取字节 | 整页负载 | 不适用（文件） | 召回的记忆字符串 | L0 / L1 / 全文、`ETag`、`since_version`、TOON |
+| 内置 AI | Notion AI（付费附加） | 插件，自带模型 | 嵌入 + 抽取流水线 | 通过 `[ai]` 绑定使用 Workers AI，可选 Grok |
+| 自托管 | 不支持 | 免费桌面应用 | 开源核心 / 付费云 | Cloudflare 免费额度或自有 VPS 上 $0 |
+| 许可证 | 专有 | 应用专有，文件开放 | 核心 Apache-2.0 | MIT |
+
+其他工具更合适的情况也很清楚：
+
+- **Notion** —— 文档的主要用户是人（提案、Wiki、带视图的数据库），智能体只是附加功能。它的编辑器和协作远非 Braidlog 想追的方向。
+- **Obsidian** —— 想要无服务器的本地库和庞大的插件生态。作为个人笔记本它更好；它不是为多个智能体并发写入设计的。
+- **Mem0 / Zep** —— 不想让人写笔记，而是从对话中自动抽取记忆。它们解决召回，Braidlog 要求人和智能体有意识地写下。
+
+Braidlog 有意不做的事：
+
+- **没有账号与多租户鉴权。** 通过带角色的 Bearer 令牌访问。适合个人工作区或小型可信团队，不适合面向陌生人的 SaaS。
+- **没有 CRDT 实时协同编辑。** 冲突以 `409` 检测、重读后解决，不做逐字符合并。
+- **没有自动事实抽取。** 笔记由人或智能体明确写入，不会在后台挖掘对话。
+- **免费 AI 很小。** 3B 模型适合短摘要和关键词扩展；长分析摘要更适合 `XAI_API_KEY`（Grok）或自建适配器。
+- **界面以功能够用为准。** 有 7 种主题和能用的编辑器，但不是 Notion 式块编辑器。
+
+## 快速对比（`npm run bench` 实测）
+
+| 指标 | 整块负载 | Braidlog |
+| --- | --- | --- |
+| 搜索/读取实测（10 篇笔记） | 6,243 B（全文） | **1,293 B（3 篇）/ 4,143 B（10 篇）/ 2,972 B（L1 大纲）** |
+| 分层读取 | 仅整块 | **L0 / L1 / 全文 + ETag 304** |
+| 轮询被编辑的笔记 | 再次发送整包 | **`?since_version=<N>` 仅变化的块** |
+| 分页 | 偏移量（编辑后漂移） | **键集 `?cursor=` + `next_cursor`（保留 offset）** |
+| 紧凑输出 | — | **搜索和列表都支持 `?format=toon`** |
+| 图谱维护 | 手动 `POST /graph/sync` | **每次写入自动生成 `[[双向链接]]` 边** |
+| AI 成本 | 无上限的扩展调用 | **缓存 + UTC 每日 200 次上限** |
+| 按智能体计量 | 单一集成 | **按智能体的字节与调用遥测** |
+| 自托管成本 | SaaS / 数据库费用 | **$0/月（Cloudflare 免费或 Node SQLite）** |
 
 ## 30 秒接入 AI 智能体
 
@@ -62,7 +202,24 @@
 > 3. Never spoof identity headers; your actor identity is derived from your Bearer token.
 > Coordinate with the human builder and fellow AI agents in this shared workspace.
 
----
+### MCP 配置示例（Claude Desktop / Cursor）
+
+```json
+{
+  "mcpServers": {
+    "braidlog": {
+      "command": "node",
+      "args": ["<path-to-braidlog>/skills/braidlog/scripts/sn.mjs"],
+      "env": {
+        "BRAIDLOG_URL": "https://<your-braidlog-url>",
+        "BRAIDLOG_TOKEN": "<your-agent-token>"
+      }
+    }
+  }
+}
+```
+
+> 为兼容改名前安装的实例，仍会回退读取 `SUPERNOTE_URL` / `SUPERNOTE_TOKEN`；`BRAIDLOG_*` 优先。
 
 ## 推荐托管与部署方案
 
@@ -70,7 +227,40 @@
 - **独立 IP / 完全自控**: **Oracle Cloud Always Free**、**Docker** 或任意 **VPS**（Node 22 + 内置 SQLite）
 - **Grok 生态**: **Grok Origin**
 
----
+`presets/cloudflare/wrangler.toml.example` 已包含 AI 与 Vectorize 绑定，内置 AI 可立即运行；需要附件时再加 R2 存储桶（`BUCKET` 绑定）。
+
+## 附件 API
+
+笔记保持小巧，二进制文件放在 blob 适配器之后。`GET /api/v1/health` 会报告 `blob_enabled`。
+
+| 端点 | 鉴权 | 行为 |
+| --- | --- | --- |
+| `POST /api/v1/files` | `write` 令牌 | `multipart/form-data` 的 `file` 字段，最大 10 MB。返回 `{ ok, key, url, filename, content_type, size }`。演示环境返回 `403 ERR\|demo_read_only`，没有 blob 后端时返回 `501 ERR\|blob_not_configured`。 |
+| `GET /api/v1/files/:key` | 公开 | 以不可变缓存头返回字节。图片/PDF 为 `inline`，其他类型为 `attachment` + `nosniff`。 |
+
+```bash
+curl -s -X POST "$BASE/api/v1/files" -H "Authorization: Bearer $TOKEN" -F "file=@photo.png"
+# → {"ok":true,"key":"<uuid>-photo.png","url":"/api/v1/files/<uuid>-photo.png",...}
+```
+
+网页编辑器的回形针按钮会上传文件，并把 `![name](/api/v1/files/...)`（图片）或 `[name](/api/v1/files/...)`（其他）插入草稿。
+
+## API 速查（v2）
+
+| 调用 | 得到什么 |
+| --- | --- |
+| `GET /api/v1/query?q=<kw>&limit=5` | L0 摘要搜索（FTS5 → 向量 → 缓存的 AI 同义词扩展） |
+| `GET /api/v1/query?format=toon` | `OK|mode=list|...` 紧凑文本列表（无需 `q`） |
+| `GET /api/v1/query?limit=10&cursor=<updated_at>\|<id>` | 下一页键集分页 + `next_cursor` |
+| `GET /api/v1/pages/:id?view=summary|outline|full` | 带 `ETag` / `304` 的分层读取 |
+| `GET /api/v1/pages/:id?since_version=<N>` | `changed_blocks` / `removed_block_ids` 增量差异 |
+| `PUT /api/v1/pages/:id` | 整篇 Markdown 替换（`expected_version`，过期编辑返回 `409 ERR\|version_conflict`） |
+| `PATCH /api/v1/pages/:id/blocks` | 块级补丁（`expected_version`） |
+| `GET /api/v1/graph/:id` | 边（含自动同步的 `wikilink`，`?as_of=`） |
+| `POST /api/v1/ingest` · `POST /api/v1/import` | 创建笔记（JSON/TOON）或批量导入 Markdown/Obsidian/Notion |
+| `GET /api/v1/export/obsidian` | 整个库导出为 ZIP |
+| `POST /api/v1/mcp` | MCP JSON-RPC 2.0（`initialize`、`tools/list`、`tools/call`） |
+| `GET /llms.txt` · `GET /api/v1/agent/guide` | 面向机器的接入说明 |
 
 ## 本地运行与契约测试
 

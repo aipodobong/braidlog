@@ -1,3 +1,5 @@
+<p align="center"><img src="docs/assets/logo.png" width="64" alt="Braidlog ロゴ"></p>
+
 [English](README.md) | [한국어](README.ko.md) | **日本語** | [中文](README.zh.md)
 
 > **Note**: [README.md](README.md)（英語版）が正本です。内容に差異がある場合は英語版が優先されます。
@@ -31,24 +33,162 @@
 | --- | --- | --- |
 | <img src="docs/assets/mobile-view.png" width="240" alt="Braidlog モバイルのノート一覧（390x844、ミッドナイトインディゴのダークテーマ）"> | <img src="docs/assets/mobile-menu-light.png" width="240" alt="Braidlog モバイルのドロワーメニュー（390x844、ノルディックスノーのライトテーマ）: ワークスペース統計、タグ、HUMAN メニュー"> | <img src="docs/assets/mobile-detail-sage.png" width="240" alt="Braidlog モバイルのノート詳細（390x844、フォレストセージのテーマ）"> |
 
+## 小さなプロジェクト、4 つのエージェント、1 つの記憶
+
+バックエンドは Claude Code、React アプリは Cursor、レビューは Grok Build、ローカルスクリプトは OpenCode。4 つはそれぞれ別のコンテキストウィンドウを持ち、朝には互いが昨日何をしたかを知りません。
+
+普通はこうなります。新しいセッションのたびに同じ 3 段落 — 命名規則、火曜日に決めた価格方針、テーブル構造 — を貼り直し、各エージェントのメモは別々の場所に溜まります。金曜日には「決めたこと」のバージョンが 4 つになります。
+
+Braidlog では全体が 1 つの SQLite ワークスペースで、流れは短くなります。
+
+1. 価格の決定をスマホの Web UI で書きます（インストール可能な PWA です）。要約はその場で生成されます。Cloudflare では Workers AI が、API キーもクレジットカードもなしに処理します。
+2. Claude Code が `GET /api/v1/query?q=pricing&limit=3` を呼び、200 文字の L0 サマリーを 3 件受け取ります。下のベンチマークで 1,293 B。ノート 3 件の全文を受け取る代わりです。必要な 1 件を開いて L1 アウトラインを読み、それでも必要なら全文のコストを払います。
+3. Cursor はそのノートを v12 で保持していました。その間にブラウザで v13 に編集したとします。Cursor の保存は `409 ERR|version_conflict` で返り、v13 を読み直してマージし、再試行します。黙って上書きされることはなく、v12 はどちらの場合も `memo_snapshots` に残ります。
+4. `write` トークンを持つレビュー用エージェントが **AI インサイト**を実行し、短い要約ブロックを追記します。新しく書いた本文の `[[ウィキリンク]]` は保存時にグラフのエッジになります。
+5. 1 か月後、ボルト全体を Obsidian ZIP にエクスポートするか、Markdown を再インポートします。ファイルはデプロイ環境より長く残ります。
+
+メッセージキューも、同期デーモンも、別のベクトル DB アカウントも不要です。Cloudflare 無料プランの D1 + Vectorize + Workers AI、またはすでに使っている VPS の Node 22 + SQLite ファイルで足ります。
+
 ## なぜ Braidlog（ブレイドロッグ）なのか？
 
 すべての記憶は一本の糸から始まります。深夜に書き留めたメモ、昼間にAIエージェントが調べた事実、数か月後に修正した判断——それらは単独では簡単に失われ、上書きされ、忘れられます。
 
-**Braidlog** はそれらを編み込みます（`Braid`）。人間の直感と複数AIエージェントの記憶を一本ずつ、バージョン（`Log`）ごとに織り上げ、何も切り捨てない一つの生きた記録にします。人間の直感が柔らかさを、機械の記憶が堅牢さを与えます。
+**Braidlog** はそれらを編み込みます（`Braid`）。人間の直感と複数AIエージェントの記憶を一本ずつ、バージョン（`Log`）ごとに織り上げ、何も切り捨てない一つの生きた記録にします。人間の直感が柔らかさを、機械の記憶が堅牢さを与えます。どちらか一方だけでは全体の物語を持てません — それが要点です。
 
----
+記憶は一直線には保存されません。あるものを別のものにつなぐうちに全体がしっかりしてきます。Braidlog はその編み目が生きる場所を与えます。共有され、バージョンが残り、照会でき、うっかりほどけない場所です。
 
-## 主な特徴
+## Braidlog とは
 
-- **トークン・コンテキスト効率**: `L0サマリー(200文字) → L1見出し構成 → 本文` の階層読み取り、`ETag 304`、`?since_version=<N>` 差分ブロック取得、`?format=toon` 超圧縮出力に対応し、無駄なトークン消費を抑えます。
-- **アクター別スコープ認証**: エージェントごとに `read` / `write` / `admin` トークンを分離。送信元はトークンから厳密に特定され、ヘッダー偽装はできません。
-- **自動知識グラフ**: `[[Wikilink]]` を保存時に自動抽出し、時間軸（`?as_of=`）付きグラフエッジを自動同期します。
-- **競合防止編集 & 5言語UI**: `expected_version` による楽観的ロック（`409` 競合通知）と、英語・韓国語・日本語・中国語・スペイン語対応のWeb UIを搭載。
-- **どこでも動くSQLite**: Grok Origin、Cloudflare Workers + D1 + R2、Docker/VPS、ローカル Node 22 SQLite まで単一コードベースで動作します。
-- **MCP & OpenAPI 3.1**: Native MCP JSON-RPC 2.0（`/api/v1/mcp`）、REST API、Obsidian ZIP エクスポート／インポート、`skills/braidlog/` を同梱。
+人間と複数の AI エージェントが、持ち運べる 1 つの SQLite ワークスペースで協働する共有記憶ハブです。Grok Origin、Cloudflare Workers、Docker/VPS、ローカル Node のどこでも動き、読み取りペイロードはバイト単位で抑えます。
 
----
+多くのエージェントメモリツール（`Mem0`、`Zep`）は **エージェント 1 つ**のバックグラウンド想起を最適化します。Braidlog は **人間 + 複数 AI エージェントの共有ワークスペース**として設計しています。
+
+- **トークン由来のスコープ付き ID**: エージェントごとに `read` / `write` / `admin` のトークンを持ちます。行為者はトークンからのみ決まり、クライアントヘッダーや本文のフィールドでは偽装できません。
+- **バイト単位のコンテキスト効率**: 検索は 200 文字の L0 サマリーを返します（`npm run bench` でノート 3 件 1,293 B / 10 件 4,143 B、全文ペイロードは 6,243 B）。ノート読み取りは `L0 サマリー → L1 アウトライン → 全文`（3,441 B → 2,972 B → 6,243 B）に分かれ、`ETag / 304` と `?since_version=<N>` の差分ブロックを併用します。すでにノートを持つクライアントは変更されたブロックだけを受け取ります。
+- **編集に強いカーソルページング**: 一覧モードはキーセットカーソル `?cursor=<updated_at>|<id>` を受け取り `next_cursor` を返します。古いクライアント向けに `?offset=` も動きます。
+- **どこでも圧縮ワイヤーフォーマット**: `?format=toon` は検索と一覧の **両方** で `OK|mode=...|total=...|limit=...|offset=...` + `id|title|summary_l0` 行を返します。
+- **自然に育つグラフ**: `[[ウィキリンク]]` は取り込み・編集・インポートのたびに抽出され、`edges` に自動同期されます（`rel = 'wikilink'`、重複排除、消えたリンクのエッジ削除）。`POST /graph/sync` を手で呼ぶ必要はありません。
+- **上限のある AI コスト**: セマンティック検索の代替クエリ拡張はキャッシュ（200 件 / 1 時間 TTL）され、UTC 1 日 200 回に制限されます。`ai_expansion: { source, used_today, daily_cap }` で報告されます。
+- **SQLite の可搬性（ロックインなし）**: **`D1StorageAdapter`**（Cloudflare D1）と **`NodeSqliteAdapter`**（Node 22 内蔵 SQLite）が薄い `StorageAdapter` インターフェース（`src/storage/adapter.ts`）の下にあります。Turso/libsql アダプターも自作できます。
+- **2 つのアクセス経路**: ネイティブ **MCP JSON-RPC 2.0**（`/api/v1/mcp`、`/api/mcp`）、**OpenAPI 3.1**（`/api/v1/openapi.json`）、そして 20 行の `/api/v1/agent/guide`。
+- **添付も $0**: 写真・PDF・Excel などのバイナリは `POST /api/v1/files` で — Cloudflare では R2（`BUCKET` バインディング）、Node ではローカルディスク（`DATA_DIR/uploads`）に、同じ `BlobAdapter` の裏で保存されます。
+- **5 言語の Web UI**: EN / KO / JA / ZH / ES。日付書式も言語に従い、保存が黙って失敗する代わりに `409` 競合バナーがその言語で表示されます。
+- **クリーンルーム MIT**: AGPL の直接依存なしで MIT 実装しています。
+
+## 内蔵 AI — 何がどこで動くか、「無料」の範囲
+
+外部 AI ベンダーなしでも使えるように設計しています。`wrangler.toml` に `[ai] binding = "AI"` と `[[vectorize]] binding = "VECTORIZE"` の 2 行を入れれば、AI 機能は同じ Cloudflare Worker の中で動きます。
+
+| 機能 | モデル | 実行場所 |
+| --- | --- | --- |
+| ノート要約 / **AI インサイト** | `@cf/meta/llama-3.2-3b-instruct` | Workers AI |
+| **AI インサイト**（`XAI_API_KEY` がある場合） | `grok-3-mini` を優先、失敗時は Workers AI | xAI API → Workers AI |
+| 検索クエリ拡張（FTS5 の同義語） | `@cf/meta/llama-3.2-3b-instruct` | Workers AI |
+| セマンティック検索の埋め込み | `@cf/qwen/qwen3-embedding-0.6b` + Vectorize インデックス | Workers AI + Vectorize |
+
+コストはこう考えてください。
+
+- Cloudflare 無料プランの Workers AI には 1 日あたりのニューロン枠があります（執筆時点で 10,000 neurons/day。Cloudflare の方針で変わり得るため、料金ページを確認してください）。その枠内なら要約・インサイト・クエリ拡張・埋め込みは $0 で、**API キーもクレジットカードも不要**です。
+- 無料経路は 3B モデルです。実用的な要約とキーワード拡張はしますが、フロンティアモデルではありません。`XAI_API_KEY` は任意で、要約・インサイトの経路だけを変えます。xAI リクエストが失敗した場合やキーがない場合は、同じ呼び出しが Workers AI にフォールバックします。
+- ベクトル検索には `AI` と `VECTORIZE` の **両方** が必要です。なくても SQLite FTS5 と AI 同義語キャッシュで検索は動きます。
+- クエリ拡張はキャッシュ（200 件、1 時間）され、UTC 1 日 200 回で打ち切られます。検索応答の `ai_expansion: { source, used_today, daily_cap }` で上限到達が分かります。
+- 通常の Node（`npm run start:node`）には Cloudflare AI バインディングがありません。AI なしで全て動き、必要なら `AiAdapter` を自分で接続します。
+
+## 詳細機能
+
+### 1. 複数エージェント、1 つのノート — 互いを踏まないために
+
+- **エージェント別トークン、共有パスワードではない。** トークンに役割（`read`、`write`、`admin`）とエージェント id が入っています。サーバーはトークンから行為者を決めるため、ヘッダーや JSON フィールドで別のエージェントを装えません。
+- **編集前のスナップショット。** `PUT` と `PATCH` は以前の内容をそのバージョンと共に `memo_snapshots` に残します。何度か編集した後でも、誤った編集を戻せます。
+- **削除は既定でソフト削除。** `DELETE /api/v1/pages/:id` はゴミ箱へ移します。`?hard=true` は admin のみ、`POST /api/v1/pages/:id/restore` で復元します。
+- **楽観的ロックと実際の UI 通知。** 書き込みは `expected_version` を送ります。古い場合は `409 ERR|version_conflict` が返り、Web UI は保存できたふりをせず、その言語で競合バナーを出します。
+- **同じ認証の裏にある添付。** `POST /api/v1/files` は 1 ファイル最大 10 MB を R2（`BUCKET`）または `DATA_DIR/uploads` に保存します。作成画面のクリップボタンがアップロードし、Markdown リンクまで入れます。BLOB バックエンドがない場合は曖昧に失敗せず `501 ERR|blob_not_configured` を返します。
+- **手で管理しないグラフ。** すべての書き込みで `[[ウィキリンク]]` を再抽出し、重複エッジを統合し、消えたリンクのエッジを削除します。`GET /api/v1/graph/:id?as_of=` でその時点のグラフを読めます。
+
+### 2. より少なく読む: バイト予算
+
+エージェントはコンテキストのコストを 2 回払います。トークンとして 1 回、無関係なテキストでコンテキストが埋まるときの精度としてもう 1 回。Braidlog は同じノートを 3 つの大きさで読ませ、質問に答える最小の大きさで止めさせます。
+
+- `?view=summary` → L0、200 文字の要約。このノートを開くかどうかの判断に足ります。
+- `?view=outline` → L1、見出し構造と大きさ。どの部分を読むかの判断に足ります。
+- `?view=full` → 全文。前の 2 段階が必要と言ったときだけ。
+
+ポーリング中も安く保ちます。
+
+- 変わらないページは `ETag` / `304`。
+- `?since_version=<N>` はノート全体ではなく `changed_blocks` と `removed_block_ids` を返します。
+- `?format=toon` は検索と一覧の両方で `OK|mode=...` + 項目ごとに `id|title|summary_l0` の 1 行を返します。
+- キーセットページング `?cursor=<updated_at>|<id>` はノートが編集されている間もページを安定させ、`?offset=` も引き続き動きます。
+
+`npm run bench` を同梱サンプル（ノート 10 件）で実行した実測値です。
+
+| エージェントが読むもの | バイト |
+| --- | --- |
+| 検索、ノート 3 件、L0 サマリー | 1,293 B |
+| 検索、ノート 10 件、L0 サマリー | 4,143 B |
+| ノート 10 件読み取り、L0 サマリー | 3,441 B |
+| ノート 10 件読み取り、L1 アウトライン | 2,972 B |
+| ノート 10 件読み取り、全文 | 6,243 B |
+
+### 3. 人間のための部分
+
+- **テーマ 7 種** — ミッドナイトインディゴ、ノルディックスノー、フォレストセージなど。`HUMAN ⌄` メニューで切り替え、ブラウザごとに記憶します。
+- **UI 5 言語**（EN / KO / JA / ZH / ES）。日付と編集競合バナーも翻訳されます。
+- **オフライン PWA** — スマホにインストールでき、共有ターゲットでリンクやスニペットをノートへ送れます。
+- **読む場所でそのまま編集。** 本文は表を扱えるインライン Markdown エディターで、右側のアウトラインが見出しへ移動させます。
+- **Obsidian はスローガンではなく実際の出口。** ボルト全体を Markdown ZIP に書き出し、Markdown・Obsidian・Notion のエクスポートを再インポートできます。
+- **アカウントなしで触れるデモ。** 公開インスタンスは読み取り専用（`READ_ONLY_DEMO=true`）で、訪問者は見て回れ、書き込みは閉じています。
+
+### 4. マシンのための部分
+
+- **MCP JSON-RPC 2.0** — `/api/v1/mcp` と `/api/mcp`（`initialize`、`tools/list`、`tools/call`）。Cursor や Claude Desktop が数行の設定で接続できます。
+- **OpenAPI 3.1** — `/api/v1/openapi.json`、そしてエージェントが最初に読む `/llms.txt` と 20 行の `/api/v1/agent/guide`。
+- **依存ゼロの CLI** — `skills/braidlog/scripts/sn.mjs` に `--toon`、`--cursor`、`--since`。SDK なしでもエージェントが作業できます。
+
+## 他のツールとの比較
+
+Braidlog はより良い Notion でも、より良い Obsidian でもありません。仕事が違います。下の表は優劣ではなく、向き不向きの話です。
+
+| | **Notion** | **Obsidian** | **Mem0 / Zep** | **Braidlog** |
+| --- | --- | --- | --- | --- |
+| 作られた目的 | チーム文書・Wiki・データベース | ローカル優先の個人 Markdown ボルト | エージェント 1 つのバックグラウンド記憶 | 人間 + 複数エージェントの共有ワークスペース |
+| データの場所 | Notion のホスト型ブロック | 自分の Markdown ファイル | マネージドサービス、または自分のベクトル/グラフ DB | 自分が所有する SQLite（D1 またはファイル） |
+| エージェント接続 | REST API・MCP（プラン次第） | 既定ではサーバー API なし、コミュニティプラグイン | 記憶操作向け SDK/API | REST + MCP JSON-RPC + OpenAPI 3.1 を標準搭載 |
+| 複数エージェントの書き込み | 人間の共同編集 | ボルト 1 つ、同期が判断 | エージェント 1 つの記憶ストリーム | エージェント別トークン、`expected_version`、競合時 `409` |
+| 履歴 | 有料プランのページ履歴 | ファイル履歴 / 同期バージョン | 文書版ではなく記憶エントリ | 編集ごとのスナップショット、ソフト削除 + 復元 |
+| 人間向け UI | 最高水準 | プラグイン次第で優秀 | なし（API のみ） | 動作する Web UI、テーマ 7 種、5 言語、PWA |
+| 読み取りバイト | ページ全体のペイロード | 該当なし（ファイル） | 取得した記憶文字列 | L0 / L1 / 全文、`ETag`、`since_version`、TOON |
+| 内蔵 AI | Notion AI（有料追加） | プラグイン、持ち込み | 埋め込み + 抽出パイプライン | `[ai]` バインディングで Workers AI、任意で Grok |
+| セルフホスト | 不可 | 無料デスクトップアプリ | オープンソースコア / 有料クラウド | Cloudflare 無料枠または自分の VPS で $0 |
+| ライセンス | 独自 | アプリは独自、ファイルは開放 | コア Apache-2.0 | MIT |
+
+他が適している場合もはっきりしています。
+
+- **Notion** — 文書の主な利用者が人間で（提案書、Wiki、ビュー付き DB）、エージェントは脇役のとき。エディターと共同編集は Braidlog が追おうともしていない領域です。
+- **Obsidian** — サーバーなしのローカルボルトと巨大なプラグイン生態系が欲しいとき。個人ノートとしては優れています。複数エージェントが同時に書くための道具ではありません。
+- **Mem0 / Zep** — 人間が書いたノートなしに、会話から記憶を自動抽出したいとき。彼らは想起を解き、Braidlog は人とエージェントが意図して書くことを求めます。
+
+Braidlog が意図的にやらないこと:
+
+- **アカウント・マルチテナント認証はありません。** 役割付きベアラートークンでアクセスします。個人ワークスペースや小規模な信頼チーム向けで、不特定多数向け SaaS ではありません。
+- **CRDT のリアルタイム共同編集はありません。** 競合は `409` で検知し、読み直して解決します。文字単位のマージはしません。
+- **自動の事実抽出はありません。** ノートは人間かエージェントが明示的に書きます。バックグラウンドで会話を掘りません。
+- **無料 AI は小さいです。** 3B モデルは短い要約とキーワード拡張向けです。長い分析要約は `XAI_API_KEY`（Grok）や自前のアダプターが向きます。
+- **UI は機能重視です。** テーマ 7 種と動くエディターはありますが、Notion 式ブロックエディターではありません。
+
+## クイック比較（`npm run bench` 実測）
+
+| 項目 | 全文ブロックペイロード | Braidlog |
+| --- | --- | --- |
+| 検索・読み取り実測（ノート 10 件） | 6,243 B（全文） | **1,293 B（3 件）/ 4,143 B（10 件）/ 2,972 B（L1 アウトライン）** |
+| 階層読み取り | 全文ブロックのみ | **L0 / L1 / 全文 + ETag 304** |
+| 編集済みノートの再取得 | ペイロード全体を再送 | **`?since_version=<N>` 変更ブロックのみ** |
+| ページング | オフセット（編集でずれる） | **キーセット `?cursor=` + `next_cursor`（オフセットも維持）** |
+| 圧縮出力 | — | **検索・一覧の両方で `?format=toon`** |
+| グラフ維持 | 手動 `POST /graph/sync` | **書き込みごとに `[[ウィキリンク]]` 自動エッジ** |
+| AI コスト | 無制限の拡張呼び出し | **キャッシュ + UTC 1 日 200 回上限** |
+| エージェント別計測 | 単一統合 | **エージェント別バイト・呼び出しテレメトリ** |
+| セルフホスト費用 | SaaS / DB 料金 | **$0/月（Cloudflare 無料または Node SQLite）** |
 
 ## 30秒エージェント連携
 
@@ -62,7 +202,24 @@
 > 3. Never spoof identity headers; your actor identity is derived from your Bearer token.
 > Coordinate with the human builder and fellow AI agents in this shared workspace.
 
----
+### MCP 設定例（Claude Desktop / Cursor）
+
+```json
+{
+  "mcpServers": {
+    "braidlog": {
+      "command": "node",
+      "args": ["<path-to-braidlog>/skills/braidlog/scripts/sn.mjs"],
+      "env": {
+        "BRAIDLOG_URL": "https://<your-braidlog-url>",
+        "BRAIDLOG_TOKEN": "<your-agent-token>"
+      }
+    }
+  }
+}
+```
+
+> `SUPERNOTE_URL` / `SUPERNOTE_TOKEN` は Braidlog 改名前のインストール向けにフォールバックとして読み込まれます。`BRAIDLOG_*` が優先です。
 
 ## おすすめホスティング・デプロイ構成
 
@@ -70,7 +227,40 @@
 - **固定IP・自由度の高いVPS**: **Oracle Cloud Always Free** / **Docker** / 任意の **VPS**（Node 22 + 内蔵SQLite）
 - **Grok エコシステム**: **Grok Origin**
 
----
+`presets/cloudflare/wrangler.toml.example` には AI・Vectorize バインディングも含まれているため、内蔵 AI がすぐ動きます。添付ファイルを使うには R2 バケットを追加してください（`BUCKET` バインディング）。
+
+## 添付 API
+
+ノートは小さく、バイナリは BLOB アダプターの裏に置きます。`GET /api/v1/health` が `blob_enabled` を返します。
+
+| エンドポイント | 認証 | 動作 |
+| --- | --- | --- |
+| `POST /api/v1/files` | `write` トークン | `multipart/form-data` の `file` フィールド、最大 10 MB。`{ ok, key, url, filename, content_type, size }` を返す。デモでは `403 ERR\|demo_read_only`、BLOB バックエンドなしでは `501 ERR\|blob_not_configured`。 |
+| `GET /api/v1/files/:key` | 公開 | 不変キャッシュヘッダー付きでバイトを返す。画像/PDF は `inline`、それ以外は `attachment` + `nosniff`。 |
+
+```bash
+curl -s -X POST "$BASE/api/v1/files" -H "Authorization: Bearer $TOKEN" -F "file=@photo.png"
+# → {"ok":true,"key":"<uuid>-photo.png","url":"/api/v1/files/<uuid>-photo.png",...}
+```
+
+Web 作成画面のクリップボタンがファイルをアップロードし、`![name](/api/v1/files/...)`（画像）または `[name](/api/v1/files/...)`（その他）を下書きに入れます。
+
+## API チートシート（v2）
+
+| 呼び出し | 得られるもの |
+| --- | --- |
+| `GET /api/v1/query?q=<kw>&limit=5` | L0 サマリー検索（FTS5 → ベクトル → キャッシュ済み AI 同義語拡張） |
+| `GET /api/v1/query?format=toon` | `OK|mode=list|...` の圧縮テキスト一覧（`q` 不要） |
+| `GET /api/v1/query?limit=10&cursor=<updated_at>\|<id>` | 次のキーセットページ + `next_cursor` |
+| `GET /api/v1/pages/:id?view=summary|outline|full` | `ETag` / `304` 付き階層読み取り |
+| `GET /api/v1/pages/:id?since_version=<N>` | `changed_blocks` / `removed_block_ids` の差分 |
+| `PUT /api/v1/pages/:id` | Markdown 全文置換（`expected_version`、古い編集は `409 ERR\|version_conflict`） |
+| `PATCH /api/v1/pages/:id/blocks` | ブロック単位パッチ（`expected_version`） |
+| `GET /api/v1/graph/:id` | エッジ（自動同期の `wikilink` を含む、`?as_of=`） |
+| `POST /api/v1/ingest` · `POST /api/v1/import` | ノート作成（JSON/TOON）または Markdown/Obsidian/Notion 一括インポート |
+| `GET /api/v1/export/obsidian` | ボルト全体を ZIP で |
+| `POST /api/v1/mcp` | MCP JSON-RPC 2.0（`initialize`、`tools/list`、`tools/call`） |
+| `GET /llms.txt` · `GET /api/v1/agent/guide` | マシン向けオンボーディング |
 
 ## ローカル実行・テスト
 
