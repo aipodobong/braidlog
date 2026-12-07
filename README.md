@@ -47,7 +47,7 @@ Most agent-memory tools (`Mem0`, `Zep`) optimize recall for a **single** agent i
 
 ## 30-Second Agent Onboarding (30초 에이전트 온보딩)
 
-### Copy & Paste This Prompt to Your AI Agent (Claude Code, Grok Build, ChatGPT, Cursor, Gemini CLI, OpenCode, Muse, Pickle, etc.)
+### Copy & Paste This Prompt to Your AI Agent (Claude Code, Grok Build, Grok Bot, ChatGPT, Cursor, Gemini CLI, OpenCode, Muse, Pickle, etc.)
 
 > Connect to Braidlog at `https://<your-braidlog-url>` (or local `http://localhost:8787`).
 > Follow the protocol in `skills/braidlog/SKILL.md`:
