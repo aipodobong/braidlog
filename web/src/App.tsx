@@ -103,6 +103,7 @@ export function App() {
   const [items, setItems] = useState<MemoSummary[]>([]);
   const [allItems, setAllItems] = useState<MemoSummary[]>([]);
   const [workspaceTotal, setWorkspaceTotal] = useState<number | null>(null);
+  const [listLoading, setListLoading] = useState(true);
   const [totalNotes, setTotalNotes] = useState(0);
   const [search, setSearch] = useState("");
   const [searchText, setSearchText] = useState("");
@@ -158,22 +159,27 @@ export function App() {
   });
 
   const loadList = async (q = search) => {
-    const res = await fetch(`/api/v1/query?q=${encodeURIComponent(q)}&limit=40`, { headers: authHeaders() });
-    if (res.status === 401 && demoMode && token !== "demo-public-readonly") {
-      // A stale token in storage must not hide the public demo notes.
-      setToken("demo-public-readonly");
-      localStorage.setItem("sn2.token", "demo-public-readonly");
-      return;
-    }
-    if (!res.ok) return;
-    const data = await res.json();
-    const list = (data.items ?? []) as MemoSummary[];
-    const tot = Number(data.total ?? list.length);
-    setItems(list);
-    setTotalNotes(tot);
-    if (!q.trim()) {
-      setAllItems(list);
-      setWorkspaceTotal(tot);
+    setListLoading(true);
+    try {
+      const res = await fetch(`/api/v1/query?q=${encodeURIComponent(q)}&limit=40`, { headers: authHeaders() });
+      if (res.status === 401 && demoMode && token !== "demo-public-readonly") {
+        // A stale token in storage must not hide the public demo notes.
+        setToken("demo-public-readonly");
+        localStorage.setItem("sn2.token", "demo-public-readonly");
+        return;
+      }
+      if (!res.ok) return;
+      const data = await res.json();
+      const list = (data.items ?? []) as MemoSummary[];
+      const tot = Number(data.total ?? list.length);
+      setItems(list);
+      setTotalNotes(tot);
+      if (!q.trim()) {
+        setAllItems(list);
+        setWorkspaceTotal(tot);
+      }
+    } finally {
+      setListLoading(false);
     }
   };
 
@@ -498,7 +504,7 @@ export function App() {
               {t("sidebar.owner")}
               <ChevronDown className="size-3.5 opacity-60" />
             </span>
-            <span className="truncate text-[11px]" style={{ color: "var(--muted)" }}>
+            <span className="truncate text-xs" style={{ color: "var(--muted)" }}>
               {t("app.subtitle")}
             </span>
           </span>
@@ -531,7 +537,7 @@ export function App() {
             style={idx > 0 ? { borderLeft: "1px solid var(--border)" } : undefined}
           >
             <span className="stitch-tabular text-[19px] font-bold leading-none">{stat.value}</span>
-            <span className="text-[10.5px]" style={{ color: "var(--muted)" }}>
+            <span className="text-xs" style={{ color: "var(--muted)" }}>
               {stat.label}
             </span>
           </div>
@@ -586,14 +592,14 @@ export function App() {
 
       {/* Tag filter section */}
       <div className="mt-4 flex min-h-0 flex-col">
-        <div className="mb-1 px-1 text-[11px] font-semibold uppercase tracking-wider" style={{ color: "var(--muted)" }}>
+        <div className="mb-1 px-1 text-xs font-semibold uppercase tracking-wider" style={{ color: "var(--muted)" }}>
           {t("sidebar.tagSection")}
         </div>
-        <div className="flex max-h-52 flex-col gap-0.5 overflow-y-auto pr-0.5">
+        <div className="flex max-h-52 flex-col gap-1 overflow-y-auto pr-0.5">
           <button
             type="button"
             onClick={() => setTagFilter(null)}
-            className={`flex h-8 items-center gap-2 rounded-lg px-2.5 text-left text-[13px] ${
+            className={`flex min-h-[36px] items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-[13px] ${
               tagFilter === null ? "stitch-accent-soft" : "hover:opacity-80"
             }`}
           >
@@ -610,7 +616,7 @@ export function App() {
                 toggleTag(tag);
                 onClose?.();
               }}
-              className={`flex h-8 items-center gap-2 rounded-lg px-2.5 text-left text-[13px] ${
+              className={`flex min-h-[36px] items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-[13px] ${
                 tagFilter === tag ? "stitch-accent-soft" : "hover:opacity-80"
               }`}
             >
@@ -631,11 +637,11 @@ export function App() {
       {/* Footer: language + token */}
       <div className="mt-auto flex flex-col gap-2.5 pt-4">
         <div className="flex items-center justify-between">
-          <span className="text-[11px] font-semibold uppercase tracking-wider" style={{ color: "var(--muted)" }}>
+          <span className="text-xs font-semibold uppercase tracking-wider" style={{ color: "var(--muted)" }}>
             {t("lang.label")}
           </span>
           <div
-            className="flex h-8 items-center gap-0.5 rounded-lg border p-0.5"
+            className="flex h-9 items-center gap-0.5 rounded-lg border p-0.5"
             style={{ borderColor: "var(--border)", backgroundColor: "var(--bg)" }}
             role="group"
             aria-label={t("lang.label")}
@@ -646,7 +652,7 @@ export function App() {
                 type="button"
                 aria-pressed={locale === loc}
                 onClick={() => setLocale(loc)}
-                className={`stitch-btn h-full w-9 text-[11px] font-semibold ${
+                className={`stitch-btn h-full min-w-[40px] px-2 text-xs font-semibold ${
                   locale === loc ? "stitch-accent-soft" : "hover:opacity-80"
                 }`}
               >
@@ -909,10 +915,10 @@ export function App() {
                     <button
                       type="button"
                       onClick={() => fileRef.current?.click()}
-                      disabled={uploading}
+                      disabled={uploading || Boolean(attachDisabledReason)}
                       title={attachDisabledReason || t("attach.add")}
                       aria-label={t("attach.add")}
-                      className={`stitch-btn h-8 w-8 ${attachDisabledReason ? "opacity-45" : "hover:opacity-80"}`}
+                      className="stitch-btn h-9 w-9 hover:opacity-80 disabled:cursor-not-allowed disabled:opacity-45"
                     >
                       <Paperclip className="size-[17px]" />
                     </button>
@@ -924,14 +930,14 @@ export function App() {
                     />
                     {attachState ? (
                       <span
-                        className="truncate text-[11px]"
+                        className="truncate text-xs"
                         style={{ color: attachState === t("attach.failed") ? "#f87171" : "var(--muted)" }}
                       >
                         {attachState}
                       </span>
                     ) : (
                       attachDisabledReason && (
-                        <span className="hidden truncate text-[11px] sm:inline" style={{ color: "var(--muted)" }}>
+                        <span className="hidden truncate text-xs sm:inline" style={{ color: "var(--muted)" }}>
                           {attachDisabledReason}
                         </span>
                       )
@@ -999,7 +1005,17 @@ export function App() {
               </div>
 
               {/* Notes List / 2-col Mobile Gallery */}
-              {visibleItems.length === 0 ? (
+              {listLoading && items.length === 0 ? (
+                <div className="flex flex-col gap-2.5" aria-busy="true" aria-label="Loading notes">
+                  {[0, 1, 2].map((n) => (
+                    <div key={n} className="stitch-card animate-pulse p-3.5">
+                      <div className="mb-2 h-3 w-1/3 rounded" style={{ backgroundColor: "var(--surface-2)" }} />
+                      <div className="mb-2 h-4 w-2/3 rounded" style={{ backgroundColor: "var(--surface-2)" }} />
+                      <div className="h-3 w-full rounded" style={{ backgroundColor: "var(--surface-2)" }} />
+                    </div>
+                  ))}
+                </div>
+              ) : visibleItems.length === 0 ? (
                 <div className="stitch-card px-4 py-10 text-center text-[13px]" style={{ color: "var(--muted)" }}>
                   {tagFilter ? t("empty.filter") : t("empty.notes")}
                 </div>
@@ -1016,11 +1032,19 @@ export function App() {
                     return (
                       <article
                         key={item.id}
+                        role="button"
+                        tabIndex={0}
                         onClick={() => void openDetail(item.id)}
-                        className="stitch-card flex cursor-pointer flex-col p-3.5 transition hover:opacity-90"
+                        onKeyDown={(e) => {
+                          if (e.key === "Enter" || e.key === " ") {
+                            e.preventDefault();
+                            void openDetail(item.id);
+                          }
+                        }}
+                        className="stitch-card flex cursor-pointer flex-col p-3.5 transition hover:opacity-90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)]"
                       >
                         <div
-                          className="mb-2 flex items-center justify-between gap-2 text-[11px]"
+                          className="mb-2 flex items-center justify-between gap-2 text-xs"
                           style={{ color: "var(--muted)" }}
                         >
                           <time className="stitch-tabular shrink-0" dateTime={item.updated_at}>
@@ -1051,7 +1075,7 @@ export function App() {
                             {itemTags.map((tag) => (
                               <span
                                 key={tag}
-                                className="max-w-full truncate rounded-full px-1.5 py-0.5 text-[10px]"
+                                className="max-w-full truncate rounded-full px-1.5 py-0.5 text-xs"
                                 style={{ backgroundColor: "var(--surface-2)", color: "var(--muted)" }}
                               >
                                 #{tag}
@@ -1059,7 +1083,7 @@ export function App() {
                             ))}
                           </div>
                           <span
-                            className="shrink-0 text-[11px] font-medium"
+                            className="shrink-0 text-xs font-medium"
                             style={{ color: "var(--accent)" }}
                           >
                             {t("note.expand")} →
@@ -1112,7 +1136,9 @@ export function App() {
                     <button
                       type="button"
                       onClick={() => setDeleteOpen(true)}
-                      className="stitch-btn h-8 px-2.5 text-xs text-red-500"
+                      disabled={demoMode}
+                      title={demoMode ? t("note.insightDemoNote") : t("note.delete")}
+                      className="stitch-btn h-8 px-2.5 text-xs text-red-500 disabled:cursor-not-allowed disabled:opacity-45"
                       style={{ backgroundColor: "var(--surface-2)" }}
                     >
                       <Trash2 className="size-3.5" />
@@ -1122,7 +1148,7 @@ export function App() {
                 </div>
 
                 {demoMode && (
-                  <p className="mb-3 text-[11px] leading-relaxed" style={{ color: "var(--muted)" }}>
+                  <p className="mb-3 text-xs leading-relaxed" style={{ color: "var(--muted)" }}>
                     {t("note.insightDemoNote")}
                   </p>
                 )}
