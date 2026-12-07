@@ -58,6 +58,22 @@ function tagsOf(item: MemoSummary): string[] {
   }
 }
 
+function headingsOf(md: string): string[] {
+  const out: string[] = [];
+  let inFence = false;
+  for (const line of md.split(/\r?\n/)) {
+    const trimmed = line.trim();
+    if (/^(```|~~~)/.test(trimmed)) {
+      inFence = !inFence;
+      continue;
+    }
+    if (inFence) continue;
+    const m = /^#{1,3}\s+(.+)$/.exec(trimmed);
+    if (m) out.push(m[1].trim());
+  }
+  return out;
+}
+
 function formatStamp(iso: string, locale: Locale): string {
   const d = new Date(iso);
   if (Number.isNaN(d.getTime())) return "";
@@ -421,10 +437,7 @@ export function App() {
     setStatsOpen(true);
   };
 
-  const headings = (detail?.content_md ?? "")
-    .split(/\r?\n/)
-    .filter((l) => /^#{1,3}\s+/.test(l))
-    .map((l) => l.replace(/^#{1,3}\s+/, ""));
+  const headings = headingsOf(detail?.content_md ?? "");
 
   const allTags = useMemo(() => {
     const counts = new Map<string, number>();
@@ -1065,8 +1078,9 @@ export function App() {
                     <button
                       type="button"
                       onClick={handleInsight}
+                      disabled={demoMode || insightLoading}
                       title={demoMode ? t("note.insightDemoNote") : t("note.insightRun")}
-                      className="stitch-btn h-8 px-2.5 text-xs text-white"
+                      className="stitch-btn h-8 px-2.5 text-xs text-white disabled:opacity-50"
                       style={{ backgroundColor: "var(--accent)" }}
                     >
                       <Sparkles className="size-3.5" />
