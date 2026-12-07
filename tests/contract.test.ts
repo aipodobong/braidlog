@@ -753,4 +753,24 @@ describe("Supernote v2 Contract Suite (31 checks)", () => {
     const health = (await (await app.request("/api/v1/health")).json()) as { blob_enabled: boolean };
     expect(health.blob_enabled).toBe(true);
   });
+
+  it("32. Conditional GET: weak ETag (W/ from gzip proxies) returns 304", async () => {
+    const { app } = setupTestApp();
+    const created = (await asJson(
+      await app.request("/api/v1/ingest", {
+        method: "POST",
+        headers: H_WRITE,
+        body: JSON.stringify({ content: "# Weak ETag Test\n\nBody" }),
+      }),
+    )) as { id: string };
+    const first = await app.request(`/api/v1/pages/${created.id}`, { headers: H_READ });
+    expect(first.status).toBe(200);
+    const etag = first.headers.get("etag")!;
+    expect(etag).toBeTruthy();
+
+    const weakInm = await app.request(`/api/v1/pages/${created.id}`, {
+      headers: { ...H_READ, "If-None-Match": `W/${etag}` },
+    });
+    expect(weakInm.status).toBe(304);
+  });
 });

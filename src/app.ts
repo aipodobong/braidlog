@@ -483,8 +483,15 @@ export function createSupernoteApp(deps: AppDeps) {
       }
 
       const etag = `"v${row.version}-${row.updated_at}"`;
-      if (c.req.header("if-none-match") === etag) {
-        return c.body(null, 304);
+      const inm = c.req.header("if-none-match") ?? "";
+      const normEtag = etag.replace(/^W\//i, "");
+      if (
+        inm
+          .split(",")
+          .map((s) => s.trim().replace(/^W\//i, ""))
+          .some((s) => s === "*" || s === normEtag)
+      ) {
+        return c.body(null, 304, { ETag: etag });
       }
       c.header("ETag", etag);
 
