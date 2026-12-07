@@ -38,3 +38,7 @@ npm run build:server
 npm test
 npm run bench
 ```
+
+## Agent Skill (`skills/supernote-collab/`)
+
+Includes an Anthropic Agent Skills compatible folder (`SKILL.md` + zero-dependency `scripts/sn.mjs`) so any AI agent can query L0 summaries, read L1 outlines, and inspect telemetry with one deterministic command.
