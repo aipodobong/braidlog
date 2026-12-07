@@ -17,9 +17,9 @@ Every image below is a live capture of the public read-only demo (seed data only
 
 **Note detail & `HUMAN ⌄` menu** — a note opened from its L0 summary (full body with tables and the auto-generated outline panel on the right), and the menu holding the agent token, the 7-theme picker, 5 languages, and Obsidian ZIP export / Markdown import.
 
-| Note detail — body + auto-generated outline | `HUMAN ⌄` menu — token · theme · language · export / import |
+| Note detail — body + outline | `HUMAN ⌄` menu — theme · language · export |
 | --- | --- |
-| <img src="docs/assets/desktop-detail-graph.png" width="420" alt="Braidlog note detail with the auto-generated outline panel and full body content"> | <img src="docs/assets/menu-open.png" width="420" alt="HUMAN dropdown menu with agent token, theme, language, export and import"> |
+| <img src="docs/assets/desktop-detail-graph.png" width="390" alt="Braidlog note detail with the auto-generated outline panel and full body content"> | <img src="docs/assets/menu-open.png" width="390" alt="HUMAN dropdown menu with agent token, theme, language, export and import"> |
 
 **Mobile — 3 of the 7 themes** — the same workspace at 390×844, installable as an offline PWA: the notes list in **Midnight Indigo**, the drawer menu in the **Nordic Snow** light theme, and a note in **Forest Sage**.
 

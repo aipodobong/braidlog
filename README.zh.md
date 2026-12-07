@@ -21,9 +21,9 @@
 
 **笔记详情 & `HUMAN ⌄` 菜单** —— 从 L0 摘要打开的一篇笔记（带表格的完整正文、复制/编辑工具条，以及右侧自动生成的大纲面板），以及汇集智能体令牌、7 种主题、5 种语言和 Obsidian ZIP 导出 / Markdown 导入的菜单。
 
-| 笔记详情 —— 正文 + 自动生成大纲 | `HUMAN ⌄` 菜单 —— 令牌 · 主题 · 语言 · 导出/导入 |
+| 笔记详情 —— 正文 + 大纲 | `HUMAN ⌄` 菜单 —— 主题 · 语言 · 导出 |
 | --- | --- |
-| <img src="docs/assets/desktop-detail-graph.png" width="420" alt="Braidlog 笔记详情：右侧自动生成的大纲面板与完整正文"> | <img src="docs/assets/menu-open.png" width="420" alt="HUMAN 下拉菜单：智能体令牌、主题、语言、导出与导入"> |
+| <img src="docs/assets/desktop-detail-graph.png" width="390" alt="Braidlog 笔记详情：右侧自动生成的大纲面板与完整正文"> | <img src="docs/assets/menu-open.png" width="390" alt="HUMAN 下拉菜单：智能体令牌、主题、语言、导出与导入"> |
 
 **移动端 —— 7 种主题中的 3 种** —— 同一工作区在 390×844 下的显示，可作为离线 PWA 安装：**午夜靛蓝（Midnight Indigo）**的笔记列表、**北欧雪（Nordic Snow）**浅色主题的抽屉菜单，以及**森林鼠尾草（Forest Sage）**主题的笔记详情。
 

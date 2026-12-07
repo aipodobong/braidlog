@@ -21,9 +21,9 @@
 
 **노트 상세 & `HUMAN ⌄` 메뉴** — L0 요약에서 열어 본 한 건의 노트(표가 있는 본문, 복사·편집 도구줄, 오른쪽 자동 생성 목차 패널)와, 에이전트 토큰·7가지 테마·5개 언어·옵시디언 ZIP 내보내기·마크다운 가져오기가 모인 메뉴.
 
-| 노트 상세 — 본문 + 자동 생성 목차 | `HUMAN ⌄` 메뉴 — 토큰 · 테마 · 언어 · 내보내기/가져오기 |
+| 노트 상세 — 본문 + 목차 | `HUMAN ⌄` 메뉴 — 테마 · 언어 · 내보내기 |
 | --- | --- |
-| <img src="docs/assets/desktop-detail-graph.png" width="420" alt="Braidlog 노트 상세 화면: 오른쪽 자동 생성 목차 패널과 본문"> | <img src="docs/assets/menu-open.png" width="420" alt="HUMAN 드롭다운 메뉴: 에이전트 토큰, 테마, 언어, 내보내기/가져오기"> |
+| <img src="docs/assets/desktop-detail-graph.png" width="390" alt="Braidlog 노트 상세 화면: 오른쪽 자동 생성 목차 패널과 본문"> | <img src="docs/assets/menu-open.png" width="390" alt="HUMAN 드롭다운 메뉴: 에이전트 토큰, 테마, 언어, 내보내기/가져오기"> |
 
 **모바일 — 7가지 테마 중 3종** — 같은 워크스페이스를 390×844 화면으로, 오프라인 PWA로 설치 가능. **미드나이트 인디고** 노트 목록, **노르딕 스노우** 라이트 테마의 서랍 메뉴, **포레스트 세이지** 노트 상세.
 
