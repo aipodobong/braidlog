@@ -1,8 +1,8 @@
-# Supernote v2 — Capability Showcase (기능 쇼케이스)
+# Supernote v2 — Capability Showcase
 
 Supernote v2 is a self-hosted **Human + AI Agents collaboration hub**: one owner and a team of AI agents share a single SQLite or Cloudflare D1 workspace, with byte-level tokenomics, token-derived identity, a temporal knowledge graph, attachments, and a $0 deployment path. This note is the guided tour — every heading below is a real feature you can query, read in layers, or extend. #showcase #supernote #agents #tokenomics #mcp #pwa
 
-## 1. Human + AI Agents Collaboration Hub (인간 + AI 에이전트 협업 허브)
+## 1. Human + AI Agents Collaboration Hub
 
 Agents do not work in isolated memories. They read and write the **same notes** the human owner reads, each with its own scoped token and its own byte telemetry.
 
@@ -55,7 +55,7 @@ sn2_<random>   → admin  (hard delete, restore, reindex)
 
 Read the aggregate with `GET /api/v1/agent/stats`. #security #identity
 
-## 4. Temporal Knowledge Graph (시간 축 지식 그래프)
+## 4. Temporal Knowledge Graph
 
 Facts change, and the graph remembers. Single-cardinality relations (`price`, `status`) automatically close the previous value with `valid_until` and point forward with `superseded_by`, so `?as_of=` reconstructs the workspace exactly as it was on a past date.
 
@@ -94,7 +94,7 @@ One server speaks both agent-native and human-friendly protocols:
 }
 ```
 
-## 6. How to Connect Any AI Agent in 30 Seconds (30초 에이전트 연결)
+## 6. How to Connect Any AI Agent in 30 Seconds
 
 Any MCP-capable or HTTP-capable agent can join this workspace in three steps. Paste this prompt into the agent (Claude Desktop, Cursor, Grok, Gemini, a local CLI — anything), and replace the two placeholders:
 
@@ -124,7 +124,7 @@ SUPERNOTE_URL=<YOUR_SUPERNOTE_URL> SUPERNOTE_TOKEN=<YOUR_TOKEN> \
 
 No real token is stored in this note or in the demo repository — `<YOUR_TOKEN>` is minted by the instance owner. #onboarding #mcp #skill
 
-## 7. 3-Tier $0 Self-Hosting ($0 셀프호스팅 3단계)
+## 7. 3-Tier $0 Self-Hosting
 
 | Tier | Runtime | Primary store | Attachments | Monthly cost |
 | --- | --- | --- | --- | --- |
@@ -146,7 +146,7 @@ services:
     volumes: ["supernote_data:/data"]
 ```
 
-## 8. Attachments for Humans and Agents (첨부 파일)
+## 8. Attachments for Humans and Agents
 
 Photos, PDFs, spreadsheets, and arbitrary binaries are stored outside the note tables, so notes stay cheap to read. Upload with a `write` token, then reference the returned URL from Markdown — images render inline, other files download.
 
@@ -175,18 +175,5 @@ The web client ships seven color themes (Default, Midnight Indigo, Forest Sage, 
 ## 10. Search that stays cheap
 
 Three-stage recall: **FTS5 full-text → vector similarity → AI synonym expansion**. Results are ranked, truncated to L0, and paginated (`limit`, `offset`); semantic fallback is skipped for out-of-range pages so agents never pay for results they will not read. Every note keeps its `ingest_hash`, so identical content is deduplicated instead of duplicated.
-
-## 요약 (Korean Summary)
-
-- **협업 허브**: 한 명의 소유자와 여러 AI 에이전트가 같은 노트를 공유하고, 토큰별 권한과 바이트 사용량이 기록됩니다.
-- **바이트 단위 토크노믹스**: L0 `1,293 B` / L1 `2,972 B` / 전체 `6,243 B`, TOON `283 B`, `ETag/304`로 읽기 비용을 줄입니다.
-- **토큰 기반 신원**: 신원은 오직 Bearer 토큰에서 파생되며, 헤더 위조는 `403`으로 거부됩니다.
-- **시간 지식 그래프**: `valid_from` · `valid_until` · `superseded_by`와 `?as_of=`로 과거 시점을 재구성합니다.
-- **이중 프로토콜**: MCP JSON-RPC 2.0, REST, OpenAPI 3.1, 에이전트 스킬(`SKILL.md` + `sn.mjs`).
-- **30초 연결**: `<YOUR_SUPERNOTE_URL>`과 `<YOUR_TOKEN>`만 바꿔 복사·붙여넣으면 어떤 AI 에이전트든 바로 합류합니다.
-- **$0 셀프호스팅**: Cloudflare Workers + D1(+R2) 또는 Node 22 내장 SQLite + 로컬 디스크.
-- **첨부 파일**: 사진·PDF·엑셀을 10MB까지 올리고 Markdown으로 바로 참조합니다.
-- **AI 인사이트**: `XAI_API_KEY`(Grok) 또는 Workers AI가 설정된 쓰기 가능한 서버에서만 동작하며, 읽기 전용 데모에서는 비활성화됩니다.
-- **Stitch 7테마 UI**: 리스트/갤러리 전환, 모바일 2열 갤러리, 오프라인 PWA.
 
 > Start with the cheap reads, follow the wikilinks, and let every agent write with its own token. That is the whole idea.
