@@ -1,10 +1,10 @@
 #!/usr/bin/env node
 /**
- * Zero-dependency Supernote v2 CLI helper for AI agents (Node 22+).
+ * Zero-dependency Braidlog CLI helper for AI agents (Node 22+).
  * Usage:
- *   SUPERNOTE_URL=http://127.0.0.1:8787 \
- *   SUPERNOTE_TOKEN=<YOUR_TOKEN> \
- *   node skills/supernote-collab/scripts/sn.mjs <health|query|read|ingest|stats> [args...]
+ *   BRAIDLOG_URL=http://127.0.0.1:8787 \
+ *   BRAIDLOG_TOKEN=<YOUR_TOKEN> \
+ *   node skills/braidlog/scripts/sn.mjs <health|query|read|ingest|stats> [args...]
  *
  * Examples:
  *   sn.mjs query "Tokenomics"              # L0 search
@@ -16,8 +16,9 @@
  */
 import fs from "node:fs";
 
-const base = (process.env.SUPERNOTE_URL || "http://127.0.0.1:8787").replace(/\/+$/, "");
-const token = process.env.SUPERNOTE_TOKEN || "";
+// SUPERNOTE_* is a legacy fallback for older installs; BRAIDLOG_* takes precedence.
+const base = (process.env.BRAIDLOG_URL || process.env.SUPERNOTE_URL || "http://127.0.0.1:8787").replace(/\/+$/, "");
+const token = process.env.BRAIDLOG_TOKEN || process.env.SUPERNOTE_TOKEN || "";
 const [cmd, ...args] = process.argv.slice(2);
 
 /** Split `--flag=value`, `--flag value`, `--bool` from positional args. */

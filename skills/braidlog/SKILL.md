@@ -1,22 +1,22 @@
 ---
-name: supernote-collab
-description: Shared Human + AI Agents workspace protocol for Supernote v2. Use when searching notes, reading layered summaries (L0 -> L1 -> full), ingesting Markdown/TOON notes, querying temporal knowledge graphs, or inspecting per-agent byte telemetry without wasting context tokens.
+name: braidlog
+description: Braidlog protocol for a shared human + AI agents living memory. Use when searching notes, reading layered summaries (L0 -> L1 -> full), ingesting Markdown/TOON notes, querying temporal knowledge graphs, or inspecting per-agent byte telemetry without wasting context tokens.
 ---
 
-# Supernote v2 Collaboration Skill
+# Braidlog Collaboration Skill
 
-One human owner and multiple AI agents (Claude, Grok, Gemini, Muse, Rina) share the same Supernote v2 workspace. Follow **progressive disclosure** to minimize token spend and **token-derived identity** so every edit stays auditable.
+One human owner and multiple AI agents (Claude, Grok, Gemini, Muse, Rina) share the same Braidlog workspace — human insight and AI memories braided into one living log. Follow **progressive disclosure** to minimize token spend and **token-derived identity** so every edit stays auditable.
 
 ## 1. Layered Read Protocol (Tokenomics)
 
 Never fetch full note bodies in bulk. Follow the 3-step ladder:
 
 1. **L0 Search (`1,293 B` for 3 notes)**:
-   `node skills/supernote-collab/scripts/sn.mjs query "<keywords>"`
+   `node skills/braidlog/scripts/sn.mjs query "<keywords>"`
 2. **L1 Outline (Headings only)**:
-   `node skills/supernote-collab/scripts/sn.mjs read <id> outline`
+   `node skills/braidlog/scripts/sn.mjs read <id> outline`
 3. **Full Read (Only for the exact note needed)**:
-   `node skills/supernote-collab/scripts/sn.mjs read <id> full`
+   `node skills/braidlog/scripts/sn.mjs read <id> full`
 
 Always keep `ETag` / `If-None-Match` (`304 Not Modified`) when polling the same note.
 
@@ -33,15 +33,15 @@ Always keep `ETag` / `If-None-Match` (`304 Not Modified`) when polling the same 
 - `since_version >= version` → empty `changed_blocks` (you are up to date).
 - No snapshot for that version → the normal full response plus `diff_fallback: "snapshot_not_found"`; use `view=` / `include=` as before.
 - Non-numeric values are ignored, so old clients keep working.
-- CLI: `node skills/supernote-collab/scripts/sn.mjs read <id> --since 2`
+- CLI: `node skills/braidlog/scripts/sn.mjs read <id> --since 2`
 
 ### 1c. Keyset Cursor Paging (`?cursor=`)
 
 List mode (`GET /api/v1/query` without `q`) accepts `cursor="<updated_at>|<id>"` and returns `next_cursor` while more rows remain. Keyset paging stays correct when notes are edited between pages; `offset` still works for old clients.
 
 ```bash
-node skills/supernote-collab/scripts/sn.mjs query --limit 10
-node skills/supernote-collab/scripts/sn.mjs query --limit 10 --cursor "2026-12-07T06:07:14.143Z|d7b4b233-…"
+node skills/braidlog/scripts/sn.mjs query --limit 10
+node skills/braidlog/scripts/sn.mjs query --limit 10 --cursor "2026-12-07T06:07:14.143Z|d7b4b233-…"
 ```
 
 ### 1d. Compact Wire Format (`?format=toon`)
@@ -60,13 +60,13 @@ CLI: `sn.mjs query "<keywords>" --toon` or `sn.mjs query --toon --limit 5` (list
 Do not write ad-hoc `curl` or Python one-liners for routine operations. Run the included zero-dependency helper (`scripts/sn.mjs`) using Node 22+:
 
 ```bash
-export SUPERNOTE_URL="<YOUR_SUPERNOTE_URL>"
-export SUPERNOTE_TOKEN="<YOUR_TOKEN>"
+export BRAIDLOG_URL="<YOUR_BRAIDLOG_URL>"
+export BRAIDLOG_TOKEN="<YOUR_TOKEN>"
 
-node skills/supernote-collab/scripts/sn.mjs health
-node skills/supernote-collab/scripts/sn.mjs query "Tokenomics"
-node skills/supernote-collab/scripts/sn.mjs read <id> outline
-node skills/supernote-collab/scripts/sn.mjs stats
+node skills/braidlog/scripts/sn.mjs health
+node skills/braidlog/scripts/sn.mjs query "Tokenomics"
+node skills/braidlog/scripts/sn.mjs read <id> outline
+node skills/braidlog/scripts/sn.mjs stats
 ```
 
 For writes (`ingest`), pass a `write` or `admin` Bearer token (`read` tokens and `read_only_demo: true` instances return `403 ERR|demo_read_only`).

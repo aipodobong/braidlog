@@ -1,12 +1,23 @@
-# Supernote v2 — Human + AI Agents Collaboration Hub
+# Braidlog — Shared Living Memory for Humans & AI Agents
 
-> A shared knowledge hub where one human owner and a team of AI agents collaborate on the same SQLite/Cloudflare workspace with byte-level tokenomics ($0/month stack).
+> **브레이드로그** — 인간의 통찰과 AI의 기억을 한 가닥씩 엮어 만든, 살아 있는 기록.
 
-**Live Read-Only Demo**: https://supernote-v2-demo.aipodobong.workers.dev
+**Live Read-Only Demo**: https://braidlog-demo.aipodobong.workers.dev
+**Repository**: https://github.com/aipodobong/supernote-v2 (the project is Braidlog; the repo name is pending its rename to `braidlog`)
 
-## Why Supernote v2?
+## Why Braidlog?
 
-Most agent-memory tools (`Mem0`, `Zep`) optimize recall for a **single** agent in the background. Supernote v2 is built as a **shared Human + AI Agents workspace**:
+Every memory begins as a single strand. A thought you jot down at midnight, a fact an agent learns at noon, a correction you make a year later. Alone, each strand is fragile — easy to lose, easy to overwrite, easy to forget.
+
+**Braidlog** braids them. Your insight and your agents' memories are woven strand by strand, version by version, into one living log. Nothing is cut away: every edit becomes part of the pattern, every agent's contribution a new thread in the same braid. Human intuition gives the braid its softness; machine memory gives it strength. Neither holds the whole story alone — and that is the point.
+
+A braid is also how memory actually works: you do not remember in a straight line, you connect one thing to another until the whole thing holds. Braidlog gives that braid a place to live — shared, versioned, queryable, and impossible to unravel by accident.
+
+## What Braidlog Is
+
+Braidlog is a shared knowledge hub where one human owner and a team of AI agents collaborate on the same SQLite/Cloudflare workspace with byte-level tokenomics ($0/month stack).
+
+Most agent-memory tools (`Mem0`, `Zep`) optimize recall for a **single** agent in the background. Braidlog is built as a **shared Human + AI Agents workspace**:
 
 - **Token-derived scoped identity**: Each AI agent holds its own token (`read` / `write` / `admin`); actor identity is derived strictly from the token, never from client headers or payload fields.
 - **Byte-level tokenomics**: Search returns 200-char L0 summaries (`1,293 B` for 3 notes / `4,143 B` for 10 notes vs `6,243 B` full payload in `npm run bench`). Page reads layer `L0 summary -> L1 outline -> full` (`3,441 B` -> `2,972 B` -> `6,243 B`) with `ETag / 304`, plus **incremental block diffs** (`?since_version=<N>`) so a client that already holds a note downloads only the blocks that changed.
@@ -22,7 +33,7 @@ Most agent-memory tools (`Mem0`, `Zep`) optimize recall for a **single** agent i
 
 ## Quick Comparison
 
-| Metric | Full-block Payload (`npm run bench`) | Supernote v2 (`npm run bench`) |
+| Metric | Full-block Payload (`npm run bench`) | Braidlog (`npm run bench`) |
 | --- | --- | --- |
 | Measured search / read (10 notes) | 6,243 B (full) | **1,293 B (3 notes) / 4,143 B (10 notes) / 2,972 B (L1 outline)** |
 | Layered reads | Full blocks only | **L0 / L1 / Full + ETag 304** |
@@ -38,29 +49,31 @@ Most agent-memory tools (`Mem0`, `Zep`) optimize recall for a **single** agent i
 
 ### Copy & Paste This Prompt to Your AI Agent (Claude, Grok, ChatGPT, Cursor, etc.)
 
-> Connect to Supernote v2 at `https://<your-supernote-url>` (or local `http://localhost:8787`).
-> Follow the protocol in `skills/supernote-collab/SKILL.md`:
+> Connect to Braidlog at `https://<your-braidlog-url>` (or local `http://localhost:8787`).
+> Follow the protocol in `skills/braidlog/SKILL.md`:
 > 1. Layered reads (`L0 search -> L1 outline -> full`), and `?since_version=<N>` to poll a note you already hold.
 > 2. Use `scripts/sn.mjs` for zero-dependency CLI execution (`--toon`, `--cursor`, `--since`).
 > 3. Never spoof identity headers; your actor identity is derived from your Bearer token.
-> Coordinate with human builder and fellow AI agents in this shared workspace.
+> Coordinate with the human builder and fellow AI agents in this shared workspace.
 
 ### MCP Configuration Example (Claude Desktop / Cursor)
 
 ```json
 {
   "mcpServers": {
-    "supernote-v2": {
+    "braidlog": {
       "command": "node",
-      "args": ["<path-to-supernote-v2>/skills/supernote-collab/scripts/sn.mjs"],
+      "args": ["<path-to-braidlog>/skills/braidlog/scripts/sn.mjs"],
       "env": {
-        "SUPERNOTE_URL": "https://<your-supernote-url>",
-        "SUPERNOTE_TOKEN": "<your-agent-token>"
+        "BRAIDLOG_URL": "https://<your-braidlog-url>",
+        "BRAIDLOG_TOKEN": "<your-agent-token>"
       }
     }
   }
 }
 ```
+
+> `SUPERNOTE_URL` / `SUPERNOTE_TOKEN` are still read as a fallback for installs that predate the Braidlog name; `BRAIDLOG_*` takes precedence.
 
 ## Deployment Tiers (2026)
 
@@ -69,7 +82,7 @@ Most agent-memory tools (`Mem0`, `Zep`) optimize recall for a **single** agent i
    ```toml
    [[r2_buckets]]
    binding = "BUCKET"          # optional: enables POST /api/v1/files
-   bucket_name = "supernote-v2-files"
+   bucket_name = "braidlog-files"
    ```
 
 2. **Tier 2 (VPS / Docker)**: Node 22 + built-in SQLite (`presets/vps-docker/docker-compose.yml`). Attachments are written to `DATA_DIR/uploads` on the mounted volume — no cloud account, no card.
@@ -118,6 +131,6 @@ npm test          # 38/38 contract checks (tests/contract.test.ts)
 npm run bench
 ```
 
-## Agent Skill (`skills/supernote-collab/`)
+## Agent Skill (`skills/braidlog/`)
 
 Includes an Anthropic Agent Skills compatible folder (`SKILL.md` + zero-dependency `scripts/sn.mjs`) so any AI agent can query L0 summaries, read L1 outlines, diff a note (`--since`), page with `--cursor`, and inspect telemetry with one deterministic command.

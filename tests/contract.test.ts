@@ -36,7 +36,7 @@ const asJson = (r: Response) => r.json() as Promise<any>;
 const H_WRITE = { Authorization: "Bearer tok-write", "Content-Type": "application/json", "X-Agent-Id": "rina-main" };
 const H_READ = { Authorization: "Bearer tok-read", "X-Agent-Id": "muse" };
 
-describe("Supernote v2 Contract Suite (38 checks)", () => {
+describe("Braidlog Contract Suite (38 checks)", () => {
   it("1. Health & OpenAPI & 20-line Agent Guide", async () => {
     const { app } = setupTestApp();
     const h = await app.request("/api/v1/health");
@@ -46,7 +46,7 @@ describe("Supernote v2 Contract Suite (38 checks)", () => {
     const guide = await app.request("/api/v1/agent/guide");
     expect(guide.status).toBe(200);
     const guideText = await guide.text();
-    expect(guideText).toContain("Supernote v2");
+    expect(guideText).toContain("Braidlog");
     expect(guideText.split("\n").length).toBe(20);
 
     const spec = await app.request("/api/v1/openapi.json");
@@ -247,7 +247,7 @@ describe("Supernote v2 Contract Suite (38 checks)", () => {
       headers: H_WRITE,
       body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "initialize" }),
     });
-    expect((await asJson(init)).result.serverInfo.name).toBe("supernote-v2");
+    expect((await asJson(init)).result.serverInfo.name).toBe("braidlog");
 
     const call = await app.request("/api/v1/mcp", {
       method: "POST",
@@ -584,7 +584,7 @@ describe("Supernote v2 Contract Suite (38 checks)", () => {
   it("25. Read-only demo skips agent_api_stats D1 writes", async () => {
     const { app, storage } = setupTestApp({ readOnlyDemo: true });
     const before = await storage.first<{ cnt: number }>("SELECT COUNT(*) AS cnt FROM agent_api_stats", []);
-    const res = await app.request("/api/v1/query?q=Supernote", { headers: H_READ });
+    const res = await app.request("/api/v1/query?q=Braidlog", { headers: H_READ });
     expect(res.status).toBe(200);
     const after = await storage.first<{ cnt: number }>("SELECT COUNT(*) AS cnt FROM agent_api_stats", []);
     expect(after?.cnt).toBe(before?.cnt);

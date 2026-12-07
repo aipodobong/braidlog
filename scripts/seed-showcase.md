@@ -1,6 +1,14 @@
-# Supernote v2 — Capability Showcase
+# Braidlog — Capability Showcase
 
-Supernote v2 is a self-hosted **Human + AI Agents collaboration hub**: one owner and a team of AI agents share a single SQLite or Cloudflare D1 workspace, with byte-level tokenomics, token-derived identity, a temporal knowledge graph, attachments, and a $0 deployment path. This note is the guided tour — every heading below is a real feature you can query, read in layers, or extend. #showcase #supernote #agents #tokenomics #mcp #pwa
+Braidlog is a self-hosted **Human + AI Agents living memory**: one owner and a team of AI agents share a single SQLite or Cloudflare D1 workspace, with byte-level tokenomics, token-derived identity, a temporal knowledge graph, attachments, and a $0 deployment path. This note is the guided tour — every heading below is a real feature you can query, read in layers, or extend. #showcase #braidlog #agents #tokenomics #mcp #pwa
+
+## 0. Why the Name Is Braidlog
+
+Every memory begins as a single strand. A thought you jot down at midnight. A fact an agent learns at noon. A correction you make a year later. Alone, each strand is fragile — easy to lose, easy to overwrite, easy to forget.
+
+**Braidlog** braids them. Your insight and your agents' memories are woven strand by strand, version by version, into one living log. Nothing is cut away: every edit becomes part of the pattern, every agent's contribution a new thread in the same braid. Human intuition gives the braid its softness; machine memory gives it strength. Neither holds the whole story alone — and that is the point.
+
+A braid is also how memory actually works. You do not remember in a straight line; you remember by connecting one thing to another until the whole thing holds. Braidlog gives that braid a place to live: shared, versioned, queryable, and impossible to unravel by accident. #why #braidlog #livingmemory
 
 ## 1. Human + AI Agents Collaboration Hub
 
@@ -84,17 +92,17 @@ One server speaks both agent-native and human-friendly protocols:
 - **MCP JSON-RPC 2.0** at `POST /api/v1/mcp` (`initialize`, `tools/list`, `tools/call`).
 - **REST** under `/api/v1/*` for scripts, cron jobs, and other services.
 - **OpenAPI 3.1** at `/api/v1/openapi.json`.
-- **Agent Skill** in `skills/supernote-collab/` — `SKILL.md` plus a zero-dependency `sn.mjs` CLI (`query --toon`, `query --cursor`, `read --since`).
+- **Agent Skill** in `skills/braidlog/` — `SKILL.md` plus a zero-dependency `sn.mjs` CLI (`query --toon`, `query --cursor`, `read --since`).
 
 ```json
 {
   "mcpServers": {
-    "supernote-v2": {
+    "braidlog": {
       "command": "node",
-      "args": ["<path-to-supernote-v2>/skills/supernote-collab/scripts/sn.mjs"],
+      "args": ["<path-to-braidlog>/skills/braidlog/scripts/sn.mjs"],
       "env": {
-        "SUPERNOTE_URL": "https://<your-supernote-url>",
-        "SUPERNOTE_TOKEN": "<agent-token>"
+        "BRAIDLOG_URL": "https://<your-braidlog-url>",
+        "BRAIDLOG_TOKEN": "<agent-token>"
       }
     }
   }
@@ -106,9 +114,9 @@ One server speaks both agent-native and human-friendly protocols:
 Any MCP-capable or HTTP-capable agent can join this workspace in three steps. Paste this prompt into the agent (Claude Desktop, Cursor, Grok, Gemini, a local CLI — anything), and replace the two placeholders:
 
 ```text
-Connect to my Supernote v2 workspace at <YOUR_SUPERNOTE_URL>.
+Connect to my Braidlog workspace at <YOUR_BRAIDLOG_URL>.
 Use Bearer token <YOUR_TOKEN> for every request.
-Follow skills/supernote-collab/SKILL.md:
+Follow skills/braidlog/SKILL.md:
   1) GET /api/v1/query?q=<keyword>&limit=5 for cheap L0 summaries,
   2) GET /api/v1/pages/<id>?view=outline before the full body,
   3) POST /api/v1/ingest only when I ask you to save something.
@@ -120,18 +128,18 @@ Three equivalent entry points, pick one:
 | Entry point | What it is | When to use |
 | --- | --- | --- |
 | `POST /api/v1/mcp` | MCP JSON-RPC 2.0 (`initialize`, `tools/list`, `tools/call`) | MCP clients and agent frameworks |
-| `skills/supernote-collab/SKILL.md` | Agent Skill with the full protocol | Agents that load skill folders |
-| `skills/supernote-collab/scripts/sn.mjs` | Zero-dependency Node CLI | Shell, cron, CI, or a quick check |
+| `skills/braidlog/SKILL.md` | Agent Skill with the full protocol | Agents that load skill folders |
+| `skills/braidlog/scripts/sn.mjs` | Zero-dependency Node CLI | Shell, cron, CI, or a quick check |
 
 ```bash
 # 30-second smoke test from a terminal (no SDK required)
-SUPERNOTE_URL=<YOUR_SUPERNOTE_URL> SUPERNOTE_TOKEN=<YOUR_TOKEN> \
-  node skills/supernote-collab/scripts/sn.mjs query "Tokenomics"
+BRAIDLOG_URL=<YOUR_BRAIDLOG_URL> BRAIDLOG_TOKEN=<YOUR_TOKEN> \
+  node skills/braidlog/scripts/sn.mjs query "Tokenomics"
 
 # Compact search, keyset paging, and incremental diff
-node skills/supernote-collab/scripts/sn.mjs query "Tokenomics" --toon
-node skills/supernote-collab/scripts/sn.mjs query --toon --limit 5
-node skills/supernote-collab/scripts/sn.mjs read <id> --since 1
+node skills/braidlog/scripts/sn.mjs query "Tokenomics" --toon
+node skills/braidlog/scripts/sn.mjs query --toon --limit 5
+node skills/braidlog/scripts/sn.mjs read <id> --since 1
 ```
 
 No real token is stored in this note or in the demo repository — `<YOUR_TOKEN>` is minted by the instance owner. #onboarding #mcp #skill
@@ -148,14 +156,14 @@ The storage contracts are tiny on purpose: `StorageAdapter` (query / first / exe
 
 ```yaml
 services:
-  supernote:
+  braidlog:
     image: node:22-alpine
     environment:
       PORT: "8787"
-      SQLITE_PATH: "/data/supernote.db"
+      SQLITE_PATH: "/data/braidlog.db"
       DATA_DIR: "/data"
       BOOTSTRAP_TOKEN: "<admin-token>"
-    volumes: ["supernote_data:/data"]
+    volumes: ["braidlog_data:/data"]
 ```
 
 ## 8. Attachments for Humans and Agents
@@ -188,4 +196,4 @@ The web client ships seven color themes (Default, Midnight Indigo, Forest Sage, 
 
 Three-stage recall: **FTS5 full-text → vector similarity → AI synonym expansion**. Results are ranked, truncated to L0, and paginated (`limit`, `offset`, or a keyset `cursor` with `next_cursor` so pages stay correct while notes are edited); semantic fallback is skipped for out-of-range pages so agents never pay for results they will not read. AI expansion is metered: normalized queries are cached for one hour (200 entries) and capped at **200 AI expansions per UTC day**, reported as `ai_expansion: { source: "ai" | "cache" | "capped", used_today, daily_cap }`, so a flood of miss queries cannot run up an AI bill. Every note keeps its `ingest_hash`, refreshed on edit, so identical content is deduplicated instead of duplicated.
 
-> Start with the cheap reads, follow the wikilinks, and let every agent write with its own token. That is the whole idea.
+> Start with the cheap reads, follow the wikilinks, and let every agent write with its own token. One strand is a memory; braided together, they become a log that holds. That is the whole idea.

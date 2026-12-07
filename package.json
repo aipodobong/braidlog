@@ -1,7 +1,8 @@
 {
-  "name": "supernote-v2",
+  "name": "braidlog",
   "version": "2.0.0",
-  "description": "Team of Agents — Multi-agent collaboration hub with byte-level tokenomics",
+  "description": "Braidlog — a shared living memory where human insight and AI agents' memories braid together",
+  "homepage": "https://braidlog-demo.aipodobong.workers.dev",
   "license": "MIT",
   "type": "module",
   "scripts": {

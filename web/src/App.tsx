@@ -515,7 +515,7 @@ export function App() {
     const blob = await res.blob();
     const a = document.createElement("a");
     a.href = URL.createObjectURL(blob);
-    a.download = "supernote-obsidian.zip";
+    a.download = "braidlog-obsidian.zip";
     a.click();
     URL.revokeObjectURL(a.href);
   };
@@ -737,7 +737,7 @@ export function App() {
               </div>
 
               <div className="flex items-center justify-between border-t px-4 py-2.5 text-xs" style={{ borderColor: "var(--border)", color: "var(--muted)" }}>
-                <span>Supernote v2</span>
+                <span>Braidlog</span>
                 <span>MIT</span>
               </div>
             </div>

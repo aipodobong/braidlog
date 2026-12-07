@@ -1,7 +1,8 @@
 {
-  "name": "supernote-v2-web",
+  "name": "braidlog-web",
   "version": "2.0.0",
   "private": true,
+  "description": "Braidlog web client — where human and AI memories braid together",
   "type": "module",
   "scripts": {
     "dev": "vite",

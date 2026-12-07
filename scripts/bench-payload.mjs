@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * Reproducible payload size benchmark for Supernote v2.
+ * Reproducible payload size benchmark for Braidlog.
  * Compares full-note payload vs L1 outline vs L0 summary query on the same 10 notes.
  * Usage: node scripts/bench-payload.mjs
  */

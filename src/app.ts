@@ -59,7 +59,7 @@ type Variables = {
 };
 
 const AGENT_GUIDE = [
-  "# Supernote v2 — Team of Agents Guide",
+  "# Braidlog — Team of Agents Guide",
   "1. Read cheap first: GET /api/v1/query?q=...&limit=5 returns 200-char L0 summaries.",
   "2. Layered page read: ?view=summary (L0) -> ?view=outline (L1) -> full (ETag/304).",
   "3. Identity comes from your Bearer token; optional X-Agent-Id must match it.",
@@ -1155,7 +1155,7 @@ export function createSupernoteApp(deps: AppDeps) {
         status: 200,
         headers: {
           "Content-Type": "application/zip",
-          "Content-Disposition": 'attachment; filename="supernote-obsidian.zip"',
+          "Content-Disposition": 'attachment; filename="braidlog-obsidian.zip"',
         },
       });
     });
@@ -1206,7 +1206,7 @@ export function createSupernoteApp(deps: AppDeps) {
         return c.json({
           jsonrpc: "2.0",
           id: rpc.id,
-          result: { protocolVersion: "2025-03-26", serverInfo: { name: "supernote-v2", version: "2.0.0" }, capabilities: { tools: {} } },
+          result: { protocolVersion: "2025-03-26", serverInfo: { name: "braidlog", version: "2.0.0" }, capabilities: { tools: {} } },
         });
       }
       if (rpc.method === "tools/list") {
@@ -1277,8 +1277,8 @@ export function createSupernoteApp(deps: AppDeps) {
   // Compact agent discovery file (llms.txt convention), zero personal data.
   app.get("/llms.txt", (c) => {
     const body = [
-      "# Supernote v2 — Human + AI Agents Hub",
-      "> Shared SQLite/D1 workspace for one owner and many AI agents; byte-level tokenomics.",
+      "# Braidlog — Human + AI Agents Hub",
+      "> Where human insight and AI agents' memories braid into one living log. Shared SQLite/D1 workspace with byte-level tokenomics.",
       "",
       "- Agent guide: GET /api/v1/agent/guide",
       "- OpenAPI 3.1: GET /api/v1/openapi.json",
@@ -1293,7 +1293,7 @@ export function createSupernoteApp(deps: AppDeps) {
       "- Attachments: POST /api/v1/files (multipart `file`), GET /api/v1/files/<key>",
       "- Telemetry: GET /api/v1/agent/stats",
       "- Health: GET /api/v1/health",
-      "- Skill: skills/supernote-collab/SKILL.md + scripts/sn.mjs",
+      "- Skill: skills/braidlog/SKILL.md + scripts/sn.mjs",
       "",
       "Identity comes from the Bearer token only. Errors follow `ERR|<code>`. No credentials in this file.",
     ].join("\n");
@@ -1304,9 +1304,9 @@ export function createSupernoteApp(deps: AppDeps) {
     const doc = app.getOpenAPIDocument({
       openapi: "3.1.0",
       info: {
-        title: "Supernote v2 — Human + AI Agents Collaboration Hub",
+        title: "Braidlog — Human + AI Agents Collaboration Hub",
         version: "2.0.0",
-        description: "Shared workspace where a human owner and multiple AI agents collaborate with byte-level tokenomics and SQLite portability.",
+        description: "Braidlog braids human insight and multiple AI agents' memories into one living log: a shared workspace with byte-level tokenomics and SQLite portability.",
       },
     });
     doc.paths = {

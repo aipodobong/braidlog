@@ -9,8 +9,8 @@ export const LOCALE_OPTIONS: ReadonlyArray<{ id: Locale; label: string }> = [
 ];
 
 const EN: Record<string, string> = {
-  "app.title": "Supernote v2",
-  "app.subtitle": "Human + AI Agents Hub",
+  "app.title": "Braidlog",
+  "app.subtitle": "Where Human & AI Memories Braid",
   "nav.notes": "Notes",
   "nav.stats": "Agent Telemetry",
   "nav.import": "Import Markdown",
@@ -72,8 +72,8 @@ const EN: Record<string, string> = {
 };
 
 const KO: Partial<Record<keyof typeof EN, string>> = {
-  "app.title": "슈퍼노트 v2",
-  "app.subtitle": "인간과 AI 에이전트 협업 허브",
+  "app.title": "브레이드로그",
+  "app.subtitle": "인간과 AI의 기억이 하나로 엮이는 곳",
   "nav.notes": "전체 메모",
   "nav.stats": "에이전트 토큰 통계",
   "nav.import": "마크다운 가져오기",
@@ -135,7 +135,8 @@ const KO: Partial<Record<keyof typeof EN, string>> = {
 };
 
 const JA: Partial<Record<keyof typeof EN, string>> = {
-  "app.subtitle": "人間 + AI エージェント協働ハブ",
+  "app.title": "Braidlog",
+  "app.subtitle": "人とAIの記憶が織りなす場所",
   "nav.notes": "すべてのメモ",
   "nav.stats": "エージェント統計",
   "nav.import": "Markdown インポート",
@@ -194,7 +195,8 @@ const JA: Partial<Record<keyof typeof EN, string>> = {
 };
 
 const ZH: Partial<Record<keyof typeof EN, string>> = {
-  "app.subtitle": "人类与 AI 智能体协作中心",
+  "app.title": "Braidlog",
+  "app.subtitle": "人类与 AI 记忆交织共生之处",
   "nav.notes": "全部笔记",
   "nav.stats": "智能体字节统计",
   "nav.import": "导入 Markdown",
@@ -253,7 +255,8 @@ const ZH: Partial<Record<keyof typeof EN, string>> = {
 };
 
 const ES: Partial<Record<keyof typeof EN, string>> = {
-  "app.subtitle": "Hub Humano + Agentes IA",
+  "app.title": "Braidlog",
+  "app.subtitle": "Donde memorias humanas e IA se entrelazan",
   "nav.notes": "Notas",
   "nav.stats": "Telemetría de Agentes",
   "nav.import": "Importar Markdown",

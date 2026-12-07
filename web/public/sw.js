@@ -1,4 +1,4 @@
-const CACHE_NAME = "supernote-v2-shell-v1";
+const CACHE_NAME = "braidlog-shell-v1";
 const SHELL_URLS = ["/", "/manifest.webmanifest"];
 
 self.addEventListener("install", (event) => {

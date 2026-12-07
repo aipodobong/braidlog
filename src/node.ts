@@ -5,7 +5,7 @@ import { createSupernoteApp } from "./app.js";
 import { LocalFsBlobAdapter } from "./storage/local-blob-adapter.js";
 import { NodeSqliteAdapter } from "./storage/sqlite-adapter.js";
 
-const dbPath = process.env.SQLITE_PATH ?? "./supernote-v2.db";
+const dbPath = process.env.SQLITE_PATH ?? "./braidlog.db";
 const initSql = readFileSync(new URL("../migrations/0001_init.sql", import.meta.url), "utf8");
 const storage = new NodeSqliteAdapter(dbPath, initSql);
 try {
@@ -31,6 +31,6 @@ const app = createSupernoteApp({
 });
 
 const port = Number(process.env.PORT ?? 8787);
-console.log(`Supernote v2 (Node SQLite) listening on http://127.0.0.1:${port}`);
+console.log(`Braidlog (Node SQLite) listening on http://127.0.0.1:${port}`);
 console.log(`Attachments: local disk at ${dataDir}/uploads`);
 serve({ fetch: app.fetch, port });

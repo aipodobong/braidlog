@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * Supernote v1 -> v2 lossless migration tool.
+ * Legacy v1 -> Braidlog v2 lossless migration tool.
  * Preserves id, tags, timestamps, actor, comments, edges and verifies 100% of migrated IDs + SHA-256 hashes.
  * Requires an admin V2_TOKEN so metadata preservation is active.
  */
