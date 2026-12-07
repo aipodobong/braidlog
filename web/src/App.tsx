@@ -484,12 +484,15 @@ export function App() {
               type="button"
               aria-label="Open menu"
               onClick={() => setDrawerOpen(true)}
-              className="stitch-btn h-9 w-9 md:hidden"
-              style={{ backgroundColor: "var(--surface-2)" }}
+              className="stitch-btn h-9 w-9 border md:hidden"
+              style={{ backgroundColor: "var(--surface)", borderColor: "var(--border)" }}
             >
               <Menu className="size-4" />
             </button>
-            <span className="stitch-badge-bar" />
+            <span
+              className="inline-block h-4 w-1.5 shrink-0 rounded-sm"
+              style={{ backgroundColor: "var(--badge)" }}
+            />
             {selectedId && detail ? (
               <button
                 type="button"
@@ -504,10 +507,10 @@ export function App() {
             )}
           </div>
 
-          <div className="flex items-center gap-2">
+          <div className="flex items-center gap-1.5">
             {!selectedId && (
               <div
-                className="flex items-center gap-1 rounded-[10px] border p-1"
+                className="flex h-9 items-center gap-0.5 rounded-lg border p-0.5"
                 style={{ backgroundColor: "var(--surface)", borderColor: "var(--border)" }}
                 role="group"
                 aria-label="View mode"
@@ -519,7 +522,7 @@ export function App() {
                     setViewMode("list");
                     localStorage.setItem("sn2.view", "list");
                   }}
-                  className={`stitch-btn h-8 px-2.5 sm:px-3 ${
+                  className={`stitch-btn h-full px-2.5 ${
                     viewMode === "list"
                       ? "stitch-accent-soft"
                       : "text-[var(--muted)] hover:opacity-80"
@@ -535,7 +538,7 @@ export function App() {
                     setViewMode("gallery");
                     localStorage.setItem("sn2.view", "gallery");
                   }}
-                  className={`stitch-btn h-8 px-2.5 sm:px-3 ${
+                  className={`stitch-btn h-full px-2.5 ${
                     viewMode === "gallery"
                       ? "stitch-accent-soft"
                       : "text-[var(--muted)] hover:opacity-80"
@@ -549,7 +552,7 @@ export function App() {
             <button
               type="button"
               onClick={() => setLocale(locale === "ko" ? "en" : "ko")}
-              className="stitch-btn h-8 px-2.5 border"
+              className="stitch-btn h-9 border px-3"
               style={{ backgroundColor: "var(--surface)", borderColor: "var(--border)" }}
             >
               <Globe className="size-4" />
@@ -560,7 +563,7 @@ export function App() {
                 type="button"
                 aria-label="Theme"
                 onClick={() => setThemeMenuOpen((v) => !v)}
-                className="stitch-btn h-8 w-8 border"
+                className="stitch-btn h-9 w-9 border"
                 style={{ backgroundColor: "var(--surface)", borderColor: "var(--border)" }}
               >
                 <Palette className="size-4" />
@@ -605,10 +608,9 @@ export function App() {
                   className="flex-1 rounded-lg border px-3 py-2 text-[13px]"
                   style={{ backgroundColor: "var(--surface)", borderColor: "var(--border)" }}
                 />
-                {searchMode && (
+                {search.trim() && searchMode && (
                   <span
-                    className="self-center rounded px-2 py-1 text-[11px] font-medium"
-                    style={{ backgroundColor: "var(--accent-soft)", color: "var(--accent-soft-text)" }}
+                    className="stitch-accent-soft self-center rounded-lg px-2.5 py-1.5 text-[11px] font-medium"
                   >
                     {searchMode}
                   </span>
