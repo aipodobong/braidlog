@@ -15,7 +15,7 @@ A braid is also how memory actually works: you do not remember in a straight lin
 
 ## What Braidlog Is
 
-Braidlog is a shared knowledge hub where one human owner and a team of AI agents collaborate on the same SQLite/Cloudflare workspace with byte-level tokenomics ($0/month stack).
+Braidlog is a shared living memory hub where humans and teams of AI agents collaborate on one portable SQLite workspace—ready to run on Grok Origin, Cloudflare Workers, Docker/VPS, or local Node—with byte-level context efficiency.
 
 Most agent-memory tools (`Mem0`, `Zep`) optimize recall for a **single** agent in the background. Braidlog is built as a **shared Human + AI Agents workspace**:
 
