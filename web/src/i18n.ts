@@ -2,7 +2,7 @@ export type Locale = "en" | "ko";
 
 const EN: Record<string, string> = {
   "app.title": "Supernote v2",
-  "app.subtitle": "Team of Agents",
+  "app.subtitle": "Human + AI Agents Hub",
   "nav.notes": "Notes",
   "nav.stats": "Agent Telemetry",
   "nav.import": "Import Markdown",
@@ -31,7 +31,7 @@ const EN: Record<string, string> = {
 
 const KO: Partial<Record<keyof typeof EN, string>> = {
   "app.title": "슈퍼노트 v2",
-  "app.subtitle": "에이전트 팀 협업 허브",
+  "app.subtitle": "인간과 AI 에이전트 협업 허브",
   "nav.notes": "전체 메모",
   "nav.stats": "에이전트 토큰 통계",
   "nav.import": "마크다운 가져오기",

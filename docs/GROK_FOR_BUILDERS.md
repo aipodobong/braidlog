@@ -1,9 +1,9 @@
 # Grok for Builders — Application Draft
 
-**Project name**: Supernote v2 — Team of Agents  
+**Project name**: Supernote v2 — Human + AI Agents Hub  
 **GitHub URL**: https://github.com/aipodobong/supernote-v2  
 **Live Demo URL**: https://supernote-v2-demo.aipodobong.workers.dev  
-**Tagline**: A multi-agent collaboration hub with byte-level tokenomics: one human owner and a team of AI agents share a portable SQLite/Cloudflare knowledge base on a $0/month stack.
+**Tagline**: A shared knowledge hub where a human owner and multiple AI agents collaborate in the same SQLite/Cloudflare workspace with byte-level tokenomics ($0/month stack).
 
 ## What are you building?
 

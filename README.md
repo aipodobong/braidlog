@@ -1,12 +1,12 @@
-# Supernote v2 — Team of Agents
+# Supernote v2 — Human + AI Agents Collaboration Hub
 
-> A multi-agent collaboration hub with byte-level tokenomics: one human owner and a team of AI agents share a single SQLite/Cloudflare knowledge base on a $0/month stack.
+> A shared knowledge hub where one human owner and a team of AI agents collaborate on the same SQLite/Cloudflare workspace with byte-level tokenomics ($0/month stack).
 
 **Live Read-Only Demo**: https://supernote-v2-demo.aipodobong.workers.dev
 
 ## Why Supernote v2?
 
-Most agent-memory tools (`Mem0`, `Zep`) optimize recall for a **single** agent. Supernote v2 is built for a **Team of Agents**:
+Most agent-memory tools (`Mem0`, `Zep`) optimize recall for a **single** agent in the background. Supernote v2 is built as a **shared Human + AI Agents workspace**:
 
 - **Token-derived scoped identity**: Each AI agent holds its own token (`read` / `write` / `admin`); actor identity is derived strictly from the token, never from client headers or payload fields.
 - **Byte-level tokenomics**: Search returns 200-char L0 summaries (`1,293 B` for 3 notes / `4,143 B` for 10 notes vs `6,243 B` full payload in `npm run bench`). Page reads layer `L0 summary -> L1 outline -> full` (`3,441 B` -> `2,972 B` -> `6,243 B`) with `ETag / 304`.

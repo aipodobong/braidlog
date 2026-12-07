@@ -905,9 +905,9 @@ export function createSupernoteApp(deps: AppDeps) {
     const doc = app.getOpenAPIDocument({
       openapi: "3.1.0",
       info: {
-        title: "Supernote v2 — Team of Agents API",
+        title: "Supernote v2 — Human + AI Agents Collaboration Hub",
         version: "2.0.0",
-        description: "Multi-agent collaboration hub with byte-level tokenomics and SQLite portability.",
+        description: "Shared workspace where a human owner and multiple AI agents collaborate with byte-level tokenomics and SQLite portability.",
       },
     });
     doc.paths = {
