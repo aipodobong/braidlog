@@ -1,6 +1,7 @@
 import {
   ArrowLeft,
   BarChart3,
+  Check,
   ChevronDown,
   Download,
   Copy,
@@ -1137,13 +1138,13 @@ export function App() {
                 style={{ backgroundColor: "var(--surface)", borderColor: "var(--border)" }}
               >
                 <div
-                  className="mb-4 flex flex-wrap items-center justify-between gap-2 border-b pb-3"
+                  className="mb-4 flex items-center justify-between gap-2 border-b pb-3"
                   style={{ borderColor: "var(--border)" }}
                 >
-                  <span className="text-xs" style={{ color: "var(--muted)" }}>
+                  <span className="truncate text-xs" style={{ color: "var(--muted)" }}>
                     🤖 {detail.last_actor} · v{detail.version}
                   </span>
-                  <div className="flex flex-wrap gap-1.5">
+                  <div className="flex shrink-0 items-center gap-1.5">
                     <button
                       type="button"
                       onClick={() => {
@@ -1151,11 +1152,12 @@ export function App() {
                         setCopied(true);
                         window.setTimeout(() => setCopied(false), 1500);
                       }}
-                      className="stitch-btn h-8 px-2.5 text-xs"
+                      aria-label={copied ? t("note.copied") : t("note.copy")}
+                      title={copied ? t("note.copied") : t("note.copy")}
+                      className="stitch-btn h-9 w-9 justify-center p-0"
                       style={{ backgroundColor: "var(--surface-2)" }}
                     >
-                      <Copy className="size-3.5" />
-                      {copied ? t("note.copied") : t("note.copy")}
+                      {copied ? <Check className="size-4 text-emerald-400" /> : <Copy className="size-4" />}
                     </button>
                     <button
                       type="button"
@@ -1164,34 +1166,34 @@ export function App() {
                         setEditing((v) => !v);
                       }}
                       disabled={demoMode}
+                      aria-label={t("note.edit")}
                       title={demoMode ? t("note.editDemoNote") : t("note.edit")}
-                      className="stitch-btn h-8 px-2.5 text-xs disabled:cursor-not-allowed disabled:opacity-45"
+                      className="stitch-btn h-9 w-9 justify-center p-0 disabled:cursor-not-allowed disabled:opacity-45"
                       style={{ backgroundColor: "var(--surface-2)" }}
                     >
-                      <Pencil className="size-3.5" />
-                      {t("note.edit")}
+                      <Pencil className="size-4" />
                     </button>
                     <button
                       type="button"
                       onClick={handleInsight}
                       disabled={demoMode || insightLoading}
+                      aria-label={t("note.insightRun")}
                       title={demoMode ? t("note.insightDemoNote") : t("note.insightRun")}
-                      className="stitch-btn h-8 px-2.5 text-xs text-white disabled:opacity-50"
+                      className="stitch-btn h-9 w-9 justify-center p-0 text-white disabled:opacity-50"
                       style={{ backgroundColor: "var(--accent)" }}
                     >
-                      <Sparkles className="size-3.5" />
-                      {t("note.insightRun")}
+                      <Sparkles className="size-4" />
                     </button>
                     <button
                       type="button"
                       onClick={() => setDeleteOpen(true)}
                       disabled={demoMode}
+                      aria-label={t("note.delete")}
                       title={demoMode ? t("note.deleteDemoNote") : t("note.delete")}
-                      className="stitch-btn h-8 px-2.5 text-xs text-red-500 disabled:cursor-not-allowed disabled:opacity-45"
+                      className="stitch-btn h-9 w-9 justify-center p-0 text-red-500 disabled:cursor-not-allowed disabled:opacity-45"
                       style={{ backgroundColor: "var(--surface-2)" }}
                     >
-                      <Trash2 className="size-3.5" />
-                      {t("note.delete")}
+                      <Trash2 className="size-4" />
                     </button>
                   </div>
                 </div>
