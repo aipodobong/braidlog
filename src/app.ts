@@ -561,26 +561,41 @@ export function createSupernoteApp(deps: AppDeps) {
       if (tokens.length > 0) {
         const ftsExpr = tokens.map((t) => `"${t.replace(/"/g, '""')}"*`).join(" AND ");
         try {
-          const ftsRows = await deps.storage.query<Record<string, unknown>>(
-            `SELECT m.id, m.title, m.summary_l0, m.tags_json, m.version, m.last_actor, m.updated_at
-             FROM memos_fts f
-             JOIN memos m ON m.id = f.memo_id
-             WHERE memos_fts MATCH ? AND m.status = 'normal'
-             ORDER BY bm25(memos_fts)
-             LIMIT ? OFFSET ?`,
-            [ftsExpr, limit, offset],
-          );
-          if (ftsRows.length > 0) {
+          // The page query is LIMIT/OFFSET-bounded, so its row count is a page size —
+          // never the total. Count the whole match set in the same batch.
+          const [countRows, ftsRows] = (await deps.storage.batch([
+            {
+              sql: `SELECT COUNT(*) AS cnt
+                    FROM memos_fts f
+                    JOIN memos m ON m.id = f.memo_id
+                    WHERE memos_fts MATCH ? AND m.status = 'normal'`,
+              params: [ftsExpr],
+            },
+            {
+              sql: `SELECT m.id, m.title, m.summary_l0, m.tags_json, m.version, m.last_actor, m.updated_at
+                    FROM memos_fts f
+                    JOIN memos m ON m.id = f.memo_id
+                    WHERE memos_fts MATCH ? AND m.status = 'normal'
+                    ORDER BY bm25(memos_fts)
+                    LIMIT ? OFFSET ?`,
+              params: [ftsExpr, limit, offset],
+            },
+          ])) as [Array<{ cnt: number }>, Array<Record<string, unknown>>];
+          const ftsTotal = countRows[0]?.cnt ?? 0;
+          // Keep mode=fts even when this page is past the last hit (offset > total):
+          // a non-zero total must not fall through to the LIKE/vector fallbacks.
+          if (ftsTotal > 0) {
             items = ftsRows;
-            total = ftsRows.length;
+            total = ftsTotal;
             mode = "fts";
           }
         } catch {
-          // fallback to instr()
+          // FTS5 table/module absent: fall back to instr()
         }
       }
 
-      if (items.length === 0 && tokens.length > 0) {
+      // LIKE fallback stays unfiltered only while nothing matched at all.
+      if (total === 0 && tokens.length > 0) {
         const where = tokens.map(() => "(instr(lower(content), lower(?)) > 0 OR instr(lower(title), lower(?)) > 0)").join(" AND ");
         const params = tokens.flatMap((t) => [t, t]);
         const [cntRows, listRows] = (await deps.storage.batch([
@@ -594,36 +609,55 @@ export function createSupernoteApp(deps: AppDeps) {
         total = cntRows[0]?.cnt ?? 0;
       }
 
-      // Step 2: VectorAdapter fallback (only when initial page offset=0 has no matches)
-      if (items.length === 0 && offset === 0 && total === 0 && deps.vector) {
-        const matches = await deps.vector.search(q, limit).catch(() => []);
-        if (matches.length > 0) {
-          const ids = matches.map((m) => m.id);
+      // Step 2: VectorAdapter fallback, paged in vector-score order (only when keyword search found nothing).
+      if (total === 0 && deps.vector) {
+        const topK = Math.min(limit + offset, 50);
+        const matches = await deps.vector.search(q, topK).catch(() => []);
+        const seen = new Set<string>();
+        const ranked = [...matches]
+          .sort((a, b) => b.score - a.score)
+          .filter((m) => (seen.has(m.id) ? false : (seen.add(m.id), true)));
+        if (ranked.length > 0) {
+          const ids = ranked.map((m) => m.id);
           const ph = ids.map(() => "?").join(",");
-          items = await deps.storage.query<Record<string, unknown>>(
+          const rows = await deps.storage.query<Record<string, unknown>>(
             `SELECT id, title, summary_l0, tags_json, version, last_actor, updated_at FROM memos WHERE status = 'normal' AND id IN (${ph})`,
             ids,
           );
-          total = items.length;
-          mode = "semantic";
+          // `IN (...)` rows come back in table order: re-apply score order, then page.
+          const byId = new Map(rows.map((row) => [String(row.id), row]));
+          const ordered = ids
+            .map((id) => byId.get(id))
+            .filter((row): row is Record<string, unknown> => Boolean(row));
+          total = ordered.length;
+          if (total > 0) {
+            items = ordered.slice(offset, offset + limit);
+            mode = "semantic";
+          }
         }
       }
 
-      // Step 3: AI synonym expansion OR fallback (only when initial page offset=0 has no matches)
+      // Step 3: AI synonym expansion — counted and paged, and valid at any offset when nothing else matched.
       let expansionInfo: { source: string; used_today: number; daily_cap: number } | null = null;
-      if (items.length === 0 && offset === 0 && total === 0 && deps.ai) {
+      if (total === 0 && deps.ai) {
         const expansion = await expandQueryCached(q);
         expansionInfo = { source: expansion.source, used_today: expansion.used_today, daily_cap: expansion.daily_cap };
         const synonyms = expansion.keywords;
         if (synonyms.length > 0) {
           const where = synonyms.map(() => "(instr(lower(content), lower(?)) > 0 OR instr(lower(title), lower(?)) > 0)").join(" OR ");
           const params = synonyms.flatMap((s) => [s, s]);
-          items = await deps.storage.query<Record<string, unknown>>(
-            `SELECT id, title, summary_l0, tags_json, version, last_actor, updated_at FROM memos WHERE status = 'normal' AND (${where}) ORDER BY updated_at DESC LIMIT ?`,
-            [...params, limit],
-          );
-          total = items.length;
-          mode = "semantic";
+          const [countRows, rows] = (await deps.storage.batch([
+            { sql: `SELECT COUNT(*) AS cnt FROM memos WHERE status = 'normal' AND (${where})`, params },
+            {
+              sql: `SELECT id, title, summary_l0, tags_json, version, last_actor, updated_at FROM memos WHERE status = 'normal' AND (${where}) ORDER BY updated_at DESC LIMIT ? OFFSET ?`,
+              params: [...params, limit, offset],
+            },
+          ])) as [Array<{ cnt: number }>, Array<Record<string, unknown>>];
+          total = countRows[0]?.cnt ?? 0;
+          if (total > 0) {
+            items = rows;
+            mode = "semantic";
+          }
         }
       }
 

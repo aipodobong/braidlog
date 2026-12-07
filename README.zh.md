@@ -304,7 +304,7 @@ npm run dev:demo  # 带演示数据的只读实例 → http://localhost:8787
 npm run typecheck
 npm run build:server
 npm --prefix web install && npm --prefix web run build
-npm test          # 43/43 契约测试（tests/contract.test.ts）
+npm test          # 46/46 契约测试（tests/contract.test.ts）
 npm run bench
 ```
 

@@ -5,14 +5,18 @@ import { describe, expect, it } from "vitest";
 import { createSupernoteApp } from "../src/app.js";
 import { LocalFsBlobAdapter } from "../src/storage/local-blob-adapter.js";
 import { NodeSqliteAdapter } from "../src/storage/sqlite-adapter.js";
+import type { VectorAdapter } from "../src/storage/adapter.js";
 import { createTranslator } from "../web/src/i18n.js";
 
 const initSql = readFileSync(new URL("../migrations/0001_init.sql", import.meta.url), "utf8");
+const ftsSql = readFileSync(new URL("../migrations/0002_fts5.sql", import.meta.url), "utf8");
 
-function setupTestApp(opts?: { readOnlyDemo?: boolean; storage?: NodeSqliteAdapter }) {
+function setupTestApp(opts?: { readOnlyDemo?: boolean; storage?: NodeSqliteAdapter; fts?: boolean; vector?: VectorAdapter }) {
   const storage = opts?.storage ?? new NodeSqliteAdapter(":memory:", initSql);
+  if (opts?.fts) storage.execRaw(ftsSql);
   const app = createSupernoteApp({
     storage,
+    vector: opts?.vector,
     buildSha: "test-sha",
     readOnlyDemo: opts?.readOnlyDemo,
     bootstrapTokens: {
@@ -36,7 +40,7 @@ const asJson = (r: Response) => r.json() as Promise<any>;
 const H_WRITE = { Authorization: "Bearer tok-write", "Content-Type": "application/json", "X-Agent-Id": "rina-main" };
 const H_READ = { Authorization: "Bearer tok-read", "X-Agent-Id": "muse" };
 
-describe("Braidlog Contract Suite (43 checks)", () => {
+describe("Braidlog Contract Suite (46 checks)", () => {
   it("1. Health & OpenAPI & 20-line Agent Guide", async () => {
     const { app } = setupTestApp();
     const h = await app.request("/api/v1/health");
@@ -1250,5 +1254,107 @@ describe("READ_ONLY_DEMO public read access (5 checks)", () => {
     const res = await demo.request("/api/v1/query", { headers: { Authorization: "Bearer not-a-real-token" } });
     expect(res.status).toBe(401);
     expect(await res.text()).toBe("ERR|unauthorized");
+  });
+});
+
+describe("Query search regressions (3 checks)", () => {
+  const ingest = (app: ReturnType<typeof setupTestApp>["app"], content: string) =>
+    app.request("/api/v1/ingest", {
+      method: "POST",
+      headers: H_WRITE,
+      body: JSON.stringify({ content }),
+    });
+
+  it("44. FTS: total counts every match and a page past the end stays mode=fts", async () => {
+    const { app } = setupTestApp({ fts: true });
+    for (let i = 1; i <= 5; i++) {
+      expect((await ingest(app, `# Quokka Note ${i}\n\nquokka sighting number ${i}`)).status).toBe(201);
+    }
+
+    const first = await asJson(await app.request("/api/v1/query?q=quokka&limit=2", { headers: H_READ }));
+    expect(first.mode).toBe("fts");
+    expect(first.total).toBe(5);
+    expect(first.items.length).toBe(2);
+
+    const second = await asJson(await app.request("/api/v1/query?q=quokka&limit=2&offset=2", { headers: H_READ }));
+    expect(second.mode).toBe("fts");
+    expect(second.total).toBe(5);
+    expect(second.items.length).toBe(2);
+    const firstIds = first.items.map((item: { id: string }) => item.id);
+    const secondIds = second.items.map((item: { id: string }) => item.id);
+    expect(firstIds.some((id: string) => secondIds.includes(id))).toBe(false);
+
+    const third = await asJson(await app.request("/api/v1/query?q=quokka&limit=2&offset=4", { headers: H_READ }));
+    expect(third.total).toBe(5);
+    expect(third.items.length).toBe(1);
+
+    // Offset past the last hit must report the real total, not fall through to a fallback.
+    const past = await asJson(await app.request("/api/v1/query?q=quokka&limit=2&offset=8", { headers: H_READ }));
+    expect(past.mode).toBe("fts");
+    expect(past.total).toBe(5);
+    expect(past.items.length).toBe(0);
+  });
+
+  it("45. Vector fallback keeps score order, skips trashed hits and pages without overlap", async () => {
+    const { app: writer, storage } = setupTestApp();
+    const ids: string[] = [];
+    for (const title of ["Alpha", "Bravo", "Charlie", "Delta"]) {
+      const created = await asJson(await ingest(writer, `# ${title}\n\nbody without the query token`));
+      ids.push(created.id);
+      // No FTS triggers in this storage: the LIKE scan only.
+    }
+    await storage.execute("UPDATE memos SET status = 'trashed' WHERE id = ?", [ids[3]]);
+
+    // Deliberately return hits out of order; Delta's high score must still be filtered (trashed).
+    const hits = [
+      { id: ids[1], score: 0.55 },
+      { id: ids[3], score: 0.99 },
+      { id: ids[0], score: 0.72 },
+      { id: ids[2], score: 0.91 },
+      { id: ids[0], score: 0.72 },
+    ];
+    const vector: VectorAdapter = {
+      async upsert() {},
+      async delete() {},
+      async search() {
+        return hits;
+      },
+    };
+    const semantic = createSupernoteApp({
+      storage,
+      vector,
+      buildSha: "test-sha",
+      bootstrapTokens: { "tok-read": { agentId: "muse", role: "read" } },
+    });
+
+    const page1 = await asJson(await semantic.request("/api/v1/query?q=zephyr&limit=2", { headers: H_READ }));
+    expect(page1.mode).toBe("semantic");
+    expect(page1.total).toBe(3);
+    expect(page1.items.map((i: { id: string }) => i.id)).toEqual([ids[2], ids[0]]);
+
+    const page2 = await asJson(await semantic.request("/api/v1/query?q=zephyr&limit=2&offset=2", { headers: H_READ }));
+    expect(page2.mode).toBe("semantic");
+    expect(page2.total).toBe(3);
+    expect(page2.items.map((i: { id: string }) => i.id)).toEqual([ids[1]]);
+  });
+
+  it("46. AI synonym expansion reports the true total and pages at offset > 0", async () => {
+    const { app } = setupTestApp();
+    for (let i = 1; i <= 3; i++) {
+      expect((await ingest(app, `# Auction Result ${i}\n\nEV 유찰 기록 ${i}`)).status).toBe(201);
+    }
+
+    const query = `/api/v1/query?q=${encodeURIComponent("경매에서 안팔림")}&limit=2`;
+    const page1 = await asJson(await app.request(query, { headers: H_READ }));
+    expect(page1.mode).toBe("semantic");
+    expect(page1.total).toBe(3);
+    expect(page1.items.length).toBe(2);
+
+    const page2 = await asJson(await app.request(`${query}&offset=2`, { headers: H_READ }));
+    expect(page2.mode).toBe("semantic");
+    expect(page2.total).toBe(3);
+    expect(page2.items.length).toBe(1);
+    const ids = new Set(page1.items.map((i: { id: string }) => i.id));
+    for (const item of page2.items) expect(ids.has(item.id)).toBe(false);
   });
 });
