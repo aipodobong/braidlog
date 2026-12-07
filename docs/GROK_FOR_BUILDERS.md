@@ -1,7 +1,7 @@
 # Grok for Builders — Application Draft
 
 **Project name**: Braidlog — Shared Living Memory for Humans & AI Agents (브레이드로그)  
-**GitHub URL**: https://github.com/aipodobong/supernote-v2 (the project is Braidlog; the repo name is pending its rename to `braidlog`)  
+**GitHub URL**: https://github.com/aipodobong/braidlog (the project is Braidlog; the repo name is pending its rename to `braidlog`)  
 **Live Demo URL**: https://braidlog-demo.aipodobong.workers.dev (public read-only instance)  
 **Tagline**: Where human insight and AI agents' memories braid into one living log — a shared SQLite/Cloudflare workspace with byte-level tokenomics ($0/month stack).
 

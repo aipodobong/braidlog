@@ -3,7 +3,7 @@
 > **브레이드로그** — 인간의 통찰과 AI의 기억을 한 가닥씩 엮어 만든, 살아 있는 기록.
 
 **Live Read-Only Demo**: https://braidlog-demo.aipodobong.workers.dev
-**Repository**: https://github.com/aipodobong/supernote-v2 (the project is Braidlog; the repo name is pending its rename to `braidlog`)
+**Repository**: https://github.com/aipodobong/braidlog
 
 ## Why Braidlog?
 
