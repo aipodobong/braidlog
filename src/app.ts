@@ -292,7 +292,7 @@ export function createSupernoteApp(deps: AppDeps) {
       let mode = "keyword";
 
       if (tokens.length > 0) {
-        const ftsExpr = tokens.map((t) => `"${t}"*`).join(" AND ");
+        const ftsExpr = tokens.map((t) => `"${t.replace(/"/g, '""')}"*`).join(" AND ");
         try {
           const ftsRows = await deps.storage.query<Record<string, unknown>>(
             `SELECT m.id, m.title, m.summary_l0, m.tags_json, m.version, m.last_actor, m.updated_at
@@ -752,8 +752,8 @@ export function createSupernoteApp(deps: AppDeps) {
         for (const e of body.edges) {
           if (!e?.src || !e?.rel || !e?.dst) continue;
           const dup = await deps.storage.first(
-            "SELECT id FROM edges WHERE src_id = ? AND rel = ? AND dst_id = ? AND COALESCE(memo_id, '') = COALESCE(?, '') AND COALESCE(valid_from, '') = COALESCE(?, '')",
-            [e.src, e.rel, e.dst, e.memo_id ?? null, e.valid_from ?? null],
+            "SELECT id FROM edges WHERE src_id = ? AND rel = ? AND dst_id = ? AND COALESCE(memo_id, '') = COALESCE(?, '') AND COALESCE(valid_from, '') = COALESCE(?, '') AND COALESCE(valid_until, '') = COALESCE(?, '')",
+            [e.src, e.rel, e.dst, e.memo_id ?? null, e.valid_from ?? null, e.valid_until ?? null],
           );
           if (dup) continue;
           await deps.storage.execute(
@@ -810,6 +810,10 @@ export function createSupernoteApp(deps: AppDeps) {
     app.post(`${prefix}/mcp`, async (c) => {
       const authErr = await authenticate(c, false);
       if (authErr) return authErr;
+      const mcpLen = Number(c.req.header("content-length") ?? "0");
+      if (Number.isFinite(mcpLen) && mcpLen > 1_048_576) {
+        return c.text("ERR|mcp_payload_too_large", 413);
+      }
       const rawMcp = await c.req.text();
       if (new TextEncoder().encode(rawMcp).byteLength > 1_048_576) {
         return c.text("ERR|mcp_payload_too_large", 413);

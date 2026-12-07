@@ -75,7 +75,10 @@ while (true) {
 
     const gr = await fetch(`${v1Url}/api/graph/${id}`, {
       headers: { Authorization: `Bearer ${v1Token}` },
-    }).catch(() => null);
+    }).catch((err) => {
+      console.warn(`[migrate] graph fetch failed for ${id}:`, err?.message ?? err);
+      return null;
+    });
     if (gr?.ok) {
       const gd = await gr.json();
       for (const e of gd.edges ?? []) {

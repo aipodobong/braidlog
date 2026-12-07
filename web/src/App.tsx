@@ -73,6 +73,8 @@ export function App() {
   const [dragX, setDragX] = useState(0);
   const [dragging, setDragging] = useState(false);
   const swipeRef = useRef<{ x: number; y: number; active: boolean | null }>({ x: 0, y: 0, active: null });
+  const detailReqRef = useRef(0);
+  const drawerTimerRef = useRef<number | null>(null);
 
   // Outline resizer on desktop
   const [outlineWidth, setOutlineWidth] = useState<number>(() => Number(localStorage.getItem("sn2.outlineW")) || 240);
@@ -182,13 +184,15 @@ export function App() {
     if (window.location.pathname !== `/memo/${encodeURIComponent(id)}`) {
       window.history.pushState({ memoId: id }, "", `/memo/${encodeURIComponent(id)}`);
     }
+    const reqId = ++detailReqRef.current;
     setSelectedId(id);
     setInsightMd("");
     const res = await fetch(`/api/v1/pages/${id}`, { headers: authHeaders() });
-    if (res.ok) setDetail(await res.json());
+    if (res.ok && detailReqRef.current === reqId) setDetail(await res.json());
   };
 
   const closeDetail = () => {
+    detailReqRef.current++;
     if (window.history.state?.memoId) {
       window.history.back();
     } else {
@@ -296,7 +300,7 @@ export function App() {
           <button
             type="button"
             onClick={() => {
-              setSelectedId(null);
+              if (selectedId) closeDetail();
               void loadList("");
             }}
             className="flex items-center gap-2 rounded-lg px-3 py-2 text-left hover:opacity-80"
