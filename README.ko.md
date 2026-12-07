@@ -1,4 +1,6 @@
-[English](README.md) | **한국어**
+[English](README.md) | **한국어** | [日本語](README.ja.md) | [中文](README.zh.md)
+
+> **안내**: [README.md](README.md)(영문판)가 정본이며, 내용이 다르면 영문판이 우선합니다.
 
 # Braidlog (브레이드로그) — 인간과 AI 에이전트가 함께 쓰는 살아 있는 기억 허브
 
