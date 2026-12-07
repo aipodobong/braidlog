@@ -1,5 +1,6 @@
 import {
   ArrowLeft,
+  BarChart3,
   Bot,
   Copy,
   Download,
@@ -11,6 +12,7 @@ import {
   Sparkles,
   Trash2,
   Upload,
+  X,
 } from "lucide-react";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { createTranslator, type Locale } from "./i18n";
@@ -368,10 +370,8 @@ export function App() {
             onClick={() => setDrawerOpen(false)}
           />
           <div
-            className="relative z-10 flex h-full w-72 flex-col border-r p-4 shadow-xl"
+            className="stitch-sidebar relative z-10 flex h-full w-72 flex-col border-r p-4 shadow-xl"
             style={{
-              backgroundColor: "var(--surface)",
-              borderColor: "var(--border)",
               transform: dragX !== 0 ? `translateX(${dragX}px)` : undefined,
               transition: dragging ? "none" : "transform 220ms cubic-bezier(0.22, 1, 0.36, 1)",
             }}
@@ -407,28 +407,55 @@ export function App() {
               setDragX(0);
             }}
           >
-            <div className="mb-4 text-base font-bold">{t("app.title")}</div>
-            <button
-              type="button"
-              onClick={() => {
-                setSelectedId(null);
-                setDrawerOpen(false);
-              }}
-              className="rounded-lg px-3 py-2 text-left text-sm"
-              style={{ backgroundColor: "var(--surface-2)" }}
-            >
-              {t("nav.notes")}
-            </button>
-            <button
-              type="button"
-              onClick={() => {
-                setDrawerOpen(false);
-                setImportOpen(true);
-              }}
-              className="mt-1 rounded-lg px-3 py-2 text-left text-sm"
-            >
-              {t("nav.import")}
-            </button>
+            <div className="mb-4 flex items-center justify-between">
+              <div className="flex items-center gap-2">
+                <span className="stitch-badge-bar" />
+                <span className="text-base font-bold">{t("app.title")}</span>
+              </div>
+              <button
+                type="button"
+                aria-label="Close menu"
+                onClick={() => setDrawerOpen(false)}
+                className="stitch-btn h-8 w-8 hover:opacity-80"
+              >
+                <X className="size-4" />
+              </button>
+            </div>
+            <nav className="flex flex-col gap-1">
+              <button
+                type="button"
+                onClick={() => {
+                  if (selectedId) closeDetail();
+                  void loadList("");
+                  setDrawerOpen(false);
+                }}
+                className={`stitch-btn justify-start px-3 py-2 text-left ${!selectedId ? "stitch-accent-soft" : "hover:opacity-80"}`}
+              >
+                <List className="size-4" /> {t("nav.notes")}
+              </button>
+              <button
+                type="button"
+                onClick={async () => {
+                  setDrawerOpen(false);
+                  const r = await fetch("/api/v1/agent/stats", { headers: authHeaders() });
+                  if (r.ok) setStatsRows((await r.json()).agents ?? []);
+                  setStatsOpen(true);
+                }}
+                className="stitch-btn justify-start px-3 py-2 text-left hover:opacity-80"
+              >
+                <BarChart3 className="size-4" /> {t("nav.stats")}
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setDrawerOpen(false);
+                  setImportOpen(true);
+                }}
+                className="stitch-btn justify-start px-3 py-2 text-left hover:opacity-80"
+              >
+                <Upload className="size-4" /> {t("nav.import")}
+              </button>
+            </nav>
             <div className="mt-auto pt-3">
               <input
                 type="password"
@@ -449,22 +476,25 @@ export function App() {
       {/* Main Column */}
       <div className="flex min-w-0 flex-1 flex-col">
         <header
-          className="flex h-12 shrink-0 items-center justify-between border-b px-4"
+          className="flex h-14 shrink-0 items-center justify-between gap-2 border-b px-4"
           style={{ backgroundColor: "var(--bg)", borderColor: "var(--border)" }}
         >
-          <div className="flex min-w-0 items-center gap-2">
-            <button type="button" onClick={() => setDrawerOpen(true)} className="p-1.5 md:hidden">
+          <div className="flex min-w-0 items-center gap-2.5">
+            <button
+              type="button"
+              aria-label="Open menu"
+              onClick={() => setDrawerOpen(true)}
+              className="stitch-btn h-9 w-9 md:hidden"
+              style={{ backgroundColor: "var(--surface-2)" }}
+            >
               <Menu className="size-4" />
             </button>
-            <span
-              className="inline-block h-4 w-2.5 shrink-0 rounded-sm"
-              style={{ backgroundColor: "var(--badge)" }}
-            />
+            <span className="stitch-badge-bar" />
             {selectedId && detail ? (
               <button
                 type="button"
                 onClick={closeDetail}
-                className="flex items-center gap-1 truncate text-sm font-semibold"
+                className="stitch-btn h-9 min-w-0 px-2 font-semibold"
               >
                 <ArrowLeft className="size-4 shrink-0" />
                 <span className="truncate">{detail.title}</span>
@@ -474,55 +504,70 @@ export function App() {
             )}
           </div>
 
-          <div className="flex items-center gap-1.5">
+          <div className="flex items-center gap-2">
             {!selectedId && (
-              <div className="flex rounded-lg border p-0.5" style={{ borderColor: "var(--border)" }}>
+              <div
+                className="flex items-center gap-1 rounded-[10px] border p-1"
+                style={{ backgroundColor: "var(--surface)", borderColor: "var(--border)" }}
+                role="group"
+                aria-label="View mode"
+              >
                 <button
                   type="button"
+                  aria-pressed={viewMode === "list"}
                   onClick={() => {
                     setViewMode("list");
                     localStorage.setItem("sn2.view", "list");
                   }}
-                  className="rounded px-2 py-1 text-xs"
-                  style={viewMode === "list" ? { backgroundColor: "var(--surface-2)" } : undefined}
+                  className={`stitch-btn h-8 px-2.5 sm:px-3 ${
+                    viewMode === "list"
+                      ? "stitch-accent-soft"
+                      : "text-[var(--muted)] hover:opacity-80"
+                  }`}
                 >
-                  <List className="size-3.5" />
+                  <List className="size-4" />
+                  <span className="hidden sm:inline">{t("view.list")}</span>
                 </button>
                 <button
                   type="button"
+                  aria-pressed={viewMode === "gallery"}
                   onClick={() => {
                     setViewMode("gallery");
                     localStorage.setItem("sn2.view", "gallery");
                   }}
-                  className="rounded px-2 py-1 text-xs"
-                  style={viewMode === "gallery" ? { backgroundColor: "var(--surface-2)" } : undefined}
+                  className={`stitch-btn h-8 px-2.5 sm:px-3 ${
+                    viewMode === "gallery"
+                      ? "stitch-accent-soft"
+                      : "text-[var(--muted)] hover:opacity-80"
+                  }`}
                 >
-                  <LayoutGrid className="size-3.5" />
+                  <LayoutGrid className="size-4" />
+                  <span className="hidden sm:inline">{t("view.gallery")}</span>
                 </button>
               </div>
             )}
             <button
               type="button"
               onClick={() => setLocale(locale === "ko" ? "en" : "ko")}
-              className="rounded-lg px-2 py-1 text-xs font-medium"
-              style={{ backgroundColor: "var(--surface-2)" }}
+              className="stitch-btn h-8 px-2.5 border"
+              style={{ backgroundColor: "var(--surface)", borderColor: "var(--border)" }}
             >
-              <Globe className="inline size-3.5 mr-1" />
-              {locale.toUpperCase()}
+              <Globe className="size-4" />
+              <span>{locale.toUpperCase()}</span>
             </button>
             <div className="relative">
               <button
                 type="button"
+                aria-label="Theme"
                 onClick={() => setThemeMenuOpen((v) => !v)}
-                className="rounded-lg p-1.5"
-                style={{ backgroundColor: "var(--surface-2)" }}
+                className="stitch-btn h-8 w-8 border"
+                style={{ backgroundColor: "var(--surface)", borderColor: "var(--border)" }}
               >
                 <Palette className="size-4" />
               </button>
               {themeMenuOpen && (
                 <div
-                  className="absolute right-0 top-9 z-40 w-44 rounded-xl border p-1.5 shadow-lg"
-                  style={{ backgroundColor: "var(--surface)", borderColor: "var(--border)" }}
+                  className="stitch-card absolute right-0 top-full z-40 mt-1.5 w-48 p-1.5 shadow-lg"
                 >
                   {THEMES.map((th) => (
                     <button
@@ -532,8 +577,9 @@ export function App() {
                         setTheme(th.id);
                         setThemeMenuOpen(false);
                       }}
-                      className="block w-full rounded-lg px-2.5 py-1.5 text-left text-xs hover:opacity-80"
-                      style={theme === th.id ? { backgroundColor: "var(--surface-2)", fontWeight: 600 } : undefined}
+                      className={`stitch-btn w-full justify-start px-2.5 py-1.5 text-left ${
+                        theme === th.id ? "stitch-accent-soft" : "hover:opacity-80"
+                      }`}
                     >
                       {th.label}
                     </button>
@@ -570,10 +616,7 @@ export function App() {
               </div>
 
               {/* Composer */}
-              <div
-                className="rounded-lg border p-3"
-                style={{ backgroundColor: "var(--surface)", borderColor: "var(--border)" }}
-              >
+              <div className="stitch-card p-3.5">
                 <textarea
                   rows={3}
                   value={draft}
@@ -586,7 +629,7 @@ export function App() {
                     type="button"
                     disabled={submitting}
                     onClick={handleCreate}
-                    className="rounded px-3 py-1.5 text-[13px] font-medium text-white"
+                    className="stitch-btn h-8 px-3.5 text-white"
                     style={{ backgroundColor: "var(--accent)" }}
                   >
                     {t("composer.submit")}
@@ -606,13 +649,12 @@ export function App() {
                   <article
                     key={item.id}
                     onClick={() => void openDetail(item.id)}
-                    className="cursor-pointer rounded-lg border p-3.5 transition hover:opacity-90"
-                    style={{ backgroundColor: "var(--surface)", borderColor: "var(--border)" }}
+                    className="stitch-card cursor-pointer p-3.5 transition hover:opacity-90"
                   >
                     <div className="mb-1.5 flex items-center justify-between gap-2">
                       <h3 className="truncate text-[14px] font-semibold">{item.title}</h3>
                       <span
-                        className="shrink-0 rounded-full px-2 py-0.5 text-[11px] font-medium tabular-nums"
+                        className="stitch-tabular shrink-0 rounded-full px-2 py-0.5 text-[11px] font-medium"
                         style={{ backgroundColor: "var(--accent-soft)", color: "var(--accent-soft-text)" }}
                       >
                         🤖 {item.last_actor} · v{item.version}
