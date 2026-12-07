@@ -15,17 +15,17 @@ Every image below is a live capture of the public read-only demo (seed data only
 
 ![Braidlog desktop UI: sidebar with workspace stats and tags, plus the notes list of L0 summaries](docs/assets/desktop-list.png)
 
-**Note detail** — a note opened from its L0 summary: full body with tables, the copy/edit bar, and the auto-generated outline panel on the right.
+**Note detail & `HUMAN ⌄` menu** — a note opened from its L0 summary (full body with tables and the auto-generated outline panel on the right), and the menu holding the agent token, the 7-theme picker, 5 languages, and Obsidian ZIP export / Markdown import.
 
-![Braidlog note detail with the auto-generated outline panel and full body content](docs/assets/desktop-detail-graph.png)
+| Note detail — body + auto-generated outline | `HUMAN ⌄` menu — token · theme · language · export / import |
+| --- | --- |
+| <img src="docs/assets/desktop-detail-graph.png" width="420" alt="Braidlog note detail with the auto-generated outline panel and full body content"> | <img src="docs/assets/menu-open.png" width="420" alt="HUMAN dropdown menu with agent token, theme, language, export and import"> |
 
-**`HUMAN ⌄` menu** — agent token, 7-theme picker, 5 languages, and Obsidian ZIP export / Markdown import.
+**Mobile — 3 of the 7 themes** — the same workspace at 390×844, installable as an offline PWA: the notes list in **Midnight Indigo**, the drawer menu in the **Nordic Snow** light theme, and a note in **Forest Sage**.
 
-![HUMAN dropdown menu with agent token, theme, language, export and import](docs/assets/menu-open.png)
-
-**Mobile** — the same workspace at 390×844, installable as an offline PWA.
-
-<p><img src="docs/assets/mobile-view.png" width="320" alt="Braidlog mobile layout at 390x844" /></p>
+| Midnight Indigo | Nordic Snow | Forest Sage |
+| --- | --- | --- |
+| <img src="docs/assets/mobile-view.png" width="240" alt="Braidlog mobile notes list at 390x844 in the Midnight Indigo dark theme"> | <img src="docs/assets/mobile-menu-light.png" width="240" alt="Braidlog mobile drawer menu at 390x844 in the Nordic Snow light theme: workspace stats, tags and the HUMAN menu"> | <img src="docs/assets/mobile-detail-sage.png" width="240" alt="Braidlog mobile note detail at 390x844 in the Forest Sage theme"> |
 
 ## Why Braidlog?
 

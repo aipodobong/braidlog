@@ -19,17 +19,17 @@
 
 ![Braidlog 桌面界面：带工作区统计与标签的侧边栏，以及 L0 摘要笔记列表](docs/assets/desktop-list.png)
 
-**笔记详情** —— 从 L0 摘要打开的一篇笔记：带表格的完整正文、复制/编辑工具条，以及右侧自动生成的大纲面板。
+**笔记详情 & `HUMAN ⌄` 菜单** —— 从 L0 摘要打开的一篇笔记（带表格的完整正文、复制/编辑工具条，以及右侧自动生成的大纲面板），以及汇集智能体令牌、7 种主题、5 种语言和 Obsidian ZIP 导出 / Markdown 导入的菜单。
 
-![Braidlog 笔记详情：右侧自动生成的大纲面板与完整正文](docs/assets/desktop-detail-graph.png)
+| 笔记详情 —— 正文 + 自动生成大纲 | `HUMAN ⌄` 菜单 —— 令牌 · 主题 · 语言 · 导出/导入 |
+| --- | --- |
+| <img src="docs/assets/desktop-detail-graph.png" width="420" alt="Braidlog 笔记详情：右侧自动生成的大纲面板与完整正文"> | <img src="docs/assets/menu-open.png" width="420" alt="HUMAN 下拉菜单：智能体令牌、主题、语言、导出与导入"> |
 
-**`HUMAN ⌄` 菜单** —— 智能体令牌、7 种主题、5 种语言，以及 Obsidian ZIP 导出 / Markdown 导入。
+**移动端 —— 7 种主题中的 3 种** —— 同一工作区在 390×844 下的显示，可作为离线 PWA 安装：**午夜靛蓝（Midnight Indigo）**的笔记列表、**北欧雪（Nordic Snow）**浅色主题的抽屉菜单，以及**森林鼠尾草（Forest Sage）**主题的笔记详情。
 
-![HUMAN 下拉菜单：智能体令牌、主题、语言、导出与导入](docs/assets/menu-open.png)
-
-**移动端** —— 同一工作区在 390×844 下的显示，可作为离线 PWA 安装。
-
-<p><img src="docs/assets/mobile-view.png" width="320" alt="Braidlog 移动端界面（390x844）" /></p>
+| 午夜靛蓝 | 北欧雪 | 森林鼠尾草 |
+| --- | --- | --- |
+| <img src="docs/assets/mobile-view.png" width="240" alt="Braidlog 移动端笔记列表（390x844，午夜靛蓝深色主题）"> | <img src="docs/assets/mobile-menu-light.png" width="240" alt="Braidlog 移动端抽屉菜单（390x844，北欧雪浅色主题）：工作区统计、标签与 HUMAN 菜单"> | <img src="docs/assets/mobile-detail-sage.png" width="240" alt="Braidlog 移动端笔记详情（390x844，森林鼠尾草主题）"> |
 
 ## 为什么叫 Braidlog？
 

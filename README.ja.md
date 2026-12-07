@@ -19,17 +19,17 @@
 
 ![Braidlog デスクトップ画面: ワークスペース統計とタグのサイドバー、L0 サマリーのノート一覧](docs/assets/desktop-list.png)
 
-**ノート詳細** — L0 サマリーから開いた 1 件のノート。表を含む本文、コピー・編集バー、右側の自動生成アウトラインパネル。
+**ノート詳細 & `HUMAN ⌄` メニュー** — L0 サマリーから開いた 1 件のノート（表を含む本文、コピー・編集バー、右側の自動生成アウトラインパネル）と、エージェントトークン・7 テーマ・5 言語・Obsidian ZIP エクスポート / Markdown インポートをまとめたメニュー。
 
-![Braidlog ノート詳細画面: 右側の自動生成アウトラインパネルと本文](docs/assets/desktop-detail-graph.png)
+| ノート詳細 — 本文 + 自動生成アウトライン | `HUMAN ⌄` メニュー — トークン · テーマ · 言語 · エクスポート / インポート |
+| --- | --- |
+| <img src="docs/assets/desktop-detail-graph.png" width="420" alt="Braidlog ノート詳細画面: 右側の自動生成アウトラインパネルと本文"> | <img src="docs/assets/menu-open.png" width="420" alt="HUMAN ドロップダウンメニュー: エージェントトークン、テーマ、言語、エクスポート / インポート"> |
 
-**`HUMAN ⌄` メニュー** — エージェントトークン、7 テーマ、5 言語、Obsidian ZIP エクスポート / Markdown インポート。
+**モバイル — 7 テーマのうち 3 種** — 同じワークスペースを 390×844 で。オフライン PWA としてインストール可能。**ミッドナイトインディゴ**のノート一覧、**ノルディックスノー**（ライトテーマ）のドロワーメニュー、**フォレストセージ**のノート詳細。
 
-![HUMAN ドロップダウンメニュー: エージェントトークン、テーマ、言語、エクスポート / インポート](docs/assets/menu-open.png)
-
-**モバイル** — 同じワークスペースを 390×844 で。オフライン PWA としてインストール可能。
-
-<p><img src="docs/assets/mobile-view.png" width="320" alt="Braidlog のモバイル画面（390x844）" /></p>
+| ミッドナイトインディゴ | ノルディックスノー | フォレストセージ |
+| --- | --- | --- |
+| <img src="docs/assets/mobile-view.png" width="240" alt="Braidlog モバイルのノート一覧（390x844、ミッドナイトインディゴのダークテーマ）"> | <img src="docs/assets/mobile-menu-light.png" width="240" alt="Braidlog モバイルのドロワーメニュー（390x844、ノルディックスノーのライトテーマ）: ワークスペース統計、タグ、HUMAN メニュー"> | <img src="docs/assets/mobile-detail-sage.png" width="240" alt="Braidlog モバイルのノート詳細（390x844、フォレストセージのテーマ）"> |
 
 ## なぜ Braidlog（ブレイドロッグ）なのか？
 
