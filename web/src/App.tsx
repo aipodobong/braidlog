@@ -700,14 +700,16 @@ export function App() {
         >
           <div className="flex min-w-0 items-center gap-1">
             {!selectedId && (
-              <button
-                type="button"
-                aria-label="Open menu"
-                onClick={() => setDrawerOpen(true)}
-                className="stitch-btn h-9 w-9 hover:opacity-80 md:hidden"
-              >
-                <Menu className="size-5" />
-              </button>
+              <div className="md:hidden">
+                <button
+                  type="button"
+                  aria-label="Open menu"
+                  onClick={() => setDrawerOpen(true)}
+                  className="stitch-btn h-9 w-9 hover:opacity-80"
+                >
+                  <Menu className="size-5" />
+                </button>
+              </div>
             )}
             {selectedId && detail ? (
               <>
