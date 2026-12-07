@@ -588,6 +588,64 @@ export function createSupernoteApp(deps: AppDeps) {
       return c.json({ ok: true, id, version: nextVersion });
     });
 
+    // 6b. Replace Full Markdown (optimistic locking)
+    app.put(`${prefix}/pages/:id`, async (c) => {
+      const authErr = await authenticate(c, true);
+      if (authErr) return authErr;
+      const auth = c.get("auth");
+      const id = c.req.param("id");
+      const row = await deps.storage.first<MemoRow>("SELECT * FROM memos WHERE id = ? AND status != 'trashed'", [id]);
+      if (!row) return c.text(errText("page_not_found", 404).body, 404);
+
+      const body = (await c.req.json().catch(() => null)) as {
+        expected_version?: number;
+        content?: unknown;
+        content_md?: unknown;
+      } | null;
+      const raw = body?.content_md ?? body?.content;
+      if (!body || typeof body.expected_version !== "number" || typeof raw !== "string" || !raw.trim()) {
+        return c.text(errText("invalid_patch_payload", 400).body, 400);
+      }
+      if (body.expected_version !== row.version) {
+        return c.text(errText("version_conflict", 409).body, 409);
+      }
+
+      const nextContent = stripFrontmatter(raw);
+      const nextVersion = row.version + 1;
+      const now = new Date().toISOString();
+      const prevTags: string[] = JSON.parse(row.tags_json || "[]");
+      const mergedTags = [...new Set([...prevTags, ...extractTags(nextContent)])];
+
+      const upd = await deps.storage.execute(
+        `UPDATE memos SET content = ?, title = ?, summary_l0 = ?, headings_json = ?, tags_json = ?, version = ?, last_actor = ?, updated_at = ?
+         WHERE id = ? AND version = ? AND status != 'trashed'`,
+        [
+          nextContent,
+          extractTitle(nextContent),
+          extractSummaryL0(nextContent),
+          JSON.stringify(extractHeadingsL1(nextContent)),
+          JSON.stringify(mergedTags),
+          nextVersion,
+          auth.agentId,
+          now,
+          id,
+          body.expected_version,
+        ],
+      );
+      if (upd.changes === 0) {
+        return c.text(errText("version_conflict", 409).body, 409);
+      }
+      await deps.storage.execute(
+        "INSERT INTO memo_snapshots (id, memo_id, version, content, reason, actor, created_at) VALUES (?, ?, ?, ?, 'edit', ?, ?)",
+        [crypto.randomUUID(), id, row.version, row.content, auth.agentId, now],
+      );
+      if (deps.vector) {
+        await deps.vector.upsert(id, `${extractTitle(nextContent)}\n${nextContent}`, { status: "normal" }).catch(() => {});
+      }
+
+      return c.json({ ok: true, id, version: nextVersion });
+    });
+
     // 7. Soft Delete (hard=true allowed only for owner/admin) & Restore
     app.delete(`${prefix}/pages/:id`, async (c) => {
       const authErr = await authenticate(c, true);

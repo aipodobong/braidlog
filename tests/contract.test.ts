@@ -773,4 +773,39 @@ describe("Supernote v2 Contract Suite (31 checks)", () => {
     });
     expect(weakInm.status).toBe(304);
   });
+
+  it("33. Full edit: PUT /pages/:id updates content with optimistic locking", async () => {
+    const { app } = setupTestApp();
+    const created = (await asJson(
+      await app.request("/api/v1/ingest", {
+        method: "POST",
+        headers: H_WRITE,
+        body: JSON.stringify({ content: "# Original\n\nFirst draft" }),
+      }),
+    )) as { id: string; version: number };
+
+    const conflict = await app.request(`/api/v1/pages/${created.id}`, {
+      method: "PUT",
+      headers: H_WRITE,
+      body: JSON.stringify({ expected_version: 99, content_md: "# Stale" }),
+    });
+    expect(conflict.status).toBe(409);
+
+    const updated = (await asJson(
+      await app.request(`/api/v1/pages/${created.id}`, {
+        method: "PUT",
+        headers: H_WRITE,
+        body: JSON.stringify({ expected_version: created.version, content_md: "# Edited\n\nSecond draft #edited" }),
+      }),
+    )) as { ok: boolean; version: number };
+    expect(updated.ok).toBe(true);
+    expect(updated.version).toBe(2);
+
+    const page = (await asJson(await app.request(`/api/v1/pages/${created.id}`, { headers: H_READ }))) as {
+      title: string;
+      content_md: string;
+    };
+    expect(page.title).toBe("Edited");
+    expect(page.content_md).toContain("Second draft");
+  });
 });

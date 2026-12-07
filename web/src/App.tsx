@@ -9,6 +9,7 @@ import {
   Menu,
   Palette,
   Paperclip,
+  Pencil,
   Search,
   Send,
   Sparkles,
@@ -139,6 +140,9 @@ export function App() {
   const [insightLoading, setInsightLoading] = useState(false);
   const [copied, setCopied] = useState(false);
   const [deleteOpen, setDeleteOpen] = useState(false);
+  const [editing, setEditing] = useState(false);
+  const [editDraft, setEditDraft] = useState("");
+  const [editSaving, setEditSaving] = useState(false);
   const [wikiPreview, setWikiPreview] = useState<{ title: string; summary: string } | null>(null);
   const [statsOpen, setStatsOpen] = useState(false);
   const [statsRows, setStatsRows] = useState<Array<{ agent_id: string; calls: number; res_bytes: number }>>([]);
@@ -297,6 +301,7 @@ export function App() {
     }
     const reqId = ++detailReqRef.current;
     setSelectedId(id);
+    setEditing(false);
     setInsightMd("");
     const res = await fetch(`/api/v1/pages/${id}`, { headers: authHeaders() });
     if (res.ok && detailReqRef.current === reqId) setDetail(await res.json());
@@ -310,6 +315,26 @@ export function App() {
       window.history.replaceState(null, "", "/");
       setSelectedId(null);
       setDetail(null);
+      setEditing(false);
+    }
+  };
+
+  const handleSaveEdit = async () => {
+    if (!detail || !editDraft.trim() || demoMode) return;
+    setEditSaving(true);
+    try {
+      const res = await fetch(`/api/v1/pages/${detail.id}`, {
+        method: "PUT",
+        headers: authHeaders(),
+        body: JSON.stringify({ expected_version: detail.version, content_md: editDraft }),
+      });
+      if (res.ok) {
+        setEditing(false);
+        await openDetail(detail.id);
+        await loadList(search);
+      }
+    } finally {
+      setEditSaving(false);
     }
   };
 
@@ -1140,6 +1165,20 @@ export function App() {
                     </button>
                     <button
                       type="button"
+                      onClick={() => {
+                        setEditDraft(detail.content_md);
+                        setEditing((v) => !v);
+                      }}
+                      disabled={demoMode}
+                      title={demoMode ? t("note.editDemoNote") : t("note.edit")}
+                      className="stitch-btn h-8 px-2.5 text-xs disabled:cursor-not-allowed disabled:opacity-45"
+                      style={{ backgroundColor: "var(--surface-2)" }}
+                    >
+                      <Pencil className="size-3.5" />
+                      {t("note.edit")}
+                    </button>
+                    <button
+                      type="button"
                       onClick={handleInsight}
                       disabled={demoMode || insightLoading}
                       title={demoMode ? t("note.insightDemoNote") : t("note.insightRun")}
@@ -1181,7 +1220,38 @@ export function App() {
                   </div>
                 )}
 
-                <MarkdownView content={detail.content_md} onWikiClick={handleWikiClick} />
+                {editing ? (
+                  <div className="flex flex-col gap-3">
+                    <textarea
+                      rows={16}
+                      value={editDraft}
+                      onChange={(e) => setEditDraft(e.target.value)}
+                      className="w-full rounded-xl border p-3 font-mono text-[13px] leading-relaxed outline-none"
+                      style={{ backgroundColor: "var(--bg)", borderColor: "var(--border)" }}
+                    />
+                    <div className="flex justify-end gap-2">
+                      <button
+                        type="button"
+                        onClick={() => setEditing(false)}
+                        className="stitch-btn h-9 px-3 text-xs"
+                        style={{ backgroundColor: "var(--surface-2)" }}
+                      >
+                        {t("note.cancel")}
+                      </button>
+                      <button
+                        type="button"
+                        disabled={editSaving || !editDraft.trim()}
+                        onClick={() => void handleSaveEdit()}
+                        className="stitch-btn h-9 px-4 text-xs text-white disabled:opacity-45"
+                        style={{ backgroundColor: "var(--accent)" }}
+                      >
+                        {t("note.editSave")}
+                      </button>
+                    </div>
+                  </div>
+                ) : (
+                  <MarkdownView content={detail.content_md} onWikiClick={handleWikiClick} />
+                )}
               </div>
 
               {/* Desktop Draggable Outline Divider */}
