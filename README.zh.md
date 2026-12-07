@@ -41,10 +41,10 @@
 
 在 Braidlog 里，这一切是一个 SQLite 工作区，流程很短：
 
-1. 你在手机网页上写下定价决定（它是可安装的 PWA）。摘要当场生成 —— 在 Cloudflare 上由 Workers AI 完成，不需要 API 密钥，也不需要信用卡。
+1. 你在手机网页上写下定价决定（它是可安装的 PWA）。保存时会生成 L0 摘要（整理后正文的前 200 字）和标题大纲，其他智能体马上就能找到它。这一步不调用模型。
 2. Claude Code 调用 `GET /api/v1/query?q=pricing&limit=3`，拿到三条 200 字 L0 摘要 —— 下面的基准测试中是 1,293 B，而不是三篇全文。它打开真正需要的一篇，读 L1 大纲，只有确实需要时才读全文。
 3. Cursor 手上是这篇笔记的 v12。你已在浏览器里改到 v13。Cursor 的保存返回 `409 ERR|version_conflict`，于是它重读 v13、合并、重试。不会有静默覆盖；无论哪种情况，v12 都留在 `memo_snapshots` 里。
-4. 持有 `write` 令牌的评审智能体执行 **AI 洞察**，追加一段简短摘要。新写入的 `[[双向链接]]` 在保存时成为图谱边。
+4. 持有 `write` 令牌的评审智能体把一段简短评审写进笔记；想要摘要时，**AI 洞察**按钮会让服务端在面板里起草一份。新写入的 `[[双向链接]]` 在保存时成为图谱边。
 5. 一个月后，把整个库导出为 Obsidian ZIP，或把 Markdown 重新导入。文件比部署环境活得更久。
 
 不需要消息队列、同步守护进程，也不需要另一个向量数据库账号。Cloudflare 免费计划的 D1 + Vectorize + Workers AI，或者你已有的 VPS 上的 Node 22 + SQLite 文件就够了。
@@ -81,15 +81,15 @@ Braidlog 不依赖外部 AI 厂商也能用。在 `wrangler.toml` 里加两行 �
 
 | 功能 | 模型 | 运行位置 |
 | --- | --- | --- |
-| 笔记摘要 / **AI 洞察** | `@cf/meta/llama-3.2-3b-instruct` | Workers AI |
+| **AI 洞察**（按需生成笔记摘要） | `@cf/meta/llama-3.2-3b-instruct` | Workers AI |
 | **AI 洞察**（设置了 `XAI_API_KEY` 时） | 优先 `grok-3-mini`，失败则回退 Workers AI | xAI API → Workers AI |
 | 搜索查询扩展（FTS5 同义词） | `@cf/meta/llama-3.2-3b-instruct` | Workers AI |
 | 语义检索的向量嵌入 | `@cf/qwen/qwen3-embedding-0.6b` + Vectorize 索引 | Workers AI + Vectorize |
 
 成本应该这样理解：
 
-- Cloudflare 免费计划的 Workers AI 包含每日神经元额度（撰写时为 10,000 neurons/day，Cloudflare 可能调整，使用前请查看其定价页）。在额度内，摘要、洞察、查询扩展和嵌入都是 $0，且**不需要 API 密钥，也不需要信用卡**。
-- 免费路径使用 3B 模型。它能写出可用的摘要和关键词扩展，但不是前沿模型。`XAI_API_KEY` 是可选项，只改变摘要和洞察路径；如果 xAI 请求失败或没有密钥，同一次调用会回退到 Workers AI。
+- Cloudflare 免费计划的 Workers AI 包含每日神经元额度（撰写时为 10,000 neurons/day，Cloudflare 可能调整，使用前请查看其定价页）。在额度内，AI 洞察、查询扩展和嵌入都是 $0，且**不需要 API 密钥，也不需要信用卡**。
+- 免费路径使用 3B 模型。它能写出可用的短摘要和关键词扩展，但不是前沿模型。`XAI_API_KEY` 是可选项，只改变摘要和洞察路径；如果 xAI 请求失败或没有密钥，同一次调用会回退到 Workers AI。
 - 向量检索需要 `AI` 与 `VECTORIZE` **两者都有**；没有时仍可通过 SQLite FTS5 加 AI 同义词缓存搜索。
 - 查询扩展会缓存（200 条，1 小时），并硬性限制为 UTC 每日 200 次；每次搜索通过 `ai_expansion: { source, used_today, daily_cap }` 报告额度使用情况。
 - 纯 Node 模式（`npm run start:node`）没有 Cloudflare AI 绑定：应用完全不带 AI 也能运行，需要时自行接入 `AiAdapter`。

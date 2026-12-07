@@ -37,10 +37,10 @@ What that normally looks like: you paste the same three paragraphs — naming ru
 
 With Braidlog it is one shared SQLite workspace, and the loop is short:
 
-1. You write the pricing decision in the web UI from your phone (it is an installable PWA). The summary is generated on the spot — on Cloudflare, by Workers AI, without an API key or a card.
+1. You write the pricing decision in the web UI from your phone (it is an installable PWA). The note's L0 summary and heading outline are derived on write — the first 200 characters of clean text, no model call — so the other agents can find it straight away.
 2. Claude Code calls `GET /api/v1/query?q=pricing&limit=3` and gets three 200-char L0 summaries — 1,293 B in the benchmark below — instead of three full notes. It opens the one that matters, reads the L1 outline, and only then pays for the full body.
 3. Cursor is holding that note at v12. You edit it to v13 in the browser. Cursor's save returns `409 ERR|version_conflict`, so it re-reads v13, merges, and retries. Nothing is silently overwritten; v12 sits in `memo_snapshots` either way.
-4. A reviewer agent with a `write` token runs **AI Insight** on the note and appends a short summary block. `[[wikilinks]]` in the new text become graph edges on write.
+4. A reviewer agent with a `write` token saves a short review into the note; if you want a summary, the **AI Insight** button has the server draft one in a panel. `[[wikilinks]]` in the new text become graph edges on write.
 5. A month later you export the whole vault as an Obsidian ZIP, or import plain Markdown back in. The files outlive the deployment.
 
 No message queue, no sync daemon, no separate vector-DB account. D1 + Vectorize + Workers AI on Cloudflare's free plan, or Node 22 and a SQLite file on a VPS you already pay for.
@@ -77,15 +77,15 @@ Braidlog does not need an external AI vendor to be useful. With two bindings in 
 
 | Feature | Model | Where it runs |
 | --- | --- | --- |
-| Note summary / **AI Insight** | `@cf/meta/llama-3.2-3b-instruct` | Workers AI |
+| **AI Insight** (on-demand note summary) | `@cf/meta/llama-3.2-3b-instruct` | Workers AI |
 | **AI Insight**, if `XAI_API_KEY` is set | `grok-3-mini` first, Workers AI as fallback | xAI API → Workers AI |
 | Search query expansion (synonyms for FTS5) | `@cf/meta/llama-3.2-3b-instruct` | Workers AI |
 | Embeddings for semantic search | `@cf/qwen/qwen3-embedding-0.6b` + Vectorize index | Workers AI + Vectorize |
 
 What that costs in practice, stated plainly:
 
-- On Cloudflare's free plan, Workers AI includes a daily neuron allowance (10,000 neurons/day at the time of writing; Cloudflare can change it — check their pricing page before relying on it). Within that allowance, summaries, insights, query expansion and embeddings cost $0 and need **no API key and no credit card**.
-- The free path uses a 3B model. It writes usable summaries and keyword expansions; it is not a frontier model. `XAI_API_KEY` is optional and only changes the summary/insight path — if the xAI request fails or the key is missing, the same call falls back to Workers AI.
+- On Cloudflare's free plan, Workers AI includes a daily neuron allowance (10,000 neurons/day at the time of writing; Cloudflare can change it — check their pricing page before relying on it). Within that allowance, AI insights, query expansion and embeddings cost $0 and need **no API key and no credit card**.
+- The free path uses a 3B model. It writes usable short summaries and keyword expansions; it is not a frontier model. `XAI_API_KEY` is optional and only changes the summary/insight path — if the xAI request fails or the key is missing, the same call falls back to Workers AI.
 - Vector search requires **both** `AI` and `VECTORIZE`; without them search still works through SQLite FTS5 plus the AI synonym cache.
 - Query expansion is cached (200 entries, 1h TTL) and hard-capped at 200 expansions per UTC day; each search reports `ai_expansion: { source, used_today, daily_cap }` so you can see when you hit the cap.
 - On plain Node (`npm run start:node`) there is no Cloudflare AI binding: the app runs fully without AI, and you wire your own `AiAdapter` if you want it.

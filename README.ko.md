@@ -41,10 +41,10 @@
 
 Braidlog에서는 이 전체가 SQLite 워크스페이스 하나이고, 흐름이 짧습니다.
 
-1. 가격 결정을 폰의 웹 UI에서 적습니다(설치형 PWA입니다). 요약은 그 자리에서 생성됩니다 — Cloudflare에서는 Workers AI가 API 키도, 카드도 없이 처리합니다.
+1. 가격 결정을 폰의 웹 UI에서 적습니다(설치형 PWA입니다). 저장할 때 L0 요약(정리한 본문 앞 200자)과 목차가 함께 만들어지므로 다른 에이전트가 바로 찾을 수 있습니다. 모델 호출은 없습니다.
 2. Claude Code가 `GET /api/v1/query?q=pricing&limit=3`을 호출해 200자 L0 요약 세 개를 받습니다 — 아래 벤치마크에서 1,293 B입니다. 전체 노트 세 개를 받는 대신입니다. 필요한 한 건을 열어 L1 목차를 읽고, 그래도 필요할 때만 전체 본문 값을 치릅니다.
 3. Cursor는 그 노트를 v12로 들고 있었습니다. 그사이 브라우저에서 v13으로 고쳤다면, Cursor의 저장은 `409 ERR|version_conflict`로 돌아옵니다. v13을 다시 읽고 병합해 재시도하면 끝입니다. 조용히 덮어써지는 일은 없고, v12는 어느 경우든 `memo_snapshots`에 남습니다.
-4. `write` 토큰을 가진 리뷰 에이전트가 **AI 인사이트**를 실행해 짧은 요약 블록을 덧붙입니다. 새로 쓴 본문의 `[[위키링크]]`는 저장 시점에 그래프 엣지가 됩니다.
+4. `write` 토큰을 가진 리뷰 에이전트가 짧은 리뷰를 노트에 저장합니다. 요약이 필요하면 **AI 인사이트** 버튼으로 서버가 만든 초안을 패널에서 볼 수 있습니다. 새로 쓴 본문의 `[[위키링크]]`는 저장 시점에 그래프 엣지가 됩니다.
 5. 한 달 뒤 볼트 전체를 옵시디언 ZIP으로 내보내거나, 마크다운을 다시 가져오면 됩니다. 파일은 배포 환경보다 오래갑니다.
 
 메시지 큐도, 동기화 데몬도, 별도 벡터 DB 계정도 필요 없습니다. Cloudflare 무료 플랜의 D1 + Vectorize + Workers AI, 또는 이미 쓰고 있는 VPS의 Node 22 + SQLite 파일이면 됩니다.
@@ -81,15 +81,15 @@ Braidlog에서는 이 전체가 SQLite 워크스페이스 하나이고, 흐름�
 
 | 기능 | 모델 | 실행 위치 |
 | --- | --- | --- |
-| 노트 요약 / **AI 인사이트** | `@cf/meta/llama-3.2-3b-instruct` | Workers AI |
+| **AI 인사이트**(요청 시 노트 요약) | `@cf/meta/llama-3.2-3b-instruct` | Workers AI |
 | **AI 인사이트** (`XAI_API_KEY`가 있을 때) | `grok-3-mini` 우선, 실패하면 Workers AI | xAI API → Workers AI |
 | 검색 질의 확장(FTS5 동의어) | `@cf/meta/llama-3.2-3b-instruct` | Workers AI |
 | 의미 검색용 임베딩 | `@cf/qwen/qwen3-embedding-0.6b` + Vectorize 인덱스 | Workers AI + Vectorize |
 
 비용은 이렇게 봐야 합니다.
 
-- Cloudflare 무료 플랜의 Workers AI에는 하루 뉴런 한도가 포함됩니다(작성 시점 10,000 neurons/day, Cloudflare 정책에 따라 바뀔 수 있으니 요금 페이지를 확인하세요). 그 한도 안에서는 요약·인사이트·질의 확장·임베딩이 $0이고, **API 키도 신용카드도 필요 없습니다**.
-- 무료 경로는 3B 모델입니다. 쓸 만한 요약과 키워드 확장은 하지만 프런티어 모델은 아닙니다. `XAI_API_KEY`는 선택 사항이고 요약·인사이트 경로만 바꿉니다. xAI 요청이 실패하거나 키가 없으면 같은 호출이 Workers AI로 넘어갑니다.
+- Cloudflare 무료 플랜의 Workers AI에는 하루 뉴런 한도가 포함됩니다(작성 시점 10,000 neurons/day, Cloudflare 정책에 따라 바뀔 수 있으니 요금 페이지를 확인하세요). 그 한도 안에서는 AI 인사이트·질의 확장·임베딩이 $0이고, **API 키도 신용카드도 필요 없습니다**.
+- 무료 경로는 3B 모델입니다. 쓸 만한 짧은 요약과 키워드 확장은 하지만 프런티어 모델은 아닙니다. `XAI_API_KEY`는 선택 사항이고 요약·인사이트 경로만 바꿉니다. xAI 요청이 실패하거나 키가 없으면 같은 호출이 Workers AI로 넘어갑니다.
 - 벡터 검색은 `AI`와 `VECTORIZE`가 **둘 다** 있어야 합니다. 없으면 SQLite FTS5와 AI 동의어 캐시로 검색은 계속 됩니다.
 - 질의 확장은 캐시(200건, 1시간)되고 UTC 하루 200회로 막힙니다. 검색 응답의 `ai_expansion: { source, used_today, daily_cap }`으로 한도에 닿았는지 보입니다.
 - 일반 Node(`npm run start:node`)에는 Cloudflare AI 바인딩이 없습니다. AI 없이 전부 동작하고, 필요하면 직접 `AiAdapter`를 붙이면 됩니다.
