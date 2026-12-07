@@ -12,6 +12,7 @@ import {
   extractWikilinks,
   markdownToBlocks,
   parseToonPayload,
+  publicBlocks,
   sha256Hex,
   stripFrontmatter,
 } from "./lib/note-utils.js";
@@ -715,13 +716,16 @@ export function createSupernoteApp(deps: AppDeps) {
           [id, sinceVersion],
         );
         if (snapshot) {
+          const diff = diffBlocks(snapshot.content, row.content);
           return c.json(
             {
               id: row.id,
               version: row.version,
               since_version: sinceVersion,
               mode: "diff",
-              ...diffBlocks(snapshot.content, row.content),
+              changed_blocks: publicBlocks(diff.changed_blocks),
+              removed_block_ids: diff.removed_block_ids,
+              unchanged_count: diff.unchanged_count,
             },
             200,
             { ETag: etag },
@@ -760,7 +764,7 @@ export function createSupernoteApp(deps: AppDeps) {
         updated_at: row.updated_at,
       };
       if (include === "content_md" || include === "all") res.content_md = row.content;
-      if (include === "blocks" || include === "all") res.blocks = markdownToBlocks(row.content);
+      if (include === "blocks" || include === "all") res.blocks = publicBlocks(markdownToBlocks(row.content));
       if (diffFallback) res.diff_fallback = diffFallback;
       return c.json(res);
     });
@@ -790,13 +794,25 @@ export function createSupernoteApp(deps: AppDeps) {
         const idx = blocks.findIndex((b) => b.id === op.target);
         if (idx === -1) return c.text(errText("invalid_target", 400).body, 400);
         if (op.op === "replace") {
-          blocks[idx] = { ...blocks[idx], text: op.text ?? "" };
+          // Drop `raw` so the edited text is re-rendered; keep `sep` so spacing survives.
+          blocks[idx] = { ...blocks[idx], text: op.text ?? "", raw: undefined };
         } else if (op.op === "delete") {
           blocks.splice(idx, 1);
         } else if (op.op === "insert") {
           const newBlocks = markdownToBlocks(op.text ?? "");
+          // Fresh ids start after every existing id: `b0` from the snippet must never
+          // collide with the current `b0`, or a later op in this request could edit
+          // the wrong block (get-original-id lookup stays intact).
+          const maxId = blocks.reduce((max, b) => {
+            const n = Number(b.id.slice(1));
+            return Number.isFinite(n) ? Math.max(max, n) : max;
+          }, -1);
           const pos = op.position === "before" ? idx : idx + 1;
-          blocks.splice(pos, 0, ...newBlocks);
+          blocks.splice(
+            pos,
+            0,
+            ...newBlocks.map((b, i) => ({ ...b, id: `b${maxId + 1 + i}` })),
+          );
         }
       }
 

@@ -1,7 +1,15 @@
 export interface BlockItem {
   id: string;
-  type: "h1" | "h2" | "h3" | "bullet" | "callout" | "p";
+  type: "h1" | "h2" | "h3" | "bullet" | "callout" | "p" | "code" | "table" | "list";
   text: string;
+  /**
+   * Exact source of an untouched block. Headings/callouts keep their marker,
+   * code/table/list keep every line and indent — so re-serializing a parsed
+   * document is byte-identical. Cleared when a block is edited via PATCH.
+   */
+  raw?: string;
+  /** Exact separator that followed this block in the source (newlines only). */
+  sep?: string;
 }
 
 export function stripFrontmatter(md: string): string {
@@ -55,42 +63,120 @@ export function extractTags(md: string): string[] {
 }
 
 export function markdownToBlocks(md: string): BlockItem[] {
-  const lines = md.split(/\r?\n/);
+  const lines = md.split("\n");
   const blocks: BlockItem[] = [];
+  const isBlank = (line: string) => line.trim() === "";
+  const fenceOpen = /^\s*(```|~~~)/;
+  const isTableRow = /^\s*\|/;
+  const listItem = /^(\s*)([-*+]|\d+[.)])\s+/;
+
   let idx = 0;
-  for (const raw of lines) {
-    const line = raw.trimEnd();
-    if (!line.trim()) continue;
-    const id = `b${idx++}`;
-    if (line.startsWith("### ")) blocks.push({ id, type: "h3", text: line.slice(4) });
-    else if (line.startsWith("## ")) blocks.push({ id, type: "h2", text: line.slice(3) });
-    else if (line.startsWith("# ")) blocks.push({ id, type: "h1", text: line.slice(2) });
-    else if (line.startsWith("> ")) blocks.push({ id, type: "callout", text: line.slice(2) });
-    else if (line.startsWith("- ") || line.startsWith("* ")) blocks.push({ id, type: "bullet", text: line.slice(2) });
-    else blocks.push({ id, type: "p", text: line });
+  let i = 0;
+  while (i < lines.length) {
+    if (isBlank(lines[i])) {
+      i++;
+      continue;
+    }
+    const start = i;
+    let type: BlockItem["type"];
+    let end = i + 1;
+
+    const fence = fenceOpen.exec(lines[i]);
+    if (fence) {
+      // A fenced code block is one block: internal newlines and indentation stay verbatim.
+      const marker = fence[1];
+      const close = new RegExp(`^\\s*${marker === "```" ? "```" : "~~~"}\\s*$`);
+      let j = i + 1;
+      while (j < lines.length && !close.test(lines[j])) j++;
+      end = Math.min(j + 1, lines.length);
+      type = "code";
+    } else if (isTableRow.test(lines[i])) {
+      // Consecutive table rows (header, separator, body) are one block.
+      let j = i + 1;
+      while (j < lines.length && isTableRow.test(lines[j])) j++;
+      end = j;
+      type = "table";
+    } else if (listItem.test(lines[i])) {
+      // Consecutive items, nested sub-items and indented continuation lines are one block.
+      let j = i + 1;
+      while (j < lines.length && (listItem.test(lines[j]) || (lines[j].trim() !== "" && /^\s+/.test(lines[j])))) j++;
+      end = j;
+      const marker = listItem.exec(lines[i])?.[2] ?? "-";
+      const single = end - start === 1;
+      type = single && /^[-*+]$/.test(marker) ? "bullet" : "list";
+    } else if (lines[i].startsWith("### ")) {
+      type = "h3";
+    } else if (lines[i].startsWith("## ")) {
+      type = "h2";
+    } else if (lines[i].startsWith("# ")) {
+      type = "h1";
+    } else if (lines[i].startsWith("> ")) {
+      type = "callout";
+    } else {
+      type = "p";
+    }
+
+    const rawLines = lines.slice(start, end);
+    const raw = rawLines.join("\n");
+    const firstLine = rawLines[0];
+    let text: string;
+    if (type === "h1") text = firstLine.slice(2);
+    else if (type === "h2") text = firstLine.slice(3);
+    else if (type === "h3") text = firstLine.slice(4);
+    else if (type === "callout") text = firstLine.slice(2);
+    else if (type === "bullet") text = firstLine.replace(/^\s*[-*+]\s+/, "");
+    else text = raw;
+
+    // Separator = the blank lines after this block, plus the newline that ends its last line.
+    let k = end;
+    while (k < lines.length && isBlank(lines[k])) k++;
+    const blanks = k - end;
+    const isLast = k >= lines.length;
+    const sep = "\n".repeat(blanks + (isLast ? 0 : 1));
+
+    blocks.push({ id: `b${idx++}`, type, text, raw, sep });
+    i = k;
   }
   return blocks;
 }
 
+/** Wire shape: `raw`/`sep` are internal round-trip metadata, never sent to clients. */
+export function publicBlocks(blocks: BlockItem[]): BlockItem[] {
+  return blocks.map(({ id, type, text }) => ({ id, type, text }));
+}
+
+function renderBlock(block: BlockItem): string {
+  if (typeof block.raw === "string") return block.raw;
+  switch (block.type) {
+    case "h1":
+      return `# ${block.text}`;
+    case "h2":
+      return `## ${block.text}`;
+    case "h3":
+      return `### ${block.text}`;
+    case "callout":
+      return `> ${block.text}`;
+    case "bullet":
+      return `- ${block.text}`;
+    case "code":
+    case "table":
+    case "list":
+      return block.text;
+    default:
+      return block.text;
+  }
+}
+
 export function blocksToMarkdown(blocks: BlockItem[]): string {
   return blocks
-    .map((b) => {
-      switch (b.type) {
-        case "h1":
-          return `# ${b.text}`;
-        case "h2":
-          return `## ${b.text}`;
-        case "h3":
-          return `### ${b.text}`;
-        case "callout":
-          return `> ${b.text}`;
-        case "bullet":
-          return `- ${b.text}`;
-        default:
-          return b.text;
-      }
+    .map((block, index) => {
+      const last = index === blocks.length - 1;
+      let sep = block.sep ?? (last ? "" : "\n\n");
+      // A block inserted mid-document may arrive without its own trailing newline.
+      if (!last && sep === "") sep = "\n\n";
+      return renderBlock(block) + sep;
     })
-    .join("\n\n");
+    .join("");
 }
 
 export interface BlockDiff {

@@ -6,6 +6,7 @@ import { createSupernoteApp } from "../src/app.js";
 import { LocalFsBlobAdapter } from "../src/storage/local-blob-adapter.js";
 import { NodeSqliteAdapter } from "../src/storage/sqlite-adapter.js";
 import type { VectorAdapter } from "../src/storage/adapter.js";
+import { blocksToMarkdown, markdownToBlocks } from "../src/lib/note-utils.js";
 import { createTranslator } from "../web/src/i18n.js";
 
 const initSql = readFileSync(new URL("../migrations/0001_init.sql", import.meta.url), "utf8");
@@ -40,7 +41,7 @@ const asJson = (r: Response) => r.json() as Promise<any>;
 const H_WRITE = { Authorization: "Bearer tok-write", "Content-Type": "application/json", "X-Agent-Id": "rina-main" };
 const H_READ = { Authorization: "Bearer tok-read", "X-Agent-Id": "muse" };
 
-describe("Braidlog Contract Suite (46 checks)", () => {
+describe("Braidlog Contract Suite (48 checks)", () => {
   it("1. Health & OpenAPI & 20-line Agent Guide", async () => {
     const { app } = setupTestApp();
     const h = await app.request("/api/v1/health");
@@ -1356,5 +1357,107 @@ describe("Query search regressions (3 checks)", () => {
     expect(page2.items.length).toBe(1);
     const ids = new Set(page1.items.map((i: { id: string }) => i.id));
     for (const item of page2.items) expect(ids.has(item.id)).toBe(false);
+  });
+});
+
+describe("Block round-trip regressions (2 checks)", () => {
+  // Headings, a paragraph, a fenced code block, a table, a numbered list and a
+  // nested list — every structure PATCH used to corrupt.
+  const structuredNote = [
+    "# Release Notes",
+    "",
+    "Intro paragraph.",
+    "",
+    "```bash",
+    "npm install",
+    "npm run dev",
+    "  indented_code()",
+    "```",
+    "",
+    "| Col A | Col B |",
+    "| --- | --- |",
+    "| 1 | 2 |",
+    "| 3 | 4 |",
+    "",
+    "1. First step",
+    "2. Second step",
+    "   - nested bullet A",
+    "   - nested bullet B",
+    "",
+    "Closing paragraph.",
+  ].join("\n");
+
+  it("47. markdownToBlocks/blocksToMarkdown round-trips code, tables and nested lists byte-for-byte", () => {
+    expect(blocksToMarkdown(markdownToBlocks(structuredNote))).toBe(structuredNote);
+  });
+
+  it("48. PATCH keeps code fences, tables, numbered and nested lists intact; insert ids never collide", async () => {
+    const { app } = setupTestApp();
+    const created = (await asJson(
+      await app.request("/api/v1/ingest", {
+        method: "POST",
+        headers: H_WRITE,
+        body: JSON.stringify({ content: structuredNote }),
+      }),
+    )) as { id: string };
+
+    const page = (await asJson(
+      await app.request(`/api/v1/pages/${created.id}?include=blocks`, { headers: H_READ }),
+    )) as { blocks: Array<{ id: string; type: string; text: string; raw?: string; sep?: string }> };
+    // Wire shape stays {id,type,text}: round-trip metadata is internal.
+    for (const block of page.blocks) {
+      expect(block.raw).toBeUndefined();
+      expect(block.sep).toBeUndefined();
+    }
+    const intro = page.blocks.find((block) => block.text === "Intro paragraph.");
+    expect(intro).toBeTruthy();
+
+    const patched = await app.request(`/api/v1/pages/${created.id}/blocks`, {
+      method: "PATCH",
+      headers: H_WRITE,
+      body: JSON.stringify({
+        expected_version: 1,
+        ops: [{ op: "replace", target: intro!.id, text: "Intro paragraph, edited." }],
+      }),
+    });
+    expect(patched.status).toBe(200);
+
+    const readBack = (await asJson(
+      await app.request(`/api/v1/pages/${created.id}?include=content_md`, { headers: H_READ }),
+    )) as { content_md: string };
+    // Only the edited paragraph changes: no blank line inside the fence, no flattened table rows,
+    // no lost list numbering or nested indentation.
+    expect(readBack.content_md).toBe(
+      structuredNote.replace("Intro paragraph.", "Intro paragraph, edited."),
+    );
+
+    // insert (before b0) followed by a replace of b0 in the same request: the snippet's
+    // fresh id must not be b0, or the second op would edit the inserted line instead.
+    const second = (await asJson(
+      await app.request("/api/v1/ingest", {
+        method: "POST",
+        headers: H_WRITE,
+        body: JSON.stringify({ content: "First line\n\nSecond line" }),
+      }),
+    )) as { id: string };
+    const insertPatch = await app.request(`/api/v1/pages/${second.id}/blocks`, {
+      method: "PATCH",
+      headers: H_WRITE,
+      body: JSON.stringify({
+        expected_version: 1,
+        ops: [
+          { op: "insert", target: "b0", position: "before", text: "Inserted line" },
+          { op: "replace", target: "b0", text: "First edited" },
+        ],
+      }),
+    });
+    expect(insertPatch.status).toBe(200);
+
+    const secondRead = (await asJson(
+      await app.request(`/api/v1/pages/${second.id}?include=all`, { headers: H_READ }),
+    )) as { content_md: string; blocks: Array<{ id: string }> };
+    expect(secondRead.content_md).toBe("Inserted line\n\nFirst edited\n\nSecond line");
+    const ids = secondRead.blocks.map((block) => block.id);
+    expect(new Set(ids).size).toBe(ids.length);
   });
 });
