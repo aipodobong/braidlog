@@ -357,6 +357,13 @@ export function createSupernoteApp(deps: AppDeps) {
         }
       }
 
+      const format = (c.req.query("format") ?? "json").toLowerCase();
+      if (format === "toon") {
+        const clean = (v: unknown) => String(v ?? "").replace(/[\r\n|]+/g, " ").trim();
+        const header = `OK|mode=${mode}|total=${total}|limit=${limit}|offset=${offset}`;
+        const lines = items.map((it) => `${clean(it.id)}|${clean(it.title)}|${clean(it.summary_l0)}`);
+        return c.text([header, ...lines].join("\n"));
+      }
       return c.json({ ok: true, mode, total, limit, offset, items });
     });
 

@@ -32,7 +32,7 @@ const asJson = (r: Response) => r.json() as Promise<any>;
 const H_WRITE = { Authorization: "Bearer tok-write", "Content-Type": "application/json", "X-Agent-Id": "rina-main" };
 const H_READ = { Authorization: "Bearer tok-read", "X-Agent-Id": "muse" };
 
-describe("Supernote v2 Contract Suite (29 checks)", () => {
+describe("Supernote v2 Contract Suite (30 checks)", () => {
   it("1. Health & OpenAPI & 16-line Agent Guide", async () => {
     const { app } = setupTestApp();
     const h = await app.request("/api/v1/health");
@@ -651,5 +651,22 @@ describe("Supernote v2 Contract Suite (29 checks)", () => {
     const spec = await asJson(await app.request("/api/v1/openapi.json"));
     expect(Object.keys(spec.paths)).toContain("/api/v1/query");
     expect(Object.keys(spec.paths)).toContain("/api/v1/mcp");
+  });
+
+  it("30. Optional ?format=toon query mode cuts search payload size without breaking JSON default", async () => {
+    const { app } = setupTestApp();
+    await app.request("/api/v1/ingest", {
+      method: "POST",
+      headers: H_WRITE,
+      body: JSON.stringify({ content: "# TOON Test Note\n\nCompact search output benchmark check." }),
+    });
+    const jsonRes = await app.request("/api/v1/query?q=TOON", { headers: H_READ });
+    const jsonText = await jsonRes.text();
+    const toonRes = await app.request("/api/v1/query?q=TOON&format=toon", { headers: H_READ });
+    const toonText = await toonRes.text();
+    expect(toonRes.status).toBe(200);
+    expect(toonText.startsWith("OK|mode=")).toBe(true);
+    expect(toonText).toContain("|TOON Test Note|");
+    expect(Buffer.byteLength(toonText, "utf8")).toBeLessThan(Buffer.byteLength(jsonText, "utf8"));
   });
 });

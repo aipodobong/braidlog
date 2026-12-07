@@ -27,8 +27,9 @@ if (!cmd || cmd === "health") {
   console.log(await req("/api/v1/health"));
 } else if (cmd === "query") {
   const q = encodeURIComponent(args[0] || "");
-  const offset = Number(args[1] || 0);
-  console.log(await req(`/api/v1/query?q=${q}&limit=10&offset=${offset}`));
+  const offset = Number(args.find((a) => /^\d+$/.test(a)) || 0);
+  const fmt = args.includes("--toon") ? "&format=toon" : "";
+  console.log(await req(`/api/v1/query?q=${q}&limit=10&offset=${offset}${fmt}`));
 } else if (cmd === "read") {
   const id = args[0];
   if (!id) {
