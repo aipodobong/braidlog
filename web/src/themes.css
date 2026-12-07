@@ -1,101 +1,237 @@
 @import "tailwindcss";
 
+@import url("https://cdn.jsdelivr.net/gh/orioncactus/pretendard@v1.3.9/dist/web/variable/pretendardvariable-dynamic-subset.min.css");
+@import url("https://fonts.googleapis.com/css2?family=Commissioner:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600&display=swap");
+
+@theme inline {
+  --font-sans: "Pretendard Variable", "Pretendard", "Commissioner", -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+  --font-display: "Commissioner", "Pretendard Variable", "Pretendard", -apple-system, BlinkMacSystemFont, sans-serif;
+  --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+
+  --color-bg: var(--bg);
+  --color-sidebar: var(--sidebar);
+  --color-surface: var(--surface);
+  --color-surface-2: var(--surface-2);
+  --color-border: var(--border);
+  --color-text: var(--text);
+  --color-muted: var(--muted);
+  --color-accent: var(--accent);
+  --color-accent-soft: var(--accent-soft);
+  --color-accent-soft-text: var(--accent-soft-text);
+  --color-badge: var(--badge);
+}
+
 :root,
-[data-theme="default"] {
-  --bg: #f8fafc;
-  --surface: #ffffff;
-  --surface-2: #f1f5f9;
-  --text: #0f172a;
-  --muted: #64748b;
-  --border: #e2e8f0;
-  --accent: #2563eb;
+[data-theme="default"],
+.theme-default {
+  color-scheme: light;
+  --font-sans: "Pretendard Variable", "Pretendard", "Commissioner", -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+  --font-display: "Commissioner", "Pretendard Variable", "Pretendard", -apple-system, BlinkMacSystemFont, sans-serif;
+  --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+
+  --bg: #FCF9F8;
+  --sidebar: #F6F3F2;
+  --surface: #FFFFFF;
+  --surface-2: #F0EDED;
+  --border: #E2E8F0;
+  --text: #1C1B1B;
+  --muted: #64748B;
+  --accent: #4F46E5;
+  --accent-soft: rgba(79, 70, 229, 0.12);
+  --accent-soft-text: #4338CA;
+  --badge: #0EA5E9;
 }
 
-[data-theme="midnight-indigo"] {
-  --bg: #0f172a;
-  --surface: #1e293b;
-  --surface-2: #334155;
-  --text: #f8fafc;
-  --muted: #94a3b8;
-  --border: #334155;
-  --accent: #6366f1;
+[data-theme="midnight-indigo"],
+.theme-midnight-indigo {
+  color-scheme: dark;
+  --bg: #0B1120;
+  --sidebar: #111827;
+  --surface: #162033;
+  --surface-2: #1E293B;
+  --border: #263449;
+  --text: #E2E8F0;
+  --muted: #94A3B8;
+  --accent: #4F46E5;
+  --accent-soft: rgba(99, 102, 241, 0.18);
+  --accent-soft-text: #A5B4FC;
+  --badge: #38BDF8;
 }
 
-[data-theme="forest-sage"] {
-  --bg: #f4f7f4;
-  --surface: #ffffff;
-  --surface-2: #e7efe7;
-  --text: #1b2e22;
-  --muted: #556b5d;
-  --border: #d4e2d4;
-  --accent: #2d6a4f;
+[data-theme="forest-sage"],
+.theme-forest-sage {
+  color-scheme: dark;
+  --bg: #0E1713;
+  --sidebar: #13201B;
+  --surface: #192922;
+  --surface-2: #1F332A;
+  --border: #284035;
+  --text: #E2ECE7;
+  --muted: #98B2A5;
+  --accent: #34D399;
+  --accent-soft: rgba(52, 211, 153, 0.15);
+  --accent-soft-text: #6EE7B7;
+  --badge: #34D399;
 }
 
-[data-theme="warm-sepia"] {
-  --bg: #faf6ee;
-  --surface: #fffdf8;
-  --surface-2: #f2eadc;
-  --text: #2c241b;
-  --muted: #786b59;
-  --border: #e6dccb;
-  --accent: #b45309;
+[data-theme="warm-sepia"],
+.theme-warm-sepia {
+  color-scheme: light;
+  --bg: #F6F1E7;
+  --sidebar: #EDE5D5;
+  --surface: #FAF7F0;
+  --surface-2: #E5DAC4;
+  --border: #D5CBB8;
+  --text: #29221A;
+  --muted: #65594A;
+  --accent: #B45309;
+  --accent-soft: rgba(180, 83, 9, 0.12);
+  --accent-soft-text: #92400E;
+  --badge: #D97706;
 }
 
-[data-theme="nordic-snow"] {
-  --bg: #f5f7fa;
-  --surface: #ffffff;
-  --surface-2: #e9eef5;
-  --text: #1e293b;
-  --muted: #64748b;
-  --border: #dbe3ee;
-  --accent: #0284c7;
+[data-theme="nordic-snow"],
+.theme-nordic-snow {
+  color-scheme: light;
+  --bg: #F8FAFC;
+  --sidebar: #EFF4F9;
+  --surface: #FFFFFF;
+  --surface-2: #E2E8F0;
+  --border: #CBD5E1;
+  --text: #0F172A;
+  --muted: #475569;
+  --accent: #0F766E;
+  --accent-soft: rgba(15, 118, 110, 0.12);
+  --accent-soft-text: #0F766E;
+  --badge: #0EA5E9;
 }
 
-[data-theme="rose-quartz"] {
-  --bg: #fdf5f7;
-  --surface: #ffffff;
-  --surface-2: #fae8ee;
-  --text: #311b24;
-  --muted: #7d5865;
-  --border: #f2d5df;
-  --accent: #db2777;
+[data-theme="rose-quartz"],
+.theme-rose-quartz {
+  color-scheme: dark;
+  --bg: #171116;
+  --sidebar: #20171E;
+  --surface: #281D26;
+  --surface-2: #31232E;
+  --border: #3E2D3A;
+  --text: #F5EBF0;
+  --muted: #C0AAB7;
+  --accent: #BE185D;
+  --accent-soft: rgba(190, 24, 93, 0.20);
+  --accent-soft-text: #F9A8D4;
+  --badge: #F472B6;
 }
 
-[data-theme="aurora-nordic"] {
-  --bg: #0b1320;
-  --surface: #132033;
-  --surface-2: #1c2f4a;
-  --text: #e2f1ff;
-  --muted: #8ab4d8;
-  --border: #223856;
-  --accent: #14b8a6;
+[data-theme="aurora-nordic"],
+.theme-aurora-nordic {
+  color-scheme: dark;
+  --bg: #242933;
+  --sidebar: #2E3440;
+  --surface: #3B4252;
+  --surface-2: #434C5E;
+  --border: #4C566A;
+  --text: #ECEFF4;
+  --muted: #D8DEE9;
+  --accent: #0369A1;
+  --accent-soft: rgba(3, 105, 161, 0.22);
+  --accent-soft-text: #7DD3FC;
+  --badge: #38BDF8;
 }
 
-body {
-  background-color: var(--bg);
-  color: var(--text);
-  font-family: -apple-system, BlinkMacSystemFont, "Pretendard", "Segoe UI", sans-serif;
-  margin: 0;
+@layer base {
+  html,
+  body {
+    background-color: var(--bg);
+    color: var(--text);
+    font-family: var(--font-sans);
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
+    text-rendering: optimizeLegibility;
+  }
+
+  h1,
+  h2,
+  h3,
+  h4 {
+    font-family: var(--font-display);
+  }
+
+  code,
+  kbd,
+  pre,
+  samp {
+    font-family: var(--font-mono);
+    font-variant-numeric: tabular-nums;
+  }
+
+  table,
+  time,
+  data {
+    font-variant-numeric: tabular-nums;
+  }
+
+  *,
+  *::before,
+  *::after {
+    border-color: var(--border);
+  }
 }
 
-/* Stitch Analog Paper Grain & Elevated Card Surface (by Neon) */
-:root {
-  --paper-grain: url("data:image/svg+xml,%3Csvg viewBox='0 0 200 200' xmlns='http://www.w3.org/2000/svg'%3E%3Cfilter id='noiseFilter'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.85' numOctaves='3' stitchTiles='stitch'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23noiseFilter)'/%3E%3C/svg%3E");
-}
+@layer utilities {
+  .stitch-tabular {
+    font-variant-numeric: tabular-nums;
+    font-feature-settings: "tnum" 1;
+  }
 
-body::before {
-  content: "";
-  position: fixed;
-  inset: 0;
-  pointer-events: none;
-  opacity: 0.04;
-  z-index: 50;
-  background-image: var(--paper-grain);
-  background-repeat: repeat;
-}
+  .stitch-font-display {
+    font-family: var(--font-display);
+  }
 
-article,
-.stitch-card {
-  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.06), 0 6px 16px -4px rgba(0, 0, 0, 0.08), inset 0 1px 0 rgba(255, 255, 255, 0.08);
-}
+  .stitch-font-mono {
+    font-family: var(--font-mono);
+    font-variant-numeric: tabular-nums;
+  }
 
+  .stitch-sidebar {
+    background: var(--sidebar);
+    border-color: var(--border);
+    color: var(--text);
+  }
+
+  .stitch-card {
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-color: var(--border);
+    border-radius: 12px;
+    color: var(--text);
+  }
+
+  .stitch-btn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 6px;
+    border-radius: 8px;
+    font-size: 13px;
+    font-weight: 500;
+    line-height: 1.25;
+    transition: background-color 150ms ease, border-color 150ms ease, color 150ms ease, opacity 150ms ease;
+    cursor: pointer;
+  }
+
+  .stitch-accent-soft {
+    background: var(--accent-soft);
+    color: var(--accent-soft-text);
+    border: 1px solid var(--accent);
+    border-color: var(--accent);
+  }
+
+  .stitch-badge-bar {
+    display: inline-block;
+    width: 10px;
+    height: 16px;
+    border-radius: 4px;
+    background: var(--badge);
+    flex-shrink: 0;
+  }
+}

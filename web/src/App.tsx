@@ -287,8 +287,8 @@ export function App() {
     <div className="flex h-dvh w-full overflow-hidden">
       {/* Desktop Sidebar */}
       <aside
-        className="hidden w-64 shrink-0 flex-col border-r p-4 md:flex"
-        style={{ backgroundColor: "var(--surface)", borderColor: "var(--border)" }}
+        className="hidden w-64 shrink-0 flex-col border-r p-3 md:flex"
+        style={{ backgroundColor: "var(--sidebar)", borderColor: "var(--border)" }}
       >
         <div className="mb-4">
           <div className="text-base font-bold">{t("app.title")}</div>
@@ -449,13 +449,17 @@ export function App() {
       {/* Main Column */}
       <div className="flex min-w-0 flex-1 flex-col">
         <header
-          className="flex h-12 shrink-0 items-center justify-between border-b px-3"
-          style={{ backgroundColor: "var(--surface)", borderColor: "var(--border)" }}
+          className="flex h-12 shrink-0 items-center justify-between border-b px-4"
+          style={{ backgroundColor: "var(--bg)", borderColor: "var(--border)" }}
         >
           <div className="flex min-w-0 items-center gap-2">
             <button type="button" onClick={() => setDrawerOpen(true)} className="p-1.5 md:hidden">
               <Menu className="size-4" />
             </button>
+            <span
+              className="inline-block h-4 w-2.5 shrink-0 rounded-sm"
+              style={{ backgroundColor: "var(--badge)" }}
+            />
             {selectedId && detail ? (
               <button
                 type="button"
@@ -552,13 +556,13 @@ export function App() {
                     if (e.key === "Enter") void loadList(search);
                   }}
                   placeholder={t("search.placeholder")}
-                  className="flex-1 rounded-xl border px-3 py-2 text-sm"
+                  className="flex-1 rounded-lg border px-3 py-2 text-[13px]"
                   style={{ backgroundColor: "var(--surface)", borderColor: "var(--border)" }}
                 />
                 {searchMode && (
                   <span
-                    className="self-center rounded-lg px-2 py-1 text-xs"
-                    style={{ backgroundColor: "var(--surface-2)", color: "var(--muted)" }}
+                    className="self-center rounded px-2 py-1 text-[11px] font-medium"
+                    style={{ backgroundColor: "var(--accent-soft)", color: "var(--accent-soft-text)" }}
                   >
                     {searchMode}
                   </span>
@@ -567,7 +571,7 @@ export function App() {
 
               {/* Composer */}
               <div
-                className="rounded-2xl border p-3"
+                className="rounded-lg border p-3"
                 style={{ backgroundColor: "var(--surface)", borderColor: "var(--border)" }}
               >
                 <textarea
@@ -575,14 +579,14 @@ export function App() {
                   value={draft}
                   onChange={(e) => setDraft(e.target.value)}
                   placeholder={t("composer.placeholder")}
-                  className="w-full resize-none bg-transparent text-sm outline-none"
+                  className="w-full resize-none bg-transparent text-[13px] leading-relaxed outline-none"
                 />
                 <div className="mt-2 flex justify-end">
                   <button
                     type="button"
                     disabled={submitting}
                     onClick={handleCreate}
-                    className="rounded-xl px-3.5 py-1.5 text-xs font-semibold text-white"
+                    className="rounded px-3 py-1.5 text-[13px] font-medium text-white"
                     style={{ backgroundColor: "var(--accent)" }}
                   >
                     {t("composer.submit")}
@@ -594,22 +598,22 @@ export function App() {
               <div
                 className={
                   viewMode === "gallery"
-                    ? "grid grid-cols-2 gap-2.5 lg:grid-cols-3 [&>*]:min-w-0"
-                    : "flex flex-col gap-2.5"
+                    ? "grid grid-cols-2 gap-3 lg:grid-cols-3 [&>*]:min-w-0"
+                    : "flex flex-col gap-3"
                 }
               >
                 {items.map((item) => (
                   <article
                     key={item.id}
                     onClick={() => void openDetail(item.id)}
-                    className="cursor-pointer rounded-2xl border p-3.5 transition hover:opacity-90"
+                    className="cursor-pointer rounded-lg border p-3.5 transition hover:opacity-90"
                     style={{ backgroundColor: "var(--surface)", borderColor: "var(--border)" }}
                   >
-                    <div className="mb-1 flex items-center justify-between gap-2">
-                      <h3 className="truncate text-sm font-semibold">{item.title}</h3>
+                    <div className="mb-1.5 flex items-center justify-between gap-2">
+                      <h3 className="truncate text-[14px] font-semibold">{item.title}</h3>
                       <span
-                        className="shrink-0 rounded-full px-2 py-0.5 text-[10px]"
-                        style={{ backgroundColor: "var(--surface-2)", color: "var(--muted)" }}
+                        className="shrink-0 rounded-full px-2 py-0.5 text-[11px] font-medium tabular-nums"
+                        style={{ backgroundColor: "var(--accent-soft)", color: "var(--accent-soft-text)" }}
                       >
                         🤖 {item.last_actor} · v{item.version}
                       </span>
