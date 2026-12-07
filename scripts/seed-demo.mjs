@@ -1,8 +1,15 @@
 #!/usr/bin/env node
 /**
  * Seed public read-only demo notes (zero personal data).
- * Usage: V2_URL=http://127.0.0.1:8787 V2_TOKEN=dev-token-change-me node scripts/seed-demo.mjs
+ *
+ * Default demo notes are short generic fixtures; `seed-showcase.md` is the long
+ * capability tour that exercises wikilinks, L1 headings, tables and code blocks.
+ *
+ * Usage:
+ *   V2_URL=http://127.0.0.1:8787 V2_TOKEN=dev-token-change-me node scripts/seed-demo.mjs
  */
+import { readFileSync } from "node:fs";
+
 const url = process.env.V2_URL ?? "http://127.0.0.1:8787";
 const token = process.env.V2_TOKEN ?? "dev-token-change-me";
 
@@ -12,11 +19,16 @@ const DEMO_NOTES = [
   "# Temporal Knowledge Graph\n\nSingle-cardinality facts (`price`, `status`) automatically supersede prior values via `superseded_by` while preserving `as_of` history.",
 ];
 
-for (const content of DEMO_NOTES) {
+const showcase = readFileSync(new URL("./seed-showcase.md", import.meta.url), "utf8");
+const notes = [...DEMO_NOTES, showcase];
+
+for (const content of notes) {
   const res = await fetch(`${url}/api/v1/ingest`, {
     method: "POST",
     headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
     body: JSON.stringify({ content }),
   });
-  console.log("seed:", res.status, await res.text());
+  const text = await res.text();
+  console.log("seed:", res.status, text);
+  if (!res.ok) process.exitCode = 1;
 }

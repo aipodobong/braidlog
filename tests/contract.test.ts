@@ -1,6 +1,9 @@
-import { readFileSync } from "node:fs";
+import { mkdtempSync, readFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { createSupernoteApp } from "../src/app.js";
+import { LocalFsBlobAdapter } from "../src/storage/local-blob-adapter.js";
 import { NodeSqliteAdapter } from "../src/storage/sqlite-adapter.js";
 
 const initSql = readFileSync(new URL("../migrations/0001_init.sql", import.meta.url), "utf8");
@@ -32,7 +35,7 @@ const asJson = (r: Response) => r.json() as Promise<any>;
 const H_WRITE = { Authorization: "Bearer tok-write", "Content-Type": "application/json", "X-Agent-Id": "rina-main" };
 const H_READ = { Authorization: "Bearer tok-read", "X-Agent-Id": "muse" };
 
-describe("Supernote v2 Contract Suite (30 checks)", () => {
+describe("Supernote v2 Contract Suite (31 checks)", () => {
   it("1. Health & OpenAPI & 16-line Agent Guide", async () => {
     const { app } = setupTestApp();
     const h = await app.request("/api/v1/health");
@@ -48,6 +51,13 @@ describe("Supernote v2 Contract Suite (30 checks)", () => {
     const spec = await app.request("/api/v1/openapi.json");
     expect(spec.status).toBe(200);
     expect((await asJson(spec)).openapi).toBe("3.1.0");
+
+    const llms = await app.request("/llms.txt");
+    expect(llms.status).toBe(200);
+    const llmsText = await llms.text();
+    expect(llmsText).toContain("/api/v1/agent/guide");
+    expect(llmsText).toContain("/api/v1/mcp");
+    expect(llmsText.split("\n").length).toBeLessThanOrEqual(20);
   });
 
   it("2. Scoped auth enforces read-only vs write tokens with ERR| codes", async () => {
@@ -668,5 +678,79 @@ describe("Supernote v2 Contract Suite (30 checks)", () => {
     expect(toonText.startsWith("OK|mode=")).toBe(true);
     expect(toonText).toContain("|TOON Test Note|");
     expect(Buffer.byteLength(toonText, "utf8")).toBeLessThan(Buffer.byteLength(jsonText, "utf8"));
+  });
+
+  it("31. File attachments: write upload -> public serve, read token 403, demo 403, unconfigured 501", async () => {
+    const storage = new NodeSqliteAdapter(":memory:", initSql);
+    const app = createSupernoteApp({
+      storage,
+      blob: new LocalFsBlobAdapter(mkdtempSync(join(tmpdir(), "sn2-blob-"))),
+      bootstrapTokens: {
+        "tok-write": { agentId: "rina-main", role: "write" },
+        "tok-read": { agentId: "muse", role: "read" },
+      },
+    });
+    const upload = (token: string) => {
+      const form = new FormData();
+      form.set("file", new File([new Uint8Array([0x89, 0x50, 0x4e, 0x47])], "photo.png", { type: "image/png" }));
+      return app.request("/api/v1/files", {
+        method: "POST",
+        headers: { Authorization: `Bearer ${token}` },
+        body: form,
+      });
+    };
+
+    const created = await upload("tok-write");
+    expect(created.status).toBe(201);
+    const meta = (await created.json()) as { key: string; url: string; content_type: string; size: number };
+    expect(meta.url).toBe(`/api/v1/files/${meta.key}`);
+    expect(meta.content_type).toBe("image/png");
+    expect(meta.size).toBe(4);
+
+    const served = await app.request(meta.url);
+    expect(served.status).toBe(200);
+    expect(served.headers.get("content-type")).toBe("image/png");
+    expect(served.headers.get("cache-control")).toContain("immutable");
+    expect((await served.arrayBuffer()).byteLength).toBe(4);
+
+    expect(await (await app.request("/api/v1/files/absent.png")).text()).toBe("ERR|file_not_found");
+    expect((await app.request("/api/v1/files/photo..png")).status).toBe(400);
+
+    const readDenied = await upload("tok-read");
+    expect(readDenied.status).toBe(403);
+    expect(await readDenied.text()).toBe("ERR|forbidden_read_only_token");
+
+    const readOnlyApp = createSupernoteApp({
+      storage,
+      blob: new LocalFsBlobAdapter(mkdtempSync(join(tmpdir(), "sn2-blob-ro-"))),
+      readOnlyDemo: true,
+      bootstrapTokens: { "tok-write": { agentId: "rina-main", role: "write" } },
+    });
+    const demoForm = new FormData();
+    demoForm.set("file", new File([new Uint8Array([1, 2, 3])], "demo.bin"));
+    const demoDenied = await readOnlyApp.request("/api/v1/files", {
+      method: "POST",
+      headers: { Authorization: "Bearer tok-write" },
+      body: demoForm,
+    });
+    expect(demoDenied.status).toBe(403);
+    expect(await demoDenied.text()).toBe("ERR|demo_read_only");
+
+    const noBlobApp = createSupernoteApp({
+      storage,
+      bootstrapTokens: { "tok-write": { agentId: "rina-main", role: "write" } },
+    });
+    const noBlobForm = new FormData();
+    noBlobForm.set("file", new File([new Uint8Array([1])], "x.bin"));
+    const notConfigured = await noBlobApp.request("/api/v1/files", {
+      method: "POST",
+      headers: { Authorization: "Bearer tok-write" },
+      body: noBlobForm,
+    });
+    expect(notConfigured.status).toBe(501);
+    expect(await notConfigured.text()).toBe("ERR|blob_not_configured");
+
+    const health = (await (await app.request("/api/v1/health")).json()) as { blob_enabled: boolean };
+    expect(health.blob_enabled).toBe(true);
   });
 });

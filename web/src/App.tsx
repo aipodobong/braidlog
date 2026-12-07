@@ -1,20 +1,22 @@
 import {
   ArrowLeft,
   BarChart3,
-  Bot,
-  Copy,
+  ChevronDown,
   Download,
-  Globe,
+  Copy,
   LayoutGrid,
   List,
   Menu,
   Palette,
+  Paperclip,
+  Search,
+  Send,
   Sparkles,
   Trash2,
   Upload,
   X,
 } from "lucide-react";
-import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { createTranslator, type Locale } from "./i18n";
 import { MarkdownView } from "./lib/markdown";
 
@@ -47,6 +49,29 @@ interface MemoDetail {
   updated_at: string;
 }
 
+function tagsOf(item: MemoSummary): string[] {
+  try {
+    const parsed = JSON.parse(item.tags_json) as unknown;
+    return Array.isArray(parsed) ? parsed.filter((v): v is string => typeof v === "string") : [];
+  } catch {
+    return [];
+  }
+}
+
+function formatStamp(iso: string, locale: Locale): string {
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return "";
+  const now = Date.now();
+  const diffMs = now - d.getTime();
+  const rtf = new Intl.RelativeTimeFormat(locale === "ko" ? "ko-KR" : "en-US", { numeric: "auto" });
+  const diffHours = Math.round(diffMs / 3_600_000);
+  if (diffHours < 1) return rtf.format(0, "day");
+  if (diffHours < 24) return rtf.format(-diffHours, "hour");
+  const diffDays = Math.round(diffMs / 86_400_000);
+  if (diffDays < 30) return rtf.format(-diffDays, "day");
+  return d.toLocaleDateString(locale === "ko" ? "ko-KR" : "en-US", { month: "short", day: "numeric" });
+}
+
 export function App() {
   const [locale, setLocale] = useState<Locale>(() => (localStorage.getItem("sn2.locale") as Locale) || "ko");
   const t = createTranslator(locale);
@@ -60,8 +85,11 @@ export function App() {
   );
 
   const [items, setItems] = useState<MemoSummary[]>([]);
+  const [totalNotes, setTotalNotes] = useState(0);
   const [search, setSearch] = useState("");
-  const [searchMode, setSearchMode] = useState("");
+  const [searchText, setSearchText] = useState("");
+  const [searchOpen, setSearchOpen] = useState(false);
+  const [tagFilter, setTagFilter] = useState<string | null>(null);
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [detail, setDetail] = useState<MemoDetail | null>(null);
   const [draft, setDraft] = useState(() => {
@@ -69,6 +97,10 @@ export function App() {
     return [p.get("title"), p.get("text"), p.get("url")].filter(Boolean).join("\n");
   });
   const [submitting, setSubmitting] = useState(false);
+  const [demoMode, setDemoMode] = useState(false);
+  const [blobEnabled, setBlobEnabled] = useState(false);
+  const [uploading, setUploading] = useState(false);
+  const [attachState, setAttachState] = useState("");
 
   // Mobile drawer swipe state (zero flash on close)
   const [drawerOpen, setDrawerOpen] = useState(false);
@@ -76,11 +108,12 @@ export function App() {
   const [dragging, setDragging] = useState(false);
   const swipeRef = useRef<{ x: number; y: number; active: boolean | null }>({ x: 0, y: 0, active: null });
   const detailReqRef = useRef(0);
-  const drawerTimerRef = useRef<number | null>(null);
 
   // Outline resizer on desktop
   const [outlineWidth, setOutlineWidth] = useState<number>(() => Number(localStorage.getItem("sn2.outlineW")) || 240);
   const mainRef = useRef<HTMLElement>(null);
+  const searchRef = useRef<HTMLInputElement>(null);
+  const fileRef = useRef<HTMLInputElement>(null);
 
   // AI Insight, Wikilink preview, Delete confirm, Stats & Import modals
   const [insightMd, setInsightMd] = useState("");
@@ -111,20 +144,28 @@ export function App() {
     if (!res.ok) return;
     const data = await res.json();
     setItems(data.items ?? []);
-    setSearchMode(data.mode ?? "");
+    setTotalNotes(Number(data.total ?? (data.items?.length ?? 0)));
   };
 
   useEffect(() => {
-    if (!token) {
-      fetch("/api/v1/health")
-        .then((r) => (r.ok ? r.json() : null))
-        .then((h: { read_only_demo?: boolean } | null) => {
-          if (h?.read_only_demo) setToken("demo-public-readonly");
-        })
-        .catch(() => {});
-      return;
-    }
+    fetch("/api/v1/health")
+      .then((r) => (r.ok ? r.json() : null))
+      .then((h: { read_only_demo?: boolean; blob_enabled?: boolean } | null) => {
+        if (!h) return;
+        setDemoMode(Boolean(h.read_only_demo));
+        setBlobEnabled(Boolean(h.blob_enabled));
+        if (!localStorage.getItem("sn2.token") && h.read_only_demo) {
+          setToken("demo-public-readonly");
+          localStorage.setItem("sn2.token", "demo-public-readonly");
+        }
+      })
+      .catch(() => {});
+  }, []);
+
+  useEffect(() => {
+    if (!token) return;
     void loadList("");
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [token]);
 
   useLayoutEffect(() => {
@@ -167,7 +208,9 @@ export function App() {
         setSelectedId(id);
         fetch(`/api/v1/pages/${id}`, { headers: authHeaders() })
           .then((r) => (r.ok ? r.json() : null))
-          .then((d) => { if (d) setDetail(d); })
+          .then((d) => {
+            if (d) setDetail(d);
+          })
           .catch(() => {});
       } else {
         setSelectedId(null);
@@ -177,6 +220,7 @@ export function App() {
     window.addEventListener("popstate", onPopState);
     if (token) onPopState();
     return () => window.removeEventListener("popstate", onPopState);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [token]);
 
   const openDetail = async (id: string) => {
@@ -204,6 +248,34 @@ export function App() {
     }
   };
 
+  const applySearch = (q: string) => {
+    setSearch(q);
+    setTagFilter(null);
+    void loadList(q);
+  };
+
+  const clearSearch = () => {
+    setSearch("");
+    setSearchText("");
+    setTagFilter(null);
+    void loadList("");
+  };
+
+  const toggleSearch = () => {
+    if (searchOpen) {
+      setSearchOpen(false);
+      if (searchText || search) clearSearch();
+      return;
+    }
+    setSearchOpen(true);
+    setSearchText(search);
+    window.setTimeout(() => searchRef.current?.focus(), 30);
+  };
+
+  const toggleTag = (tag: string) => {
+    setTagFilter((prev) => (prev === tag ? null : tag));
+  };
+
   const handleCreate = async () => {
     if (submitting || !draft.trim()) return;
     setSubmitting(true);
@@ -219,6 +291,48 @@ export function App() {
       }
     } finally {
       setSubmitting(false);
+    }
+  };
+
+  const attachDisabledReason = demoMode
+    ? t("attach.disabledDemo")
+    : !blobEnabled
+      ? t("attach.disabledNoBlob")
+      : "";
+
+  const uploadFile = async (fileList: FileList | null) => {
+    const file = fileList?.[0];
+    if (!file || uploading) return;
+    if (attachDisabledReason) {
+      setAttachState(attachDisabledReason);
+      window.setTimeout(() => setAttachState(""), 4200);
+      if (fileRef.current) fileRef.current.value = "";
+      return;
+    }
+    setUploading(true);
+    setAttachState(t("attach.uploading"));
+    try {
+      const form = new FormData();
+      form.set("file", file);
+      const res = await fetch("/api/v1/files", {
+        method: "POST",
+        headers: token ? { Authorization: `Bearer ${token}` } : {},
+        body: form,
+      });
+      if (!res.ok) throw new Error(await res.text());
+      const j = (await res.json()) as { url: string; content_type: string };
+      const safeName = file.name.replace(/[[\]]/g, "");
+      const markdown = /^image\//.test(j.content_type)
+        ? `![${safeName}](${j.url})`
+        : `[${safeName}](${j.url})`;
+      setDraft((prev) => (prev.trim() ? `${prev.trimEnd()}\n${markdown}` : markdown));
+      setAttachState(t("attach.done"));
+    } catch {
+      setAttachState(t("attach.failed"));
+    } finally {
+      setUploading(false);
+      if (fileRef.current) fileRef.current.value = "";
+      window.setTimeout(() => setAttachState(""), 4200);
     }
   };
 
@@ -280,10 +394,238 @@ export function App() {
     }
   };
 
+  const exportObsidian = async () => {
+    const res = await fetch("/api/v1/export/obsidian", {
+      headers: token ? { Authorization: `Bearer ${token}` } : {},
+    });
+    if (!res.ok) return;
+    const blob = await res.blob();
+    const a = document.createElement("a");
+    a.href = URL.createObjectURL(blob);
+    a.download = "supernote-obsidian.zip";
+    a.click();
+    URL.revokeObjectURL(a.href);
+  };
+
+  const openStats = async () => {
+    const r = await fetch("/api/v1/agent/stats", { headers: authHeaders() });
+    if (r.ok) setStatsRows((await r.json()).agents ?? []);
+    setStatsOpen(true);
+  };
+
   const headings = (detail?.content_md ?? "")
     .split(/\r?\n/)
     .filter((l) => /^#{1,3}\s+/.test(l))
     .map((l) => l.replace(/^#{1,3}\s+/, ""));
+
+  const allTags = useMemo(() => {
+    const counts = new Map<string, number>();
+    for (const item of items) {
+      for (const tag of tagsOf(item)) counts.set(tag, (counts.get(tag) ?? 0) + 1);
+    }
+    return [...counts.entries()].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0])).map(([tag]) => tag);
+  }, [items]);
+
+  const agentCount = useMemo(() => new Set(items.map((i) => i.last_actor)).size, [items]);
+
+  const visibleItems = tagFilter ? items.filter((i) => tagsOf(i).includes(tagFilter)) : items;
+
+  const sidebar = (onClose?: () => void) => (
+    <>
+      <div className="mb-3 flex items-center justify-between gap-2 px-1">
+        <button
+          type="button"
+          onClick={() => {
+            clearSearch();
+            if (selectedId) closeDetail();
+            onClose?.();
+          }}
+          className="flex min-w-0 items-center gap-2.5 text-left"
+        >
+          <span
+            className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full text-[12px] font-bold"
+            style={{ backgroundColor: "var(--accent-soft)", color: "var(--accent-soft-text)" }}
+            aria-hidden="true"
+          >
+            H
+          </span>
+          <span className="flex min-w-0 flex-col leading-tight">
+            <span className="flex items-center gap-1 text-[13px] font-bold tracking-wide">
+              {t("sidebar.owner")}
+              <ChevronDown className="size-3.5 opacity-60" />
+            </span>
+            <span className="truncate text-[11px]" style={{ color: "var(--muted)" }}>
+              {t("app.subtitle")}
+            </span>
+          </span>
+        </button>
+        {onClose && (
+          <button
+            type="button"
+            aria-label="Close menu"
+            onClick={onClose}
+            className="stitch-btn h-9 w-9 hover:opacity-80"
+          >
+            <X className="size-5" />
+          </button>
+        )}
+      </div>
+
+      {/* 3-column stats summary */}
+      <div
+        className="mb-3 grid grid-cols-3 overflow-hidden rounded-xl border"
+        style={{ borderColor: "var(--border)", backgroundColor: "var(--surface)" }}
+      >
+        {[
+          { value: totalNotes, label: t("stats.notes") },
+          { value: agentCount, label: t("stats.agents") },
+          { value: allTags.length, label: t("stats.tags") },
+        ].map((stat, idx) => (
+          <div
+            key={stat.label}
+            className="flex flex-col items-center justify-center gap-0.5 px-1 py-3"
+            style={idx > 0 ? { borderLeft: "1px solid var(--border)" } : undefined}
+          >
+            <span className="stitch-tabular text-[19px] font-bold leading-none">{stat.value}</span>
+            <span className="text-[10.5px]" style={{ color: "var(--muted)" }}>
+              {stat.label}
+            </span>
+          </div>
+        ))}
+      </div>
+
+      <nav className="flex flex-col gap-0.5 text-[13.5px]">
+        <button
+          type="button"
+          onClick={() => {
+            clearSearch();
+            if (selectedId) closeDetail();
+            onClose?.();
+          }}
+          className={`flex h-10 items-center gap-3 rounded-lg px-3 text-left font-medium ${
+            !selectedId ? "stitch-accent-soft" : "hover:opacity-80"
+          }`}
+        >
+          <LayoutGrid className="size-[17px]" /> {t("nav.notes")}
+        </button>
+        <button
+          type="button"
+          onClick={() => {
+            onClose?.();
+            void openStats();
+          }}
+          className="flex h-10 items-center gap-3 rounded-lg px-3 text-left font-medium hover:opacity-80"
+        >
+          <BarChart3 className="size-[17px]" /> {t("nav.stats")}
+        </button>
+        <button
+          type="button"
+          onClick={() => {
+            onClose?.();
+            setImportOpen(true);
+          }}
+          className="flex h-10 items-center gap-3 rounded-lg px-3 text-left font-medium hover:opacity-80"
+        >
+          <Upload className="size-[17px]" /> {t("nav.import")}
+        </button>
+        <button
+          type="button"
+          onClick={() => {
+            onClose?.();
+            void exportObsidian();
+          }}
+          className="flex h-10 items-center gap-3 rounded-lg px-3 text-left font-medium hover:opacity-80"
+        >
+          <Download className="size-[17px]" /> {t("nav.export")}
+        </button>
+      </nav>
+
+      {/* Tag filter section */}
+      <div className="mt-4 flex min-h-0 flex-col">
+        <div className="mb-1 px-1 text-[11px] font-semibold uppercase tracking-wider" style={{ color: "var(--muted)" }}>
+          {t("sidebar.tagSection")}
+        </div>
+        <div className="flex max-h-52 flex-col gap-0.5 overflow-y-auto pr-0.5">
+          <button
+            type="button"
+            onClick={() => setTagFilter(null)}
+            className={`flex h-8 items-center gap-2 rounded-lg px-2.5 text-left text-[13px] ${
+              tagFilter === null ? "stitch-accent-soft" : "hover:opacity-80"
+            }`}
+          >
+            <span className="w-3 text-center" style={{ color: "var(--muted)" }}>
+              #
+            </span>
+            {t("tag.all")}
+          </button>
+          {allTags.map((tag) => (
+            <button
+              key={tag}
+              type="button"
+              onClick={() => {
+                toggleTag(tag);
+                onClose?.();
+              }}
+              className={`flex h-8 items-center gap-2 rounded-lg px-2.5 text-left text-[13px] ${
+                tagFilter === tag ? "stitch-accent-soft" : "hover:opacity-80"
+              }`}
+            >
+              <span className="w-3 text-center" style={{ color: "var(--muted)" }}>
+                #
+              </span>
+              <span className="truncate">{tag}</span>
+            </button>
+          ))}
+          {allTags.length === 0 && (
+            <span className="px-2.5 py-1 text-[12px]" style={{ color: "var(--muted)" }}>
+              {t("note.noTags")}
+            </span>
+          )}
+        </div>
+      </div>
+
+      {/* Footer: language + token */}
+      <div className="mt-auto flex flex-col gap-2.5 pt-4">
+        <div className="flex items-center justify-between">
+          <span className="text-[11px] font-semibold uppercase tracking-wider" style={{ color: "var(--muted)" }}>
+            {t("lang.label")}
+          </span>
+          <div
+            className="flex h-8 items-center gap-0.5 rounded-lg border p-0.5"
+            style={{ borderColor: "var(--border)", backgroundColor: "var(--bg)" }}
+            role="group"
+            aria-label={t("lang.label")}
+          >
+            {(["ko", "en"] as const).map((loc) => (
+              <button
+                key={loc}
+                type="button"
+                aria-pressed={locale === loc}
+                onClick={() => setLocale(loc)}
+                className={`stitch-btn h-full w-9 text-[11px] font-semibold ${
+                  locale === loc ? "stitch-accent-soft" : "hover:opacity-80"
+                }`}
+              >
+                {loc.toUpperCase()}
+              </button>
+            ))}
+          </div>
+        </div>
+        <input
+          type="password"
+          aria-label={t("token.label")}
+          value={token}
+          onChange={(e) => {
+            setToken(e.target.value);
+            localStorage.setItem("sn2.token", e.target.value);
+          }}
+          placeholder={t("token.placeholder")}
+          className="h-9 w-full rounded-lg border px-2.5 text-[12px]"
+          style={{ borderColor: "var(--border)", backgroundColor: "var(--bg)" }}
+        />
+      </div>
+    </>
+  );
 
   return (
     <div className="flex h-dvh w-full overflow-hidden">
@@ -292,85 +634,15 @@ export function App() {
         className="hidden w-64 shrink-0 flex-col border-r p-3 md:flex"
         style={{ backgroundColor: "var(--sidebar)", borderColor: "var(--border)" }}
       >
-        <div className="mb-4">
-          <div className="text-base font-bold">{t("app.title")}</div>
-          <div className="text-xs" style={{ color: "var(--muted)" }}>
-            {t("app.subtitle")}
-          </div>
-        </div>
-        <nav className="flex flex-col gap-1 text-sm">
-          <button
-            type="button"
-            onClick={() => {
-              if (selectedId) closeDetail();
-              void loadList("");
-            }}
-            className="flex items-center gap-2 rounded-lg px-3 py-2 text-left hover:opacity-80"
-            style={{ backgroundColor: "var(--surface-2)" }}
-          >
-            <List className="size-4" /> {t("nav.notes")}
-          </button>
-          <button
-            type="button"
-            onClick={async () => {
-              const r = await fetch("/api/v1/agent/stats", { headers: authHeaders() });
-              if (r.ok) setStatsRows((await r.json()).agents ?? []);
-              setStatsOpen(true);
-            }}
-            className="flex items-center gap-2 rounded-lg px-3 py-2 text-left hover:opacity-80"
-          >
-            <Bot className="size-4" /> {t("nav.stats")}
-          </button>
-          <button
-            type="button"
-            onClick={() => setImportOpen(true)}
-            className="flex items-center gap-2 rounded-lg px-3 py-2 text-left hover:opacity-80"
-          >
-            <Upload className="size-4" /> {t("nav.import")}
-          </button>
-          <button
-            type="button"
-            onClick={async () => {
-              const res = await fetch("/api/v1/export/obsidian", {
-                headers: token ? { Authorization: `Bearer ${token}` } : {},
-              });
-              if (!res.ok) return;
-              const blob = await res.blob();
-              const a = document.createElement("a");
-              a.href = URL.createObjectURL(blob);
-              a.download = "supernote-obsidian.zip";
-              a.click();
-              URL.revokeObjectURL(a.href);
-            }}
-            className="flex items-center gap-2 rounded-lg px-3 py-2 text-left hover:opacity-80"
-          >
-            <Download className="size-4" /> {t("nav.export")}
-          </button>
-        </nav>
-        <div className="mt-auto pt-4">
-          <input
-            type="password"
-            value={token}
-            onChange={(e) => {
-              setToken(e.target.value);
-              localStorage.setItem("sn2.token", e.target.value);
-            }}
-            placeholder={t("token.placeholder")}
-            className="w-full rounded-lg border px-2.5 py-1.5 text-xs"
-            style={{ borderColor: "var(--border)", backgroundColor: "var(--bg)" }}
-          />
-        </div>
+        {sidebar()}
       </aside>
 
       {/* Mobile Drawer (left swipe + outside tap, zero flash) */}
       {drawerOpen && (
         <div className="fixed inset-0 z-50 flex md:hidden">
+          <div className="fixed inset-0 bg-black/45" onClick={() => setDrawerOpen(false)} />
           <div
-            className="fixed inset-0 bg-black/45"
-            onClick={() => setDrawerOpen(false)}
-          />
-          <div
-            className="stitch-sidebar relative z-10 flex h-full w-72 flex-col border-r p-4 shadow-xl"
+            className="stitch-sidebar relative z-10 flex h-full w-[84%] max-w-[320px] flex-col border-r p-4 shadow-xl"
             style={{
               transform: dragX !== 0 ? `translateX(${dragX}px)` : undefined,
               transition: dragging ? "none" : "transform 220ms cubic-bezier(0.22, 1, 0.36, 1)",
@@ -399,76 +671,15 @@ export function App() {
               swipeRef.current.active = null;
               setDragging(false);
               if (close) {
-                setDragX(-300);
+                setDragX(-320);
                 setDrawerOpen(false);
-                setTimeout(() => setDragX(0), 250);
+                window.setTimeout(() => setDragX(0), 250);
                 return;
               }
               setDragX(0);
             }}
           >
-            <div className="mb-4 flex items-center justify-between">
-              <div className="flex items-center gap-2">
-                <span className="stitch-badge-bar" />
-                <span className="text-base font-bold">{t("app.title")}</span>
-              </div>
-              <button
-                type="button"
-                aria-label="Close menu"
-                onClick={() => setDrawerOpen(false)}
-                className="stitch-btn h-8 w-8 hover:opacity-80"
-              >
-                <X className="size-4" />
-              </button>
-            </div>
-            <nav className="flex flex-col gap-1">
-              <button
-                type="button"
-                onClick={() => {
-                  if (selectedId) closeDetail();
-                  void loadList("");
-                  setDrawerOpen(false);
-                }}
-                className={`stitch-btn justify-start px-3 py-2 text-left ${!selectedId ? "stitch-accent-soft" : "hover:opacity-80"}`}
-              >
-                <List className="size-4" /> {t("nav.notes")}
-              </button>
-              <button
-                type="button"
-                onClick={async () => {
-                  setDrawerOpen(false);
-                  const r = await fetch("/api/v1/agent/stats", { headers: authHeaders() });
-                  if (r.ok) setStatsRows((await r.json()).agents ?? []);
-                  setStatsOpen(true);
-                }}
-                className="stitch-btn justify-start px-3 py-2 text-left hover:opacity-80"
-              >
-                <BarChart3 className="size-4" /> {t("nav.stats")}
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  setDrawerOpen(false);
-                  setImportOpen(true);
-                }}
-                className="stitch-btn justify-start px-3 py-2 text-left hover:opacity-80"
-              >
-                <Upload className="size-4" /> {t("nav.import")}
-              </button>
-            </nav>
-            <div className="mt-auto pt-3">
-              <input
-                type="password"
-                value={token}
-                onChange={(e) => {
-                  setToken(e.target.value);
-                  localStorage.setItem("sn2.token", e.target.value);
-                }}
-                placeholder="Bearer token..."
-                className="w-full rounded-lg border px-2.5 py-1.5 text-xs"
-                style={{ borderColor: "var(--border)", backgroundColor: "var(--bg)" }}
-              />
-            </div>
+            {sidebar(() => setDrawerOpen(false))}
           </div>
         </div>
       )}
@@ -476,102 +687,78 @@ export function App() {
       {/* Main Column */}
       <div className="flex min-w-0 flex-1 flex-col">
         <header
-          className="flex h-14 shrink-0 items-center justify-between gap-2 border-b px-4"
+          className="flex h-14 shrink-0 items-center justify-between gap-2 border-b px-3 sm:px-4"
           style={{ backgroundColor: "var(--bg)", borderColor: "var(--border)" }}
         >
-          <div className="flex min-w-0 items-center gap-2.5">
-            <button
-              type="button"
-              aria-label="Open menu"
-              onClick={() => setDrawerOpen(true)}
-              className="stitch-btn h-9 w-9 border md:hidden"
-              style={{ backgroundColor: "var(--surface)", borderColor: "var(--border)" }}
-            >
-              <Menu className="size-4" />
-            </button>
-            <span
-              className="inline-block h-4 w-1.5 shrink-0 rounded-sm"
-              style={{ backgroundColor: "var(--badge)" }}
-            />
-            {selectedId && detail ? (
+          <div className="flex min-w-0 items-center gap-1">
+            {!selectedId && (
               <button
                 type="button"
-                onClick={closeDetail}
-                className="stitch-btn h-9 min-w-0 px-2 font-semibold"
+                aria-label="Open menu"
+                onClick={() => setDrawerOpen(true)}
+                className="stitch-btn h-9 w-9 hover:opacity-80 md:hidden"
               >
-                <ArrowLeft className="size-4 shrink-0" />
-                <span className="truncate">{detail.title}</span>
+                <Menu className="size-5" />
               </button>
+            )}
+            {selectedId && detail ? (
+              <>
+                <button
+                  type="button"
+                  aria-label={t("note.back")}
+                  onClick={closeDetail}
+                  className="stitch-btn h-9 w-9 hover:opacity-80"
+                >
+                  <ArrowLeft className="size-5" />
+                </button>
+                <span className="truncate text-[14px] font-semibold">{detail.title}</span>
+              </>
             ) : (
-              <span className="truncate text-sm font-semibold">{t("app.title")}</span>
+              <>
+                <span
+                  className="stitch-btn h-9 w-9 cursor-default"
+                  style={{ color: "var(--muted)" }}
+                  aria-hidden="true"
+                >
+                  <LayoutGrid className="size-[18px]" />
+                </span>
+                <span className="truncate text-[15px] font-semibold">{t("title.notes")}</span>
+              </>
             )}
           </div>
 
-          <div className="flex items-center gap-1.5">
+          <div className="flex items-center gap-1">
             {!selectedId && (
-              <div
-                className="flex h-9 items-center gap-0.5 rounded-lg border p-0.5"
-                style={{ backgroundColor: "var(--surface)", borderColor: "var(--border)" }}
-                role="group"
-                aria-label="View mode"
+              <button
+                type="button"
+                aria-label={searchOpen ? t("search.close") : t("search.open")}
+                aria-pressed={searchOpen}
+                onClick={toggleSearch}
+                className={`stitch-btn h-9 w-9 ${searchOpen ? "stitch-accent-soft" : "hover:opacity-80"}`}
               >
-                <button
-                  type="button"
-                  aria-pressed={viewMode === "list"}
-                  onClick={() => {
-                    setViewMode("list");
-                    localStorage.setItem("sn2.view", "list");
-                  }}
-                  className={`stitch-btn h-full px-2.5 ${
-                    viewMode === "list"
-                      ? "stitch-accent-soft"
-                      : "text-[var(--muted)] hover:opacity-80"
-                  }`}
-                >
-                  <List className="size-4" />
-                  <span className="hidden sm:inline">{t("view.list")}</span>
-                </button>
-                <button
-                  type="button"
-                  aria-pressed={viewMode === "gallery"}
-                  onClick={() => {
-                    setViewMode("gallery");
-                    localStorage.setItem("sn2.view", "gallery");
-                  }}
-                  className={`stitch-btn h-full px-2.5 ${
-                    viewMode === "gallery"
-                      ? "stitch-accent-soft"
-                      : "text-[var(--muted)] hover:opacity-80"
-                  }`}
-                >
-                  <LayoutGrid className="size-4" />
-                  <span className="hidden sm:inline">{t("view.gallery")}</span>
-                </button>
-              </div>
+                <span className="relative inline-flex">
+                  <Search className="size-[19px]" />
+                  {search && (
+                    <span
+                      className="absolute -right-1 -top-0.5 h-1.5 w-1.5 rounded-full"
+                      style={{ backgroundColor: "var(--accent)" }}
+                    />
+                  )}
+                </span>
+              </button>
             )}
-            <button
-              type="button"
-              onClick={() => setLocale(locale === "ko" ? "en" : "ko")}
-              className="stitch-btn h-9 border px-3"
-              style={{ backgroundColor: "var(--surface)", borderColor: "var(--border)" }}
-            >
-              <Globe className="size-4" />
-              <span>{locale.toUpperCase()}</span>
-            </button>
             <div className="relative">
               <button
                 type="button"
-                aria-label="Theme"
+                aria-label={t("theme.label")}
+                aria-expanded={themeMenuOpen}
                 onClick={() => setThemeMenuOpen((v) => !v)}
-                className="stitch-btn h-9 w-9 border"
-                style={{ backgroundColor: "var(--surface)", borderColor: "var(--border)" }}
+                className="stitch-btn h-9 w-9 hover:opacity-80"
               >
-                <Palette className="size-4" />
+                <Palette className="size-[19px]" />
               </button>
               {themeMenuOpen && (
-                <div
-                  className="stitch-card absolute right-0 top-full z-40 mt-1.5 w-48 p-1.5 shadow-lg"
-                >
+                <div className="stitch-card absolute right-0 top-full z-40 mt-1.5 w-48 p-1.5 shadow-lg">
                   {THEMES.map((th) => (
                     <button
                       key={th.id}
@@ -595,28 +782,72 @@ export function App() {
 
         <main ref={mainRef} className="min-h-0 flex-1 overflow-y-auto p-3 sm:p-5">
           {!selectedId ? (
-            <div className="mx-auto flex max-w-4xl flex-col gap-4">
-              {/* Search */}
-              <div className="flex items-center gap-2">
-                <input
-                  value={search}
-                  onChange={(e) => setSearch(e.target.value)}
-                  onKeyDown={(e) => {
-                    if (e.key === "Enter") void loadList(search);
-                  }}
-                  placeholder={t("search.placeholder")}
-                  className="h-10 min-w-0 flex-1 rounded-lg border px-3.5 text-[13px]"
-                  style={{ backgroundColor: "var(--surface)", borderColor: "var(--border)" }}
-                />
-                <button
-                  type="button"
-                  onClick={() => void loadList(search)}
-                  className="stitch-btn h-10 shrink-0 px-4 text-white"
-                  style={{ backgroundColor: "var(--accent)" }}
+            <div className="mx-auto flex w-full max-w-4xl flex-col gap-3">
+              {/* Search bar */}
+              {searchOpen && (
+                <div
+                  className="stitch-card flex h-11 items-center gap-2 px-3"
+                  style={{ borderColor: search ? "var(--accent)" : undefined }}
                 >
-                  {locale === "ko" ? "검색" : "Search"}
-                </button>
-              </div>
+                  <Search className="size-4 shrink-0" style={{ color: "var(--muted)" }} />
+                  <input
+                    ref={searchRef}
+                    value={searchText}
+                    onChange={(e) => setSearchText(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === "Enter") applySearch(searchText.trim());
+                      if (e.key === "Escape") {
+                        setSearchOpen(false);
+                        clearSearch();
+                      }
+                    }}
+                    placeholder={t("search.placeholder")}
+                    className="h-full min-w-0 flex-1 bg-transparent text-[13px] outline-none"
+                  />
+                  {(searchText || search) && (
+                    <button
+                      type="button"
+                      aria-label={t("search.clear")}
+                      onClick={() => {
+                        clearSearch();
+                        searchRef.current?.focus();
+                      }}
+                      className="stitch-btn h-8 w-8 shrink-0 hover:opacity-80"
+                    >
+                      <X className="size-4" />
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => applySearch(searchText.trim())}
+                    className="stitch-btn h-8 shrink-0 px-3 text-white"
+                    style={{ backgroundColor: "var(--accent)" }}
+                  >
+                    {locale === "ko" ? "검색" : "Search"}
+                  </button>
+                </div>
+              )}
+
+              {/* Applied filter chip */}
+              {(search || tagFilter) && (
+                <div className="flex items-center gap-2 text-[12px]" style={{ color: "var(--muted)" }}>
+                  <span
+                    className="inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1"
+                    style={{ borderColor: "var(--border)", backgroundColor: "var(--surface)" }}
+                  >
+                    {tagFilter ? `#${tagFilter}` : `“${search}”`} · {visibleItems.length}
+                    {t("search.results")}
+                    <button
+                      type="button"
+                      aria-label={t("search.clear")}
+                      onClick={clearSearch}
+                      className="hover:opacity-80"
+                    >
+                      <X className="size-3.5" />
+                    </button>
+                  </span>
+                </div>
+              )}
 
               {/* Composer */}
               <div className="stitch-card p-3.5">
@@ -625,53 +856,174 @@ export function App() {
                   value={draft}
                   onChange={(e) => setDraft(e.target.value)}
                   placeholder={t("composer.placeholder")}
-                  className="w-full resize-none bg-transparent text-[13px] leading-relaxed outline-none"
+                  className="w-full resize-none bg-transparent text-[14px] leading-relaxed outline-none"
                 />
-                <div className="mt-2 flex justify-end">
+                <div className="mt-1.5 flex items-center justify-between gap-2">
+                  <div className="flex min-w-0 items-center gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => fileRef.current?.click()}
+                      disabled={uploading}
+                      title={attachDisabledReason || t("attach.add")}
+                      aria-label={t("attach.add")}
+                      className={`stitch-btn h-8 w-8 ${attachDisabledReason ? "opacity-45" : "hover:opacity-80"}`}
+                    >
+                      <Paperclip className="size-[17px]" />
+                    </button>
+                    <input
+                      ref={fileRef}
+                      type="file"
+                      className="hidden"
+                      onChange={(e) => void uploadFile(e.target.files)}
+                    />
+                    {attachState ? (
+                      <span
+                        className="truncate text-[11px]"
+                        style={{ color: attachState === t("attach.failed") ? "#f87171" : "var(--muted)" }}
+                      >
+                        {attachState}
+                      </span>
+                    ) : (
+                      attachDisabledReason && (
+                        <span className="hidden truncate text-[11px] sm:inline" style={{ color: "var(--muted)" }}>
+                          {attachDisabledReason}
+                        </span>
+                      )
+                    )}
+                  </div>
                   <button
                     type="button"
-                    disabled={submitting}
+                    disabled={submitting || !draft.trim()}
                     onClick={handleCreate}
-                    className="stitch-btn h-8 px-3.5 text-white"
+                    aria-label={t("composer.submit")}
+                    className="stitch-btn h-9 w-9 shrink-0 rounded-full text-white disabled:opacity-40"
                     style={{ backgroundColor: "var(--accent)" }}
                   >
-                    {t("composer.submit")}
+                    <Send className="size-[17px]" />
+                  </button>
+                </div>
+              </div>
+
+              {/* Feed toolbar: count + list/gallery */}
+              <div className="mt-1 flex items-center justify-between gap-2">
+                <span className="truncate text-[12px]" style={{ color: "var(--muted)" }}>
+                  {tagFilter
+                    ? `#${tagFilter}`
+                    : search
+                      ? `${t("search.applied")} · “${search}”`
+                      : `${visibleItems.length} / ${totalNotes}`}
+                </span>
+                <div
+                  className="flex h-9 items-center gap-0.5 rounded-lg border p-0.5"
+                  style={{ backgroundColor: "var(--surface)", borderColor: "var(--border)" }}
+                  role="group"
+                  aria-label="View mode"
+                >
+                  <button
+                    type="button"
+                    aria-label={t("view.list")}
+                    aria-pressed={viewMode === "list"}
+                    onClick={() => {
+                      setViewMode("list");
+                      localStorage.setItem("sn2.view", "list");
+                    }}
+                    className={`stitch-btn h-full w-9 ${
+                      viewMode === "list" ? "stitch-accent-soft" : "hover:opacity-80"
+                    }`}
+                    style={viewMode === "list" ? undefined : { color: "var(--muted)" }}
+                  >
+                    <List className="size-[18px]" />
+                  </button>
+                  <button
+                    type="button"
+                    aria-label={t("view.gallery")}
+                    aria-pressed={viewMode === "gallery"}
+                    onClick={() => {
+                      setViewMode("gallery");
+                      localStorage.setItem("sn2.view", "gallery");
+                    }}
+                    className={`stitch-btn h-full w-9 ${
+                      viewMode === "gallery" ? "stitch-accent-soft" : "hover:opacity-80"
+                    }`}
+                    style={viewMode === "gallery" ? undefined : { color: "var(--muted)" }}
+                  >
+                    <LayoutGrid className="size-[18px]" />
                   </button>
                 </div>
               </div>
 
               {/* Notes List / 2-col Mobile Gallery */}
-              <div
-                className={
-                  viewMode === "gallery"
-                    ? "grid grid-cols-2 gap-3 lg:grid-cols-3 [&>*]:min-w-0"
-                    : "flex flex-col gap-3"
-                }
-              >
-                {items.map((item) => (
-                  <article
-                    key={item.id}
-                    onClick={() => void openDetail(item.id)}
-                    className="stitch-card cursor-pointer p-3.5 transition hover:opacity-90"
-                  >
-                    <div className="mb-1.5 flex items-center justify-between gap-2">
-                      <h3 className="truncate text-[14px] font-semibold">{item.title}</h3>
-                      <span
-                        className="stitch-tabular shrink-0 rounded-full px-2 py-0.5 text-[11px] font-medium"
-                        style={{ backgroundColor: "var(--accent-soft)", color: "var(--accent-soft-text)" }}
+              {visibleItems.length === 0 ? (
+                <div className="stitch-card px-4 py-10 text-center text-[13px]" style={{ color: "var(--muted)" }}>
+                  {tagFilter ? t("empty.filter") : t("empty.notes")}
+                </div>
+              ) : (
+                <div
+                  className={
+                    viewMode === "gallery"
+                      ? "grid grid-cols-2 gap-3 lg:grid-cols-3 [&>*]:min-w-0"
+                      : "flex flex-col gap-2.5"
+                  }
+                >
+                  {visibleItems.map((item) => {
+                    const itemTags = tagsOf(item).slice(0, 2);
+                    return (
+                      <article
+                        key={item.id}
+                        onClick={() => void openDetail(item.id)}
+                        className="stitch-card flex cursor-pointer flex-col p-3.5 transition hover:opacity-90"
                       >
-                        🤖 {item.last_actor} · v{item.version}
-                      </span>
-                    </div>
-                    <p className="line-clamp-3 text-xs leading-relaxed" style={{ color: "var(--muted)" }}>
-                      {item.summary_l0}
-                    </p>
-                    <div className="mt-2 text-[11px] font-medium" style={{ color: "var(--accent)" }}>
-                      {t("note.expand")} →
-                    </div>
-                  </article>
-                ))}
-              </div>
+                        <div
+                          className="mb-2 flex items-center justify-between gap-2 text-[11px]"
+                          style={{ color: "var(--muted)" }}
+                        >
+                          <time className="stitch-tabular shrink-0" dateTime={item.updated_at}>
+                            {formatStamp(item.updated_at, locale)}
+                          </time>
+                          <span className="truncate">
+                            🤖 {item.last_actor} · v{item.version}
+                          </span>
+                        </div>
+                        <h3
+                          className={
+                            viewMode === "gallery"
+                              ? "line-clamp-3 text-[15.5px] font-semibold leading-snug"
+                              : "truncate text-[15px] font-semibold"
+                          }
+                        >
+                          {item.title}
+                        </h3>
+                        <div className="my-2 h-px shrink-0" style={{ backgroundColor: "var(--border)" }} />
+                        <p
+                          className="line-clamp-3 text-[12px] leading-relaxed"
+                          style={{ color: "var(--muted)" }}
+                        >
+                          {item.summary_l0}
+                        </p>
+                        <div className="mt-2.5 flex items-end justify-between gap-2">
+                          <div className="flex min-w-0 flex-wrap gap-1">
+                            {itemTags.map((tag) => (
+                              <span
+                                key={tag}
+                                className="max-w-full truncate rounded-full px-1.5 py-0.5 text-[10px]"
+                                style={{ backgroundColor: "var(--surface-2)", color: "var(--muted)" }}
+                              >
+                                #{tag}
+                              </span>
+                            ))}
+                          </div>
+                          <span
+                            className="shrink-0 text-[11px] font-medium"
+                            style={{ color: "var(--accent)" }}
+                          >
+                            {t("note.expand")} →
+                          </span>
+                        </div>
+                      </article>
+                    );
+                  })}
+                </div>
+              )}
             </div>
           ) : detail ? (
             <div className="mx-auto flex max-w-5xl gap-0">
@@ -679,44 +1031,54 @@ export function App() {
                 className="min-w-0 flex-1 rounded-2xl border p-4 sm:p-6"
                 style={{ backgroundColor: "var(--surface)", borderColor: "var(--border)" }}
               >
-                <div className="mb-4 flex flex-wrap items-center justify-between gap-2 border-b pb-3" style={{ borderColor: "var(--border)" }}>
+                <div
+                  className="mb-4 flex flex-wrap items-center justify-between gap-2 border-b pb-3"
+                  style={{ borderColor: "var(--border)" }}
+                >
                   <span className="text-xs" style={{ color: "var(--muted)" }}>
                     🤖 {detail.last_actor} · v{detail.version}
                   </span>
-                  <div className="flex gap-1.5">
+                  <div className="flex flex-wrap gap-1.5">
                     <button
                       type="button"
                       onClick={() => {
                         void navigator.clipboard.writeText(detail.content_md);
                         setCopied(true);
-                        setTimeout(() => setCopied(false), 1500);
+                        window.setTimeout(() => setCopied(false), 1500);
                       }}
-                      className="rounded-lg px-2.5 py-1 text-xs"
+                      className="stitch-btn h-8 px-2.5 text-xs"
                       style={{ backgroundColor: "var(--surface-2)" }}
                     >
-                      <Copy className="inline size-3.5 mr-1" />
+                      <Copy className="size-3.5" />
                       {copied ? t("note.copied") : t("note.copy")}
                     </button>
                     <button
                       type="button"
                       onClick={handleInsight}
-                      className="rounded-lg px-2.5 py-1 text-xs text-white"
+                      title={demoMode ? t("note.insightDemoNote") : t("note.insightRun")}
+                      className="stitch-btn h-8 px-2.5 text-xs text-white"
                       style={{ backgroundColor: "var(--accent)" }}
                     >
-                      <Sparkles className="inline size-3.5 mr-1" />
+                      <Sparkles className="size-3.5" />
                       {t("note.insightRun")}
                     </button>
                     <button
                       type="button"
                       onClick={() => setDeleteOpen(true)}
-                      className="rounded-lg px-2.5 py-1 text-xs text-red-500"
+                      className="stitch-btn h-8 px-2.5 text-xs text-red-500"
                       style={{ backgroundColor: "var(--surface-2)" }}
                     >
-                      <Trash2 className="inline size-3.5 mr-1" />
+                      <Trash2 className="size-3.5" />
                       {t("note.delete")}
                     </button>
                   </div>
                 </div>
+
+                {demoMode && (
+                  <p className="mb-3 text-[11px] leading-relaxed" style={{ color: "var(--muted)" }}>
+                    {t("note.insightDemoNote")}
+                  </p>
+                )}
 
                 {insightMd && (
                   <div
@@ -812,7 +1174,10 @@ export function App() {
 
       {/* Wikilink L0 Preview */}
       {wikiPreview && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4" onClick={() => setWikiPreview(null)}>
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4"
+          onClick={() => setWikiPreview(null)}
+        >
           <div
             className="w-full max-w-sm rounded-2xl border p-4 shadow-xl"
             style={{ backgroundColor: "var(--surface)", borderColor: "var(--border)" }}
@@ -828,7 +1193,10 @@ export function App() {
 
       {/* Import Modal */}
       {importOpen && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4" onClick={() => setImportOpen(false)}>
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4"
+          onClick={() => setImportOpen(false)}
+        >
           <div
             className="w-full max-w-sm rounded-2xl border p-5 shadow-xl"
             style={{ backgroundColor: "var(--surface)", borderColor: "var(--border)" }}
@@ -848,7 +1216,10 @@ export function App() {
 
       {/* Agent Stats Modal */}
       {statsOpen && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4" onClick={() => setStatsOpen(false)}>
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4"
+          onClick={() => setStatsOpen(false)}
+        >
           <div
             className="w-full max-w-md rounded-2xl border p-5 shadow-xl"
             style={{ backgroundColor: "var(--surface)", borderColor: "var(--border)" }}
@@ -857,9 +1228,13 @@ export function App() {
             <h3 className="mb-3 text-sm font-bold">{t("stats.title")}</h3>
             <div className="flex flex-col gap-2 text-xs">
               {statsRows.map((r) => (
-                <div key={r.agent_id} className="flex justify-between rounded-lg p-2" style={{ backgroundColor: "var(--surface-2)" }}>
+                <div
+                  key={r.agent_id}
+                  className="flex justify-between rounded-lg p-2"
+                  style={{ backgroundColor: "var(--surface-2)" }}
+                >
                   <span>🤖 {r.agent_id}</span>
-                  <span>
+                  <span className="stitch-tabular">
                     {r.calls} calls · {r.res_bytes} B
                   </span>
                 </div>

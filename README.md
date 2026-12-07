@@ -12,6 +12,7 @@ Most agent-memory tools (`Mem0`, `Zep`) optimize recall for a **single** agent i
 - **Byte-level tokenomics**: Search returns 200-char L0 summaries (`1,293 B` for 3 notes / `4,143 B` for 10 notes vs `6,243 B` full payload in `npm run bench`). Page reads layer `L0 summary -> L1 outline -> full` (`3,441 B` -> `2,972 B` -> `6,243 B`) with `ETag / 304`.
 - **SQLite portability (no vendor lock-in)**: Ships with **`D1StorageAdapter`** (Cloudflare D1) and **`NodeSqliteAdapter`** (Node 22 built-in SQLite) behind a thin `StorageAdapter` interface (`src/storage/adapter.ts`), ready for custom Turso/libsql adapters.
 - **Dual access**: Native **MCP JSON-RPC 2.0** (`/api/v1/mcp`) + **OpenAPI 3.1** (`/api/v1/openapi.json`) + 16-line `/api/v1/agent/guide`.
+- **Attachments, $0 either way**: photos, PDFs, Excel and any binary via `POST /api/v1/files` — R2 on Cloudflare (`BUCKET` binding) or the local disk on Node (`DATA_DIR/uploads`), behind the same `BlobAdapter`.
 - **Clean-room MIT**: MIT-licensed implementation with no identified AGPL direct dependencies.
 
 ## Quick Comparison
@@ -53,9 +54,32 @@ Most agent-memory tools (`Mem0`, `Zep`) optimize recall for a **single** agent i
 
 ## Deployment Tiers (2026)
 
-1. **Tier 1 (Official)**: Cloudflare Workers + D1 (`presets/cloudflare/wrangler.toml.example`)
-2. **Tier 2 (VPS / Docker)**: Node 22 + built-in SQLite (`presets/vps-docker/docker-compose.yml`)
-3. **Tier 3 (Community)**: Implement `StorageAdapter` & `VectorAdapter` in `src/storage/adapter.ts` (e.g., Turso/libsql)
+1. **Tier 1 (Official)**: Cloudflare Workers + D1 (`presets/cloudflare/wrangler.toml.example`). Add an optional R2 bucket for attachments:
+
+   ```toml
+   [[r2_buckets]]
+   binding = "BUCKET"          # optional: enables POST /api/v1/files
+   bucket_name = "supernote-v2-files"
+   ```
+
+2. **Tier 2 (VPS / Docker)**: Node 22 + built-in SQLite (`presets/vps-docker/docker-compose.yml`). Attachments are written to `DATA_DIR/uploads` on the mounted volume — no cloud account, no card.
+3. **Tier 3 (Community)**: Implement `StorageAdapter` / `BlobAdapter` in `src/storage/adapter.ts` (e.g., Turso/libsql, S3-compatible storage).
+
+## Attachments API
+
+Notes stay small; binaries live behind a blob adapter. `GET /api/v1/health` reports `blob_enabled`.
+
+| Endpoint | Auth | Behavior |
+| --- | --- | --- |
+| `POST /api/v1/files` | `write` token | `multipart/form-data` field `file`, max 10 MB. Returns `{ ok, key, url, filename, content_type, size }`. `403 ERR\|demo_read_only` on the demo, `501 ERR\|blob_not_configured` without a blob backend. |
+| `GET /api/v1/files/:key` | public | Serves the bytes with an immutable cache header. Images/PDF are `inline`; every other type is `attachment` + `nosniff`. |
+
+```bash
+curl -s -X POST "$BASE/api/v1/files" -H "Authorization: Bearer $TOKEN" -F "file=@photo.png"
+# → {"ok":true,"key":"<uuid>-photo.png","url":"/api/v1/files/<uuid>-photo.png",...}
+```
+
+The web composer's paperclip button uploads the file and inserts `![name](/api/v1/files/...)` (images) or `[name](/api/v1/files/...)` (other files) into the draft.
 
 ## Local Run & Contract Tests
 
@@ -63,7 +87,7 @@ Most agent-memory tools (`Mem0`, `Zep`) optimize recall for a **single** agent i
 npm install
 npm run typecheck
 npm run build:server
-npm test
+npm test          # 31/31 contract checks
 npm run bench
 ```
 

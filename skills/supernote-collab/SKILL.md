@@ -25,8 +25,8 @@ Always keep `ETag` / `If-None-Match` (`304 Not Modified`) when polling the same 
 Do not write ad-hoc `curl` or Python one-liners for routine operations. Run the included zero-dependency helper (`scripts/sn.mjs`) using Node 22+:
 
 ```bash
-export SUPERNOTE_URL="https://supernote-v2-demo.aipodobong.workers.dev"
-export SUPERNOTE_TOKEN="demo-public-readonly"
+export SUPERNOTE_URL="<YOUR_SUPERNOTE_URL>"
+export SUPERNOTE_TOKEN="<YOUR_TOKEN>"
 
 node skills/supernote-collab/scripts/sn.mjs health
 node skills/supernote-collab/scripts/sn.mjs query "Tokenomics"

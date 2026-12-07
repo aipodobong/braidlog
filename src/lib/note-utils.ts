@@ -29,8 +29,15 @@ export function extractSummaryL0(md: string, maxChars = 200): string {
 
 export function extractHeadingsL1(md: string): Array<{ level: number; text: string }> {
   const out: Array<{ level: number; text: string }> = [];
+  let inFence = false;
   for (const line of stripFrontmatter(md).split(/\r?\n/)) {
-    const m = /^(#{1,6})\s+(.+)$/.exec(line.trim());
+    const trimmed = line.trim();
+    if (/^(```|~~~)/.test(trimmed)) {
+      inFence = !inFence;
+      continue;
+    }
+    if (inFence) continue;
+    const m = /^(#{1,6})\s+(.+)$/.exec(trimmed);
     if (m) {
       out.push({ level: m[1].length, text: m[2].trim() });
     }

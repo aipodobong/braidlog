@@ -1,5 +1,6 @@
 import { OpenAPIHono, createRoute, z } from "@hono/zod-openapi";
 import type { AiAdapter, StorageAdapter, VectorAdapter } from "./storage/adapter.js";
+import type { BlobAdapter } from "./storage/blob-adapter.js";
 import {
   blocksToMarkdown,
   buildStoreZip,
@@ -17,6 +18,8 @@ export interface AppDeps {
   storage: StorageAdapter;
   vector?: VectorAdapter;
   ai?: AiAdapter;
+  /** Optional attachment storage (R2 on Tier 1, local disk on Tier 2). */
+  blob?: BlobAdapter;
   buildSha?: string;
   deployedAt?: string;
   readOnlyDemo?: boolean;
@@ -70,6 +73,51 @@ const AGENT_GUIDE = [
 
 function errText(code: string, status: 400 | 401 | 403 | 404 | 409 | 500) {
   return { body: `ERR|${code}`, status };
+}
+
+/** Attachment upload limits & safe-key rules. */
+const MAX_UPLOAD_BYTES = 10 * 1024 * 1024;
+const SAFE_KEY = /^[A-Za-z0-9._-]{1,200}$/;
+const INLINE_MIME = new Set([
+  "image/png",
+  "image/jpeg",
+  "image/gif",
+  "image/webp",
+  "image/avif",
+  "application/pdf",
+]);
+const MIME_BY_EXT: Record<string, string> = {
+  png: "image/png",
+  jpg: "image/jpeg",
+  jpeg: "image/jpeg",
+  gif: "image/gif",
+  webp: "image/webp",
+  avif: "image/avif",
+  svg: "image/svg+xml",
+  pdf: "application/pdf",
+  txt: "text/plain; charset=utf-8",
+  md: "text/markdown; charset=utf-8",
+  csv: "text/csv; charset=utf-8",
+  json: "application/json",
+  xls: "application/vnd.ms-excel",
+  xlsx: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+  doc: "application/msword",
+  docx: "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+  hwp: "application/x-hwp",
+  hwpx: "application/hwp+zip",
+  zip: "application/zip",
+};
+
+/** Keep the stored key URL-safe: ASCII letters, digits, dot, dash, underscore. */
+function safeFilename(raw: string): string {
+  const base = (raw.split(/[\\/]/).pop() ?? "").normalize("NFKC");
+  const cleaned = base.replace(/[^A-Za-z0-9._-]+/g, "_").replace(/^[._]+/, "").slice(-80);
+  return cleaned || "file";
+}
+
+function mimeFromKey(key: string): string {
+  const ext = key.includes(".") ? key.slice(key.lastIndexOf(".") + 1).toLowerCase() : "";
+  return MIME_BY_EXT[ext] ?? "application/octet-stream";
 }
 
 export function createSupernoteApp(deps: AppDeps) {
@@ -155,6 +203,7 @@ export function createSupernoteApp(deps: AppDeps) {
                 build_sha: z.string(),
                 deployed_at: z.string(),
                 read_only_demo: z.boolean(),
+                blob_enabled: z.boolean(),
               }),
             },
           },
@@ -167,8 +216,62 @@ export function createSupernoteApp(deps: AppDeps) {
         build_sha: deps.buildSha ?? "dev",
         deployed_at: deps.deployedAt ?? new Date().toISOString(),
         read_only_demo: Boolean(deps.readOnlyDemo),
+        blob_enabled: Boolean(deps.blob),
       }),
     );
+
+    // 3b. Attachments: upload (write token) & serve (public, immutable keys)
+    app.post(`${prefix}/files`, async (c) => {
+      const authErr = await authenticate(c, true);
+      if (authErr) return authErr;
+      if (!deps.blob) return c.text("ERR|blob_not_configured", 501);
+      const declared = Number(c.req.header("content-length") ?? "0");
+      if (Number.isFinite(declared) && declared > MAX_UPLOAD_BYTES + 1_048_576) {
+        return c.text("ERR|file_too_large", 413);
+      }
+      let form: FormData;
+      try {
+        form = await c.req.formData();
+      } catch {
+        return c.text("ERR|invalid_multipart", 400);
+      }
+      const file = form.get("file") as unknown as File | string | null;
+      if (!file || typeof file === "string") return c.text("ERR|missing_file", 400);
+      if (file.size === 0) return c.text("ERR|empty_file", 400);
+      if (file.size > MAX_UPLOAD_BYTES) return c.text("ERR|file_too_large", 413);
+      const filename = safeFilename(file.name || "file");
+      const key = `${crypto.randomUUID()}-${filename}`;
+      const contentType = file.type && file.type.length < 200 ? file.type : mimeFromKey(filename);
+      await deps.blob.put(key, await file.arrayBuffer(), contentType);
+      return c.json(
+        {
+          ok: true,
+          key,
+          url: `${prefix}/files/${key}`,
+          filename: file.name,
+          content_type: contentType,
+          size: file.size,
+        },
+        201,
+      );
+    });
+
+    app.get(`${prefix}/files/:key`, async (c) => {
+      const key = c.req.param("key") ?? "";
+      if (!SAFE_KEY.test(key) || key.includes("..")) return c.text("ERR|invalid_key", 400);
+      if (!deps.blob) return c.text("ERR|blob_not_configured", 501);
+      const obj = await deps.blob.get(key);
+      if (!obj) return c.text("ERR|file_not_found", 404);
+      const inline = INLINE_MIME.has(obj.contentType);
+      const nameOnly = key.length > 37 ? key.slice(37) : key;
+      return c.body(obj.data, 200, {
+        "Content-Type": inline ? obj.contentType : "application/octet-stream",
+        "Content-Length": String(obj.data.byteLength),
+        "Cache-Control": "public, max-age=31536000, immutable",
+        "X-Content-Type-Options": "nosniff",
+        "Content-Disposition": `${inline ? "inline" : "attachment"}; filename="${nameOnly.replace(/"/g, "")}"`,
+      });
+    });
 
     // 2. Agent Guide
     app.get(`${prefix}/agent/guide`, (c) => c.text(AGENT_GUIDE));
@@ -908,6 +1011,29 @@ export function createSupernoteApp(deps: AppDeps) {
   registerApiRoutes("/api/v1");
   registerApiRoutes("/api");
 
+  // Compact agent discovery file (llms.txt convention), zero personal data.
+  app.get("/llms.txt", (c) => {
+    const body = [
+      "# Supernote v2 — Human + AI Agents Hub",
+      "> Shared SQLite/D1 workspace for one owner and many AI agents; byte-level tokenomics.",
+      "",
+      "- Agent guide: GET /api/v1/agent/guide",
+      "- OpenAPI 3.1: GET /api/v1/openapi.json",
+      "- MCP JSON-RPC 2.0: POST /api/v1/mcp",
+      "- Cheap search: GET /api/v1/query?q=<keyword>&limit=5 (L0 summaries)",
+      "- Compact wire format: GET /api/v1/query?q=<keyword>&format=toon",
+      "- Layered read: GET /api/v1/pages/<id>?view=summary|outline|full (ETag/304)",
+      "- Ingest: POST /api/v1/ingest (Bearer write token; identity is token-derived)",
+      "- Attachments: POST /api/v1/files (multipart `file`), GET /api/v1/files/<key>",
+      "- Telemetry: GET /api/v1/agent/stats",
+      "- Health: GET /api/v1/health",
+      "- Skill: skills/supernote-collab/SKILL.md + scripts/sn.mjs",
+      "",
+      "Identity comes from the Bearer token only. Errors follow `ERR|<code>`. No credentials in this file.",
+    ].join("\n");
+    return c.text(`${body}\n`, 200, { "Content-Type": "text/plain; charset=utf-8" });
+  });
+
   app.get("/api/v1/openapi.json", (c) => {
     const doc = app.getOpenAPIDocument({
       openapi: "3.1.0",
@@ -928,6 +1054,18 @@ export function createSupernoteApp(deps: AppDeps) {
       "/api/v1/pages/{id}/restore": { post: { summary: "Restore soft-deleted note", responses: { "200": { description: "Restored" } } } },
       "/api/v1/pages/{id}/reindex": { post: { summary: "Recompute hash/outline/vector index", responses: { "200": { description: "Reindexed" } } } },
       "/api/v1/ingest": { post: { summary: "Create note from Markdown or TOON", responses: { "201": { description: "Created" } } } },
+      "/api/v1/files": {
+        post: {
+          summary: "Upload attachment (multipart field `file`, max 10 MB) — write token required",
+          responses: { "201": { description: "Created" }, "403": { description: "Read-only token or read-only demo" }, "501": { description: "Blob storage not configured" } },
+        },
+      },
+      "/api/v1/files/{key}": {
+        get: {
+          summary: "Serve attachment bytes (immutable cache; safe inline types)",
+          responses: { "200": { description: "File bytes" }, "404": { description: "Not found" } },
+        },
+      },
       "/api/v1/import": { post: { summary: "Bulk import Markdown/Obsidian notes & temporal edges", responses: { "200": { description: "Imported" } } } },
       "/api/v1/export/obsidian": { get: { summary: "Export all active notes as Obsidian ZIP", responses: { "200": { description: "ZIP archive" } } } },
       "/api/v1/graph/{id}": { get: { summary: "Read temporal knowledge graph edges (?as_of=)", responses: { "200": { description: "Graph edges" } } } },

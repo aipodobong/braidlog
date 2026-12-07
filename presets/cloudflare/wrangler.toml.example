@@ -19,5 +19,12 @@ database_id = "YOUR_D1_DATABASE_ID"
 binding = "VECTORIZE"
 index_name = "supernote-v2-memos"
 
+# Optional: enable note attachments (POST /api/v1/files).
+# Create the bucket first: wrangler r2 bucket create supernote-v2-files
+# Without this binding the API answers 501 ERR|blob_not_configured.
+# [[r2_buckets]]
+# binding = "BUCKET"
+# bucket_name = "supernote-v2-files"
+
 [ai]
 binding = "AI"

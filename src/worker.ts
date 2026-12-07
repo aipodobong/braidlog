@@ -1,9 +1,12 @@
 import { createSupernoteApp } from "./app.js";
 import type { AiAdapter } from "./storage/adapter.js";
+import { R2BlobAdapter } from "./storage/blob-adapter.js";
 import { CloudflareVectorAdapter, D1StorageAdapter } from "./storage/d1-adapter.js";
 
 export interface Env {
   DB: D1Database;
+  /** Optional R2 bucket for note attachments (`wrangler r2 bucket create`). */
+  BUCKET?: R2Bucket;
   ASSETS?: { fetch(request: Request): Promise<Response> };
   VECTORIZE?: VectorizeIndex;
   AI?: Ai;
@@ -89,6 +92,7 @@ export default {
       storage,
       vector,
       ai: createWorkerAi(env),
+      blob: env.BUCKET ? new R2BlobAdapter(env.BUCKET) : undefined,
       buildSha: env.BUILD_SHA,
       deployedAt: env.DEPLOYED_AT,
       readOnlyDemo: env.READ_ONLY_DEMO === "true",

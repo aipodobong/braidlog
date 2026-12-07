@@ -2,14 +2,14 @@
 /**
  * Zero-dependency Supernote v2 CLI helper for AI agents (Node 22+).
  * Usage:
- *   SUPERNOTE_URL=https://supernote-v2-demo.aipodobong.workers.dev \
- *   SUPERNOTE_TOKEN=demo-public-readonly \
+ *   SUPERNOTE_URL=http://127.0.0.1:8787 \
+ *   SUPERNOTE_TOKEN=<YOUR_TOKEN> \
  *   node skills/supernote-collab/scripts/sn.mjs <health|query|read|ingest|stats> [args...]
  */
 import fs from "node:fs";
 
-const base = (process.env.SUPERNOTE_URL || "https://supernote-v2-demo.aipodobong.workers.dev").replace(/\/+$/, "");
-const token = process.env.SUPERNOTE_TOKEN || "demo-public-readonly";
+const base = (process.env.SUPERNOTE_URL || "http://127.0.0.1:8787").replace(/\/+$/, "");
+const token = process.env.SUPERNOTE_TOKEN || "";
 const [cmd, ...args] = process.argv.slice(2);
 
 async function req(path, opts = {}) {

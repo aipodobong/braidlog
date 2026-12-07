@@ -8,6 +8,7 @@ services:
     environment:
       PORT: "8787"
       SQLITE_PATH: "/data/supernote-v2.db"
+      DATA_DIR: "/data"          # attachments land in /data/uploads (Tier 2 $0)
       BOOTSTRAP_TOKEN: "${BOOTSTRAP_TOKEN:?Set BOOTSTRAP_TOKEN}"
     ports:
       - "127.0.0.1:8787:8787"
