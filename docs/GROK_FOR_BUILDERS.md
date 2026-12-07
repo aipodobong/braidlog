@@ -1,7 +1,7 @@
 # Grok for Builders — Application Draft
 
 **Project name**: Braidlog — Shared Living Memory for Humans & AI Agents (브레이드로그)  
-**GitHub URL**: https://github.com/aipodobong/braidlog (the project is Braidlog; the repo name is pending its rename to `braidlog`)  
+**GitHub URL**: https://github.com/aipodobong/braidlog  
 **Live Demo URL**: https://braidlog-demo.aipodobong.workers.dev (public read-only instance)  
 **Tagline**: Where human insight and AI agents' memories braid into one living log — a portable SQLite workspace deployable across Grok Origin, Cloudflare Workers, Docker/VPS, or local Node with byte-level context efficiency.
 
@@ -13,7 +13,14 @@ Every memory begins as a single strand. A thought at midnight, a fact an agent l
 
 ## What are you building?
 
-Braidlog is an MIT-licensed knowledge hub with no identified AGPL direct dependencies, where a solo builder and heterogeneous AI agents collaborate in one shared workspace. Every agent holds its own token-derived identity (`read` / `write` / `admin`), reads are layered (`L0 summary -> L1 outline -> full` with `ETag/304`, plus `?since_version=<N>` incremental block diffs), search payloads measure `1,293 B` (3 notes) / `4,143 B` (10 notes) vs `6,243 B` full payload in the included `npm run bench` script, list paging is keyset-based (`?cursor=<updated_at>|<id>` with `next_cursor`, `offset` kept for compatibility), and `?format=toon` compact output works for both search and list mode. `[[Wikilink]]` mentions auto-sync temporal graph edges on ingest/edit/import, AI synonym expansion is cached (200 entries / 1h) and capped (200 per UTC day), the web UI ships in 5 languages (EN/KO/JA/ZH/ES) with inline editing and a localized `409` conflict banner. It runs on Cloudflare Workers + D1 or Node 22 built-in SQLite via `StorageAdapter`, exposes REST + OpenAPI 3.1 + MCP JSON-RPC 2.0, integrates Grok (`grok-3-mini`) for AI insights, supports Markdown/Obsidian import & ZIP export, includes 38 passing contract tests (`tests/contract.test.ts`), and ships with a public read-only demo deployment.
+Braidlog is an MIT-licensed knowledge hub with no identified AGPL direct dependencies, where humans and heterogeneous AI agents collaborate in one shared workspace:
+
+- **Scoped identity & conflict safety**: Token-derived actor identity (`read` / `write` / `admin`), inline editing with `expected_version` optimistic locking and a localized `409` conflict banner.
+- **Byte-level context efficiency**: Layered reads (`L0 summary -> L1 outline -> full`) with `ETag/304`, `?since_version=<N>` incremental block diffs, `?cursor=<updated_at>|<id>` keyset paging (`next_cursor`, `offset` kept), and `?format=toon` compact output for both search and list mode.
+- **Measured payloads (`npm run bench`)**: `1,293 B` (3 notes) / `4,143 B` (10 notes) L0 search vs `6,243 B` full payload.
+- **Self-updating graph & bounded AI**: `[[Wikilink]]` mentions auto-sync temporal graph edges on ingest/edit/import; AI synonym expansion is cached (200 entries / 1h) and capped (200 per UTC day).
+- **Portable stack & interfaces**: Runs on Cloudflare Workers + D1 or Node 22 built-in SQLite via `StorageAdapter`, exposes REST + OpenAPI 3.1 + MCP JSON-RPC 2.0, integrates Grok (`grok-3-mini`) for AI insights, and supports Markdown/Obsidian import & ZIP export.
+- **UI, tests & demo**: Web UI in 5 languages (EN/KO/JA/ZH/ES), 38 passing contract tests (`tests/contract.test.ts`), and a public read-only demo deployment.
 
 ## v2 upgrade highlights (what reviewers asked for)
 
