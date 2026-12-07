@@ -141,6 +141,12 @@ export function App() {
 
   const loadList = async (q = search) => {
     const res = await fetch(`/api/v1/query?q=${encodeURIComponent(q)}&limit=40`, { headers: authHeaders() });
+    if (res.status === 401 && demoMode && token !== "demo-public-readonly") {
+      // A stale token in storage must not hide the public demo notes.
+      setToken("demo-public-readonly");
+      localStorage.setItem("sn2.token", "demo-public-readonly");
+      return;
+    }
     if (!res.ok) return;
     const data = await res.json();
     setItems(data.items ?? []);
@@ -154,7 +160,9 @@ export function App() {
         if (!h) return;
         setDemoMode(Boolean(h.read_only_demo));
         setBlobEnabled(Boolean(h.blob_enabled));
-        if (!localStorage.getItem("sn2.token") && h.read_only_demo) {
+        if (h.read_only_demo) {
+          // The read-only demo exposes exactly one public read token; use it
+          // even when an older token is still sitting in localStorage.
           setToken("demo-public-readonly");
           localStorage.setItem("sn2.token", "demo-public-readonly");
         }
