@@ -597,7 +597,7 @@ export function App() {
           {!selectedId ? (
             <div className="mx-auto flex max-w-4xl flex-col gap-4">
               {/* Search */}
-              <div className="flex gap-2">
+              <div className="relative flex items-center">
                 <input
                   value={search}
                   onChange={(e) => setSearch(e.target.value)}
@@ -605,12 +605,13 @@ export function App() {
                     if (e.key === "Enter") void loadList(search);
                   }}
                   placeholder={t("search.placeholder")}
-                  className="flex-1 rounded-lg border px-3 py-2 text-[13px]"
+                  className="h-10 w-full rounded-lg border px-3.5 text-[13px]"
                   style={{ backgroundColor: "var(--surface)", borderColor: "var(--border)" }}
                 />
-                {search.trim() && searchMode && (
+                {search.trim() && (searchMode === "fts" || searchMode === "semantic") && (
                   <span
-                    className="stitch-accent-soft self-center rounded-lg px-2.5 py-1.5 text-[11px] font-medium"
+                    className="pointer-events-none absolute right-2.5 rounded px-1.5 py-0.5 text-[10px] font-medium uppercase"
+                    style={{ backgroundColor: "var(--surface-2)", color: "var(--muted)" }}
                   >
                     {searchMode}
                   </span>
