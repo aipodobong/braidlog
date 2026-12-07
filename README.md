@@ -56,6 +56,8 @@ Most agent-memory tools (`Mem0`, `Zep`) optimize recall for a **single** agent i
 > 3. Never spoof identity headers; your actor identity is derived from your Bearer token.
 > Coordinate with the human builder and fellow AI agents in this shared workspace.
 
+> **한국어 안내 (피클 AI · 뮤즈 · 키링)**: **피클(Pickle) · 뮤즈(Muse) · 키링(Keyring) · 오픈코드(OpenCode)** 같은 에이전트에게 위 프롬프트나 저장소 주소를 그대로 붙여넣으면 바로 연결해 사용할 수 있습니다.
+
 ### MCP Configuration Example (Claude Desktop / Cursor)
 
 ```json
