@@ -131,21 +131,71 @@ export function App() {
       return;
     }
     const saved = Number(sessionStorage.getItem("sn2.scrollTop") || 0);
-    if (saved > 0) {
-      requestAnimationFrame(() => {
-        if (mainRef.current) mainRef.current.scrollTop = saved;
-      });
-    }
-  }, [selectedId]);
+    if (saved <= 0) return;
+
+    let cancelled = false;
+    const cancel = () => {
+      cancelled = true;
+    };
+    el.addEventListener("wheel", cancel, { passive: true, once: true });
+    el.addEventListener("touchstart", cancel, { passive: true, once: true });
+
+    const restore = () => {
+      if (!cancelled && mainRef.current) mainRef.current.scrollTop = saved;
+    };
+    const raf = requestAnimationFrame(restore);
+    const t1 = window.setTimeout(restore, 50);
+    const t2 = window.setTimeout(restore, 140);
+    return () => {
+      cancelAnimationFrame(raf);
+      window.clearTimeout(t1);
+      window.clearTimeout(t2);
+      el.removeEventListener("wheel", cancel);
+      el.removeEventListener("touchstart", cancel);
+    };
+  }, [selectedId, items.length]);
+
+  useEffect(() => {
+    const onPopState = () => {
+      const m = window.location.pathname.match(/^\/memo\/([^/]+)$/);
+      if (m) {
+        const id = decodeURIComponent(m[1]);
+        setSelectedId(id);
+        fetch(`/api/v1/pages/${id}`, { headers: authHeaders() })
+          .then((r) => (r.ok ? r.json() : null))
+          .then((d) => { if (d) setDetail(d); })
+          .catch(() => {});
+      } else {
+        setSelectedId(null);
+        setDetail(null);
+      }
+    };
+    window.addEventListener("popstate", onPopState);
+    if (token) onPopState();
+    return () => window.removeEventListener("popstate", onPopState);
+  }, [token]);
 
   const openDetail = async (id: string) => {
     if (mainRef.current && !selectedId) {
       sessionStorage.setItem("sn2.scrollTop", String(Math.round(mainRef.current.scrollTop)));
     }
+    if (window.location.pathname !== `/memo/${encodeURIComponent(id)}`) {
+      window.history.pushState({ memoId: id }, "", `/memo/${encodeURIComponent(id)}`);
+    }
     setSelectedId(id);
     setInsightMd("");
     const res = await fetch(`/api/v1/pages/${id}`, { headers: authHeaders() });
     if (res.ok) setDetail(await res.json());
+  };
+
+  const closeDetail = () => {
+    if (window.history.state?.memoId) {
+      window.history.back();
+    } else {
+      window.history.replaceState(null, "", "/");
+      setSelectedId(null);
+      setDetail(null);
+    }
   };
 
   const handleCreate = async () => {
@@ -171,8 +221,7 @@ export function App() {
     const res = await fetch(`/api/v1/pages/${detail.id}`, { method: "DELETE", headers: authHeaders() });
     if (res.ok) {
       setDeleteOpen(false);
-      setSelectedId(null);
-      setDetail(null);
+      closeDetail();
       await loadList(search);
     }
   };
@@ -406,7 +455,7 @@ export function App() {
             {selectedId && detail ? (
               <button
                 type="button"
-                onClick={() => setSelectedId(null)}
+                onClick={closeDetail}
                 className="flex items-center gap-1 truncate text-sm font-semibold"
               >
                 <ArrowLeft className="size-4 shrink-0" />
