@@ -175,12 +175,18 @@ export function DocViewerDialog({
             href={url}
             download
             aria-label={labels.download}
-            className="stitch-btn h-11 px-3 text-[12px]"
-            style={{ backgroundColor: "var(--surface-2)" }}
+            className="stitch-btn h-11 border px-3 text-[12px]"
+            style={{ backgroundColor: "var(--surface-2)", borderColor: "var(--border)", color: "var(--text)" }}
           >
             {labels.download}
           </a>
-          <button type="button" aria-label={labels.close} onClick={onClose} className="stitch-btn h-11 w-11 hover:opacity-80">
+          <button
+            type="button"
+            aria-label={labels.close}
+            onClick={onClose}
+            className="stitch-btn h-11 w-11 border hover:opacity-80"
+            style={{ backgroundColor: "var(--surface-2)", borderColor: "var(--border)", color: "var(--text)" }}
+          >
             ✕
           </button>
         </header>
@@ -191,8 +197,8 @@ export function DocViewerDialog({
             </p>
           )}
           {failed && (
-            <div className="absolute inset-0 flex flex-col items-center justify-center gap-3 px-6 text-center" style={{ color: "var(--muted)" }}>
-              <p className="text-sm">{labels.failed}</p>
+            <div className="absolute inset-0 flex flex-col items-center justify-center gap-3 px-6 text-center">
+              <p className="text-sm font-medium" style={{ color: "var(--text)" }}>{labels.failed}</p>
               <div className="flex flex-wrap items-center justify-center gap-2">
                 <button
                   type="button"
@@ -201,12 +207,17 @@ export function DocViewerDialog({
                     setState(null);
                     setReloadKey((n) => n + 1);
                   }}
-                  className="stitch-btn h-11 px-4 text-xs font-semibold text-white"
+                  className="stitch-btn h-11 px-4 text-xs font-semibold text-white hover:opacity-90"
                   style={{ backgroundColor: "var(--accent)" }}
                 >
                   {labels.retry}
                 </button>
-                <a href={url} download className="stitch-btn h-11 px-4 text-xs" style={{ backgroundColor: "var(--surface-2)" }}>
+                <a
+                  href={url}
+                  download
+                  className="stitch-btn h-11 border px-4 text-xs"
+                  style={{ backgroundColor: "var(--surface-2)", borderColor: "var(--border)", color: "var(--text)" }}
+                >
                   {labels.download}
                 </a>
               </div>

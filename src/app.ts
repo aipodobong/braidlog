@@ -4,6 +4,7 @@ import type { AiAdapter, StatementSpec, StorageAdapter, VectorAdapter } from "./
 import type { BlobAdapter } from "./storage/blob-adapter.js";
 import {
   blocksToMarkdown,
+  buildLocalInsight,
   buildZip,
   classifyActor,
   diffBlocks,
@@ -2747,7 +2748,10 @@ export function createSupernoteApp(deps: AppDeps) {
         return c.text(errText("page_not_found", 404).body, 404);
       }
 
-      const etag = `"v${row.version}-${row.updated_at}"`;
+      // The ETag names the insight too: generating one changes neither `version` nor
+      // `updated_at`, so a reader holding the note's old ETag would get a 304 for a payload
+      // that now carries an insight — the panel then stayed empty until the body was edited.
+      const etag = `"v${row.version}-${row.updated_at}-${row.insight_updated_at ?? ""}"`;
 
       // P2-9 Incremental block diff: `?since_version=<N>` returns only the blocks that changed.
       let diffFallback: string | null = null;
@@ -4450,7 +4454,7 @@ export function createSupernoteApp(deps: AppDeps) {
 
       const result = deps.ai
         ? { ...(await deps.ai.summarize(content, body?.prompt)) }
-        : { model: "deterministic-l0", summary: `### Summary\n\n${extractSummaryL0(content, 240)}` };
+        : { model: "deterministic-l0", summary: buildLocalInsight(content) };
       const summary = String((result as { summary?: unknown }).summary ?? "");
       const generatedAt = new Date().toISOString();
 

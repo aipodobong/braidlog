@@ -1935,7 +1935,12 @@ export function useWorkspace() {
     leaveOpenNote();
     setStatsOpen(false);
     setActorFilter(actor);
-    void loadList(search, { actor });
+    // An actor is a note list, like a tag: pressing one on the activity timeline or the graph
+    // screen left the reader there (those scopes return before a list load) with the filter set
+    // and nothing on screen (state-transition audit, 2026-12-09). Come back to the list.
+    const nextScope: ViewScope = scope === "activity" || scope === "graph" ? "all" : scope;
+    if (nextScope !== scope) setScope(nextScope);
+    void loadList(search, { scope: nextScope, actor });
   };
 
   const toggleFolderCollapse = (path: string) => {
@@ -2187,19 +2192,32 @@ export function useWorkspace() {
         // The reader may have opened another note while the model was thinking; its insight
         // must not appear under this one.
         if (openNoteIdRef.current !== targetId) return;
-        setInsightMd(j.summary || "");
-        setInsightVersion(typeof j.insight_version === "number" ? j.insight_version : detail.version);
-        setInsightUpdatedAt(typeof j.insight_updated_at === "string" ? j.insight_updated_at : new Date().toISOString());
+        const summary = j.summary || "";
+        const insightVersionNow = typeof j.insight_version === "number" ? j.insight_version : detail.version;
+        const insightUpdatedNow = typeof j.insight_updated_at === "string" ? j.insight_updated_at : new Date().toISOString();
+        setInsightMd(summary);
+        setInsightVersion(insightVersionNow);
+        setInsightUpdatedAt(insightUpdatedNow);
         setDetail((cur) =>
           cur && cur.id === targetId
             ? {
                 ...cur,
-                insight_md: j.summary || "",
-                insight_version: typeof j.insight_version === "number" ? j.insight_version : cur.version,
-                insight_updated_at: typeof j.insight_updated_at === "string" ? j.insight_updated_at : null,
+                insight_md: summary,
+                insight_version: insightVersionNow,
+                insight_updated_at: insightUpdatedNow,
               }
             : cur,
         );
+        // The note cache is what repaints the note when the reader leaves and comes back: without
+        // this, the cached body (fetched before the insight existed) painted an empty panel and
+        // the fresh ETag could not help because the cache held the old text ("AI 생성하고 나갔다
+        // 들어오면 글이 사라짐").
+        cache.patchDetail(targetId, (prev) => ({
+          ...prev,
+          insight_md: summary,
+          insight_version: insightVersionNow,
+          insight_updated_at: insightUpdatedNow,
+        }));
       } else {
         showToast(t("error.insightFailed"));
       }

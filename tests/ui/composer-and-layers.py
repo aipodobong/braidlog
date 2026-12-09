@@ -291,7 +291,7 @@ def main() -> int:
         broken.evaluate("(t) => localStorage.setItem('sn2.token', t)", TOKEN)
         broken.reload(wait_until="networkidle")
         broken.wait_for_timeout(2500)
-        broken.get_by_role("button", name="에이전트 토큰 통계").click()
+        broken.get_by_role("button", name="에이전트별 바이트 통계").click()
         broken.wait_for_timeout(2000)
         main_text = broken.locator("main").inner_text()
         check(
