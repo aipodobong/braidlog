@@ -200,6 +200,7 @@ export function App() {
           openStats={openStats}
           openViewerTest={openViewerTest}
           setStatsOpen={setStatsOpen}
+          statsOpen={statsOpen}
           folders={folders}
           foldersLoaded={foldersLoaded}
           folderPaths={folderPaths}
@@ -331,6 +332,7 @@ export function App() {
               openStats={openStats}
               openViewerTest={openViewerTest}
           setStatsOpen={setStatsOpen}
+              statsOpen={statsOpen}
               folders={folders}
           foldersLoaded={foldersLoaded}
               folderPaths={folderPaths}

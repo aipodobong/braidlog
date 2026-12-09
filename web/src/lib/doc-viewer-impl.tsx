@@ -150,7 +150,18 @@ export function DocViewerDialog({
   const options = useMemo(() => documentViewerOptions(theme, locale), [theme, locale]);
 
   if (!open) return null;
-  const failed = Boolean(state?.error) && !ready;
+  // A pdf renderer reports a failed load as a *complete* load with no document behind it: a 404
+  // attachment and an unreadable file both end in `ready: true, error: null`, so the failure UI
+  // never appeared and the reader got a blank sheet with the renderer's own terse message. A pdf
+  // that actually has pages can always zoom; one that rendered nothing cannot. (An hwpx reports
+  // the same flags, so the check stays on the format that has pages.)
+  const pdfWithoutPages =
+    Boolean(state?.ready) &&
+    state?.lifecycle?.type === "pdf" &&
+    Boolean(state?.availability) &&
+    state.availability?.zoom === false &&
+    state.availability?.zoomReset === false;
+  const failed = (Boolean(state?.error) && !ready) || pdfWithoutPages;
 
   return (
     <div

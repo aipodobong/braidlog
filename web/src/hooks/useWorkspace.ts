@@ -155,6 +155,16 @@ export function useWorkspace() {
   // request; the older one may still be on the wire, and its rows must not overwrite the newer
   // answer (the classic "click All notes, see the tag's page arrive last" bug).
   const listReqRef = useRef(0);
+  // The filters the list on screen was actually loaded with (`loadList` may be called with
+  // options that differ from state). `loadMore` reads the next page for *that* list, and only
+  // that list may append to the workspace totals.
+  const listQueryRef = useRef<{
+    q: string;
+    scope: ViewScope;
+    folder: string | null;
+    actor: string | null;
+    tag: string | null;
+  }>({ q: "", scope: "all", folder: null, actor: null, tag: null });
   // Which `/tags` answer the sidebar may paint: a scope change issues a new request while the
   // older one is still in the air, and the late answer used to describe the wrong folder.
   const tagsReqRef = useRef(0);
@@ -529,6 +539,7 @@ export function useWorkspace() {
     // request; the older one may still be on the wire, and its rows must not overwrite the newer
     // answer (the classic "click All notes, see the tag's page arrive last" bug).
     const reqId = ++listReqRef.current;
+    listQueryRef.current = { q, scope: wantedScope, folder: wantedFolder, actor: wantedActor, tag: wantedTag };
     // One snapshot per (search, scope, folder, actor, tag). A search answer is per-keystroke and
     // stays on the network; every scope the reader lands on is cached.
     const snapshotKey = q.trim()
@@ -774,16 +785,20 @@ export function useWorkspace() {
     if (!nextCursor || loadingMore) return;
     // Page 2 belongs to the list the reader is on now; a filter change meanwhile makes it moot.
     const reqId = listReqRef.current;
+    // Built from the query the list was loaded with, not from state: a caller that passed
+    // `{ scope, folder, tag }` left state a beat behind, and page 2 then belonged to another list.
+    const query = listQueryRef.current;
+    const q = query.q;
     setLoadingMore(true);
     try {
       const params = new URLSearchParams({ limit: "40", cursor: nextCursor });
       // Search results page with their own `off|<n>` cursor: keep `q` so page 2 is the same query.
-      if (search.trim()) params.set("q", search.trim());
-      if (scope === "archived") params.set("status", "archived");
-      if (scope === "pinned") params.set("pinned", "1");
-      if (folderFilter !== null) params.set("folder", folderFilter);
-      if (actorFilter) params.set("actor", actorFilter);
-      if (tagFilter) params.set("tag", tagFilter);
+      if (q.trim()) params.set("q", q.trim());
+      if (query.scope === "archived") params.set("status", "archived");
+      if (query.scope === "pinned") params.set("pinned", "1");
+      if (query.folder !== null) params.set("folder", query.folder);
+      if (query.actor) params.set("actor", query.actor);
+      if (query.tag) params.set("tag", query.tag);
       const res = await fetch(`/api/v1/query?${params.toString()}`, {
         headers: authHeaders(),
       });
@@ -800,7 +815,17 @@ export function useWorkspace() {
       const seen = new Set(items.map((i) => i.id));
       const merged = [...items, ...page.filter((i) => !seen.has(i.id))];
       setItems(merged);
-      if (!search.trim()) setAllItems(merged);
+      // `allItems` is the whole workspace (the sidebar's tag/actor counts and the stats screen
+      // read it). A page fetched under a filter is a subset, and appending it to — or, worse,
+      // putting it in place of — the workspace list left the chrome describing the filter. Only
+      // the unfiltered workspace list grows it, and it grows: page 2 never replaces page 1.
+      const wholeWorkspace =
+        !q.trim() && query.tag === null && query.actor === null && query.folder === null && query.scope === "all";
+      if (wholeWorkspace) {
+        const known = allItems.length >= items.length ? allItems : items;
+        const seenAll = new Set(known.map((i) => i.id));
+        setAllItems([...known, ...page.filter((i) => !seenAll.has(i.id))]);
+      }
       setTotalNotes(Number(data.total ?? totalNotes));
       setNextCursor((data.next_cursor as string | null | undefined) ?? null);
       setListError(null);
