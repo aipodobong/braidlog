@@ -35,31 +35,49 @@ export interface Env {
  */
 const WORKERS_AI_MODEL = "@cf/google/gemma-4-26b-a4b-it";
 
+/** The chat input this Worker sends: one shape, so the two callers cannot drift apart. */
+type WorkersAiChatInput = {
+  messages: Array<{ role: "system" | "user"; content: string }>;
+  max_tokens?: number;
+  /** Gemma 4 thinks before it answers unless told not to (see `runWorkersAi`). */
+  chat_template_kwargs?: { enable_thinking?: boolean };
+};
+
 /**
- * Runs one prompt on the model. A failure is logged with the model and the provider's own message
- * and then re-thrown: an insight that quietly fell back to the rule-based text looked identical
- * to a working model, which is what made the missing `ai` binding in staging hard to see.
+ * Runs one prompt on the model, twice at most, and returns its text.
+ *
+ * `chat_template_kwargs.enable_thinking` is false on purpose. The model page defaults it to true,
+ * and with thinking on the same note sometimes came back with an empty answer: the reasoning ran
+ * on and the visible content had no budget left. A summary needs no deliberation, and what the
+ * panel shows is the answer, not the thinking.
+ *
+ * An empty answer is retried once and then thrown. An insight that quietly fell back to the
+ * rule-based text looked identical to a working model — that is what hid the missing `ai` binding
+ * in staging — so a failure has to reach the caller.
  */
-async function runWorkersAi(
-  env: Env,
-  purpose: string,
-  input: Parameters<Ai["run"]>[1],
-): Promise<string> {
+async function runWorkersAi(env: Env, purpose: string, input: WorkersAiChatInput): Promise<string> {
   if (!env.AI) return "";
-  let answer: unknown;
-  try {
-    answer = await env.AI.run(WORKERS_AI_MODEL as Parameters<Ai["run"]>[0], input);
-  } catch (err) {
-    const detail = err instanceof Error ? `${err.name}: ${err.message}` : String(err);
-    console.error(`workers_ai_failed ${JSON.stringify({ model: WORKERS_AI_MODEL, purpose, detail })}`);
-    throw new Error(`${purpose}: ${WORKERS_AI_MODEL} — ${detail}`);
+  const body = { ...input, chat_template_kwargs: { ...input.chat_template_kwargs, enable_thinking: false } };
+  let lastKeys = "";
+  for (let attempt = 1; attempt <= 2; attempt += 1) {
+    let answer: unknown;
+    try {
+      answer = await env.AI.run(
+        WORKERS_AI_MODEL as Parameters<Ai["run"]>[0],
+        body as unknown as Parameters<Ai["run"]>[1],
+      );
+    } catch (err) {
+      const detail = err instanceof Error ? `${err.name}: ${err.message}` : String(err);
+      console.error(`workers_ai_failed ${JSON.stringify({ model: WORKERS_AI_MODEL, purpose, attempt, detail })}`);
+      throw new Error(`${purpose}: ${WORKERS_AI_MODEL} — ${detail}`);
+    }
+    const text = normalizeInsightText(aiAnswerText(answer));
+    if (text) return text;
+    lastKeys = answer && typeof answer === "object" ? Object.keys(answer as object).join(",") : typeof answer;
+    console.error(`workers_ai_empty ${JSON.stringify({ model: WORKERS_AI_MODEL, purpose, attempt, keys: lastKeys })}`);
   }
-  const text = normalizeInsightText(aiAnswerText(answer));
-  if (!text) {
-    const keys = answer && typeof answer === "object" ? Object.keys(answer as object).join(",") : typeof answer;
-    console.error(`workers_ai_empty ${JSON.stringify({ model: WORKERS_AI_MODEL, purpose, keys })}`);
-  }
-  return text;
+  // Answering with "" would store an empty insight over the last good one.
+  throw new Error(`${purpose}: ${WORKERS_AI_MODEL} — empty answer (fields: ${lastKeys})`);
 }
 
 function createWorkerAi(env: Env): AiAdapter | undefined {

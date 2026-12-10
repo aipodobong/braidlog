@@ -93,8 +93,20 @@ export function registerInsightRoute(app: App, prefix: ApiPrefix, ctx: AppContex
       if (!content) return c.text(errText("empty_content", 400).body, 400);
 
       const result = deps.ai
-        ? { ...(await deps.ai.summarize(content, body?.prompt)) }
+        ? await deps.ai
+            .summarize(content, body?.prompt)
+            .catch((err: unknown) => {
+              // A model failure is answered as its own error, with the model and the provider's
+              // message, instead of the generic `ERR|internal_error` a thrown exception becomes:
+              // the reader can then see which model was called and why it gave nothing.
+              const detail = (err instanceof Error ? err.message : String(err)).slice(0, 400);
+              console.error("insight_failed", detail);
+              return { error: detail };
+            })
         : { model: "deterministic-l0", summary: buildLocalInsight(content) };
+      if ("error" in result) {
+        return c.json({ ok: false, error: "ERR|ai_failed", detail: result.error }, 502);
+      }
       const summary = String((result as { summary?: unknown }).summary ?? "");
       const generatedAt = new Date().toISOString();
 
