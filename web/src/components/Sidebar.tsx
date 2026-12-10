@@ -127,6 +127,8 @@ export interface SidebarProps {
   dropTargetProps: (folder: string | null) => DropProps;
   dropFolder: string | null;
   dragMemoId: string | null;
+  /** A read-only demo or read token: no `+`, no `⋯`, no folder mutation at all. */
+  readOnly?: boolean;
   /** Create / rename / delete a folder from the sidebar (`+` and `⋯`). */
   folderActions?: {
     create: (folder: string) => Promise<boolean>;
@@ -200,6 +202,7 @@ export function Sidebar({
   dropTargetProps,
   dropFolder,
   dragMemoId,
+  readOnly,
   folderActions,
   actorOptions,
   actorFilter,
@@ -321,7 +324,7 @@ export function Sidebar({
                 </span>
               )}
             </button>
-            {folderActions && (
+            {folderActions && !readOnly && (
               <button
                 type="button"
                 aria-label={t("folder.more")}
@@ -813,7 +816,7 @@ export function Sidebar({
             <span>{t("sidebar.folders")}</span>
             <span className="flex items-center gap-1">
               <span className="stitch-tabular text-[12px]">{folderPaths.filter(Boolean).length}</span>
-              {folderActions && (
+              {folderActions && !readOnly && (
                 <button
                   type="button"
                   aria-label={t("folder.add")}

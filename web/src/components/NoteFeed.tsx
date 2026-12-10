@@ -549,7 +549,7 @@ export function NoteFeed({
                           <span className="flex shrink-0 items-center gap-1 whitespace-nowrap">
                             {/* A mouse can drag the card itself; this grip is the handle a finger
                                 uses (the card around it keeps scrolling the list). */}
-                            <NoteDragGrip
+                            {!readOnly && <NoteDragGrip
                               id={item.id}
                               label={t("drag.grab")}
                               onStart={(id) => setDragMemoId(id)}
@@ -558,7 +558,7 @@ export function NoteFeed({
                                 setDropTrash(Boolean(target && "trash" in target));
                               }}
                               onEnd={(id, target) => dropNote(id, target)}
-                            />
+                            />}
                             {Boolean(item.pinned) && (
                               <Pin className="size-3 shrink-0" style={{ color: "var(--accent)" }} aria-label={t("note.pinned")} />
                             )}

@@ -221,7 +221,8 @@ export function App() {
           dropTargetProps={dropTargetProps}
           dropFolder={dropFolder}
           dragMemoId={dragMemoId}
-          folderActions={folderActions}
+          readOnly={readOnly}
+          folderActions={readOnly ? undefined : folderActions}
           actorOptions={actorOptions}
           actorFilter={actorFilter}
           selectActor={selectActor}
@@ -354,7 +355,8 @@ export function App() {
               dropTargetProps={dropTargetProps}
               dropFolder={dropFolder}
               dragMemoId={dragMemoId}
-              folderActions={folderActions}
+              readOnly={readOnly}
+              folderActions={readOnly ? undefined : folderActions}
               actorOptions={actorOptions}
               actorFilter={actorFilter}
               selectActor={selectActor}
