@@ -30,6 +30,26 @@ export function actorKind(actor: string | null | undefined, serverKind?: string 
   return "agent";
 }
 
+/**
+ * The name a person reads, when the stored id is an infrastructure word rather than a name.
+ *
+ * The bootstrap token is minted as `owner-bootstrap` (and the Node server as `owner-node`), which
+ * is what the API and the activity log must keep saying — but as a byline under every note it
+ * read as a machine id. The owner's assistant is Rina, so a card, a comment and the account menu
+ * all say Rina while the token identity stays untouched.
+ */
+const DISPLAY_NAMES: Record<string, string> = {
+  "owner-bootstrap": "Rina",
+  "owner-node": "Rina",
+  "demo-visitor": "Demo visitor",
+};
+
+export function actorName(actor: string | null | undefined): string {
+  const name = String(actor ?? "").trim();
+  if (!name) return "?";
+  return DISPLAY_NAMES[name.toLowerCase()] ?? name;
+}
+
 /** `🤖 muse` for an agent, `👤 owner` for a person — one badge used by every surface. */
 export function actorLabel(actor: string | null | undefined, _kind?: ActorKind): string {
   const name = String(actor ?? "").trim() || "?";

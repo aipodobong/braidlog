@@ -3,7 +3,7 @@ import { MAX_COMMENT_BYTES } from "../constants.js";
 import { errText } from "../errors.js";
 import { randomHex } from "../http/keys.js";
 import { classifyActor } from "../../lib/note-utils.js";
-import { knownMentionActors, syncMentions } from "../notes/guardrails.js";
+import { clearMentions, knownMentionActors, syncMentions } from "../notes/guardrails.js";
 import type { AppContext } from "../context.js";
 import type { ApiPrefix, App } from "../types.js";
 
@@ -88,6 +88,95 @@ export function registerCommentShareRoutes(app: App, prefix: ApiPrefix, ctx: App
       // The response now carries the author's kind, so the client paints 👤/🤖 on the comment it
       // just posted without re-reading the whole discussion to learn it.
       return c.json({ ok: true, id, comment, actor_kind: comment.actor_kind }, 201);
+    });
+
+    // 2e.1b Edit a comment — the author, or the workspace owner (admin).
+    //
+    // A discussion is part of the record, so an edit never overwrites silently: `updated_at`
+    // moves and the client keeps showing the original `created_at`. Mentions are re-synced from
+    // the new text, exactly as they are for a posted comment, because an edit can add or drop
+    // one. A comment on a trashed note is gone with the note (404).
+    app.patch(`${prefix}/comments/:cid`, async (c) => {
+      const authErr = await authenticate(c, true);
+      if (authErr) return authErr;
+      const auth = c.get("auth");
+      const cid = c.req.param("cid");
+      const row = await deps.storage.first<{
+        id: string;
+        memo_id: string;
+        author: string;
+        created_at: string;
+        memo_status: string;
+      }>(
+        `SELECT c.id, c.memo_id, c.author, c.created_at, m.status AS memo_status
+           FROM comments c JOIN memos m ON m.id = c.memo_id
+          WHERE c.id = ?`,
+        [cid],
+      );
+      if (!row || row.memo_status === "trashed") return c.text(errText("comment_not_found", 404).body, 404);
+      // An agent may edit its own words; only an admin may edit someone else's.
+      if (row.author !== auth.agentId && auth.role !== "admin") {
+        return c.text(errText("comment_forbidden", 403).body, 403);
+      }
+      const body = (await c.req.json().catch(() => null)) as { content?: unknown } | null;
+      if (typeof body?.content !== "string" || !body.content.trim()) {
+        return c.text(errText("empty_content", 400).body, 400);
+      }
+      const content = body.content.trim();
+      if (new TextEncoder().encode(content).byteLength > MAX_COMMENT_BYTES) {
+        return c.text(errText("comment_too_large", 400).body, 400);
+      }
+      const updatedAt = new Date().toISOString();
+      await deps.storage.execute("UPDATE comments SET content = ?, updated_at = ? WHERE id = ?", [content, updatedAt, cid]);
+      const humans = await actorSet();
+      const knownActors = await knownMentionActors(deps, humans);
+      await syncMentions(deps, {
+        memoId: row.memo_id,
+        sourceType: "comment",
+        sourceId: cid,
+        content,
+        mentionedBy: auth.agentId,
+        knownActors,
+      });
+      await emitChange(c, "comment.updated", { id: row.memo_id, version: null }, auth.agentId, { comment_id: cid });
+      return c.json({
+        ok: true,
+        id: cid,
+        comment: {
+          id: cid,
+          content,
+          author: row.author,
+          actor_kind: classifyActor(row.author, humans),
+          created_at: row.created_at,
+          updated_at: updatedAt,
+        },
+      });
+    });
+
+    // 2e.1c Delete a comment — the author, or the workspace owner (admin).
+    //
+    // The row goes, and so do the inbox entries it created: a deleted comment must not keep
+    // pinging an agent about a sentence nobody can read any more. The note itself is untouched
+    // (its version does not move), so a reader holding the note keeps a clean 200.
+    app.delete(`${prefix}/comments/:cid`, async (c) => {
+      const authErr = await authenticate(c, true);
+      if (authErr) return authErr;
+      const auth = c.get("auth");
+      const cid = c.req.param("cid");
+      const row = await deps.storage.first<{ id: string; memo_id: string; author: string; memo_status: string }>(
+        `SELECT c.id, c.memo_id, c.author, m.status AS memo_status
+           FROM comments c JOIN memos m ON m.id = c.memo_id
+          WHERE c.id = ?`,
+        [cid],
+      );
+      if (!row || row.memo_status === "trashed") return c.text(errText("comment_not_found", 404).body, 404);
+      if (row.author !== auth.agentId && auth.role !== "admin") {
+        return c.text(errText("comment_forbidden", 403).body, 403);
+      }
+      await deps.storage.execute("DELETE FROM comments WHERE id = ?", [cid]);
+      await clearMentions(deps, "comment", cid);
+      await emitChange(c, "comment.deleted", { id: row.memo_id, version: null }, auth.agentId, { comment_id: cid });
+      return c.json({ ok: true, id: cid, deleted: true });
     });
 
     // 2e.2 Public share links — the note body and nothing else, for whoever holds the token.

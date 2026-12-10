@@ -2,14 +2,22 @@
  * The discussion under a note: the comment list (photos live inline as data URIs, so prose and
  * pictures keep their order) and the input row with its camera button, drag-and-drop target and
  * the fade-in that only runs when the list lands late.
+ *
+ * A comment is written in the same Markdown as a note, so it is read with the same renderer:
+ * tables scroll instead of widening the card, fenced code keeps its own block, and inline
+ * emphasis is emphasis. The author can edit or delete their own words (an admin can edit anyone's)
+ * — the server is the authority, this is only where the buttons are.
  */
 
-import { useEffect, useRef } from "react";
+import { useEffect, useRef, useState } from "react";
 import type { Dispatch, RefObject, SetStateAction } from "react";
-import { ImagePlus, MessageSquare, Send } from "lucide-react";
+import { ImagePlus, MessageSquare, Pencil, Send, Trash2 } from "lucide-react";
 import type { createTranslator, Locale } from "../i18n";
-import { actorKind } from "../lib/actor";
-import { commentParts, formatStamp } from "../lib/note-utils";
+import { actorKind, actorName } from "../lib/actor";
+import { formatStamp } from "../lib/note-utils";
+import { animateFade } from "../lib/motion";
+import { MarkdownView } from "../lib/markdown";
+import { Avatar } from "./Avatar";
 import type { CommentRow } from "../types";
 
 export interface CommentsSectionProps {
@@ -34,6 +42,12 @@ export interface CommentsSectionProps {
   commentImages: string[];
   setCommentImages: Dispatch<SetStateAction<string[]>>;
   setLightbox: Dispatch<SetStateAction<{ src: string; alt: string } | null>>;
+  /** The signed-in actor's raw id (the server compares it with `comment.author`). */
+  myActor?: string | null;
+  /** An admin (the workspace owner) may edit anyone's comment. */
+  isAdmin?: boolean;
+  updateComment?: (commentId: string, content: string) => Promise<boolean>;
+  deleteComment?: (commentId: string) => Promise<boolean>;
 }
 
 export function CommentsSection({
@@ -58,6 +72,10 @@ export function CommentsSection({
   commentImages,
   setCommentImages,
   setLightbox,
+  myActor,
+  isAdmin,
+  updateComment,
+  deleteComment,
 }: CommentsSectionProps) {
   // One input bar: the textarea starts at a single line and grows with the writing, the way a
   // chat field does, instead of showing a fixed three-row box next to two round buttons.
@@ -68,6 +86,49 @@ export function CommentsSection({
     el.style.height = "auto";
     el.style.height = `${Math.min(160, Math.max(24, el.scrollHeight))}px`;
   }, [commentDraft]);
+
+  // Inline edit and the delete confirmation are card-local: a discussion of forty comments must
+  // not open a modal over the note to change one line.
+  const [editingId, setEditingId] = useState<string | null>(null);
+  const [editDraft, setEditDraft] = useState("");
+  const [editBusy, setEditBusy] = useState(false);
+  const [confirmId, setConfirmId] = useState<string | null>(null);
+  const [deleteBusy, setDeleteBusy] = useState(false);
+  const editRef = useRef<HTMLDivElement | null>(null);
+  const confirmRef = useRef<HTMLDivElement | null>(null);
+  useEffect(() => {
+    if (editingId) animateFade(editRef.current, 150);
+  }, [editingId]);
+  useEffect(() => {
+    if (confirmId) animateFade(confirmRef.current, 150);
+  }, [confirmId]);
+  // A note change (or a list reload) ends an edit that belonged to another discussion.
+  useEffect(() => {
+    setEditingId(null);
+    setConfirmId(null);
+    setEditDraft("");
+  }, [detailId]);
+
+  const canTouch = (cm: CommentRow) => !demoMode && (Boolean(isAdmin) || (myActor != null && myActor === cm.author));
+
+  const saveEdit = async (commentId: string) => {
+    if (!updateComment || editBusy || !editDraft.trim()) return;
+    setEditBusy(true);
+    const ok = await updateComment(commentId, editDraft);
+    setEditBusy(false);
+    if (ok) {
+      setEditingId(null);
+      setEditDraft("");
+    }
+  };
+
+  const confirmDelete = async (commentId: string) => {
+    if (!deleteComment || deleteBusy) return;
+    setDeleteBusy(true);
+    const ok = await deleteComment(commentId);
+    setDeleteBusy(false);
+    if (ok) setConfirmId(null);
+  };
 
   return (
                 <section className="mt-6 border-t pt-4" style={{ borderColor: "var(--border)" }}>
@@ -96,7 +157,10 @@ export function CommentsSection({
                         {t("comments.empty")}
                       </span>
                     )}
-                    {comments.map((cm) => (
+                    {comments.map((cm) => {
+                      const kind = actorKind(cm.author, cm.actor_kind);
+                      const edited = Boolean(cm.updated_at && cm.created_at && cm.updated_at !== cm.created_at);
+                      return (
                       <article
                         key={cm.id}
                         // No per-item entrance: one card that slides in after the one above it is
@@ -108,35 +172,127 @@ export function CommentsSection({
                           className="mb-1 flex items-center justify-between gap-2 text-[12px]"
                           style={{ color: "var(--muted)" }}
                         >
-                          <span className="truncate">
-                            {actorKind(cm.author, cm.actor_kind) === "agent" ? "🤖" : "👤"} {cm.author}
+                          <span className="flex min-w-0 items-center gap-1.5">
+                            <Avatar name={cm.author} kind={kind} size={18} />
+                            <span className="truncate">{actorName(cm.author)}</span>
                           </span>
-                          <time className="stitch-tabular shrink-0" dateTime={cm.created_at}>
-                            {formatStamp(cm.created_at, locale)}
-                          </time>
+                          <span className="flex shrink-0 items-center gap-1">
+                            <time className="stitch-tabular" dateTime={cm.created_at}>
+                              {formatStamp(cm.created_at, locale)}
+                            </time>
+                            {edited && <span className="text-[11px] opacity-80">· {t("comments.editedMark")}</span>}
+                            {canTouch(cm) && editingId !== cm.id && confirmId !== cm.id && (
+                              <span className="ml-0.5 flex items-center">
+                                <button
+                                  type="button"
+                                  aria-label={t("comments.edit")}
+                                  title={t("comments.edit")}
+                                  onClick={() => {
+                                    setConfirmId(null);
+                                    setEditingId(cm.id);
+                                    setEditDraft(cm.content);
+                                  }}
+                                  className="grid size-7 place-items-center rounded-md hover:opacity-70"
+                                >
+                                  <Pencil className="size-3.5" />
+                                </button>
+                                <button
+                                  type="button"
+                                  aria-label={t("comments.delete")}
+                                  title={t("comments.delete")}
+                                  onClick={() => {
+                                    setEditingId(null);
+                                    setConfirmId(cm.id);
+                                  }}
+                                  className="grid size-7 place-items-center rounded-md hover:opacity-70"
+                                  style={{ color: "var(--error-text)" }}
+                                >
+                                  <Trash2 className="size-3.5" />
+                                </button>
+                              </span>
+                            )}
+                          </span>
                         </div>
-                        <p className="whitespace-pre-wrap text-[13px] leading-relaxed">
-                          {/* 이미지는 본문 안에 data URI로 들어간다: 본문/사진 순서를 그대로 보여준다. */}
-                          {commentParts(cm.content).map((part, idx) =>
-                            part.kind === "image" ? (
-                              <img
-                                key={idx}
-                                src={part.value}
-                                alt=""
-                                // Decoded on the spot: a lazy data URI lands a beat after its card
-                                // and stretches the card under the reader's thumb.
-                                decoding="sync"
-                                onClick={() => setLightbox({ src: part.value, alt: "" })}
-                                className="my-1.5 block max-h-64 w-auto max-w-full cursor-zoom-in rounded-lg border"
-                                style={{ borderColor: "var(--border)" }}
-                              />
-                            ) : (
-                              <span key={idx}>{part.value}</span>
-                            ),
-                          )}
-                        </p>
+                        {editingId === cm.id ? (
+                          <div ref={editRef}>
+                            <textarea
+                              value={editDraft}
+                              onChange={(e) => setEditDraft(e.target.value)}
+                              aria-label={t("comments.edit")}
+                              rows={2}
+                              className="w-full resize-y rounded-lg bg-transparent p-1 text-[13px] leading-relaxed outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)]"
+                              style={{ border: "1px solid var(--border)" }}
+                              onKeyDown={(e) => {
+                                if (e.key === "Escape") {
+                                  setEditingId(null);
+                                  setEditDraft("");
+                                }
+                                if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) void saveEdit(cm.id);
+                              }}
+                            />
+                            <div className="mt-1.5 flex justify-end gap-1.5">
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setEditingId(null);
+                                  setEditDraft("");
+                                }}
+                                className="stitch-btn h-7 px-2.5 text-[12px]"
+                                style={{ backgroundColor: "var(--bg)" }}
+                              >
+                                {t("common.cancel")}
+                              </button>
+                              <button
+                                type="button"
+                                disabled={editBusy || !editDraft.trim()}
+                                onClick={() => void saveEdit(cm.id)}
+                                className="stitch-btn h-7 px-2.5 text-[12px] text-white disabled:opacity-40"
+                                style={{ backgroundColor: "var(--accent)" }}
+                              >
+                                {t("comments.save")}
+                              </button>
+                            </div>
+                          </div>
+                        ) : confirmId === cm.id ? (
+                          <div ref={confirmRef} className="rounded-lg p-1.5" style={{ backgroundColor: "var(--bg)" }}>
+                            <p className="mb-1.5 text-[12.5px]">{t("comments.deleteConfirm")}</p>
+                            <div className="flex justify-end gap-1.5">
+                              <button
+                                type="button"
+                                onClick={() => setConfirmId(null)}
+                                className="stitch-btn h-7 px-2.5 text-[12px]"
+                                style={{ backgroundColor: "var(--surface-2)" }}
+                              >
+                                {t("common.cancel")}
+                              </button>
+                              <button
+                                type="button"
+                                disabled={deleteBusy}
+                                onClick={() => void confirmDelete(cm.id)}
+                                className="stitch-btn h-7 px-2.5 text-[12px] text-white disabled:opacity-40"
+                                style={{ backgroundColor: "var(--error-text)" }}
+                              >
+                                {t("comments.delete")}
+                              </button>
+                            </div>
+                          </div>
+                        ) : (
+                          <div className="comment-md">
+                            {/* Images are `data:` URIs inside the comment text: the same renderer as a
+                                note body, with only that one exception, keeps prose/photo order and
+                                the lightbox the reader already knows. */}
+                            <MarkdownView
+                              content={cm.content}
+                              compact
+                              allowInlineDataImages
+                              onImageClick={(src, alt) => setLightbox({ src, alt })}
+                              externalImageLabel={t("comments.loadImage")}
+                            />
+                          </div>
+                        )}
                       </article>
-                    ))}
+                      );
+                    })}
                   </div>
                   {demoMode ? (
                     <p className="mt-2 text-xs" style={{ color: "var(--muted)" }}>
@@ -234,4 +390,3 @@ export function CommentsSection({
                 </section>
   );
 }
-

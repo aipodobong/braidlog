@@ -1036,6 +1036,81 @@ export function useWorkspace() {
     }
   };
 
+  // --- Folder management (the sidebar's `+` and `⋯`) -----------------------------------------
+  // Each action answers whether it landed, so the row's inline editor or confirmation only closes
+  // when the server agreed. The list is reloaded because a rename/delete rewrites the folder of
+  // notes that were already on screen.
+  const createFolder = async (folder: string): Promise<boolean> => {
+    try {
+      const res = await fetch("/api/v1/folders", {
+        method: "POST",
+        headers: authHeaders(),
+        body: JSON.stringify({ folder }),
+      });
+      if (!res.ok) {
+        showToast(t("folder.failed"));
+        return false;
+      }
+      showToast(t("folder.created"));
+      void loadFolders();
+      return true;
+    } catch {
+      showToast(t("folder.failed"));
+      return false;
+    }
+  };
+
+  const renameFolder = async (from: string, to: string): Promise<boolean> => {
+    try {
+      const res = await fetch("/api/v1/folders", {
+        method: "PATCH",
+        headers: authHeaders(),
+        body: JSON.stringify({ from, to }),
+      });
+      if (!res.ok) {
+        showToast(t("folder.failed"));
+        return false;
+      }
+      showToast(t("folder.renamed"));
+      // The open list was filtered by the old path (or holds notes that just moved): read it again.
+      await loadList(search);
+      void loadFolders();
+      if (folderFilter === from || (folderFilter && folderFilter.startsWith(`${from}/`))) {
+        const next = folderFilter.replace(from, to);
+        setFolderFilter(next);
+        selectFolder(next);
+      }
+      return true;
+    } catch {
+      showToast(t("folder.failed"));
+      return false;
+    }
+  };
+
+  const deleteFolder = async (path: string, mode: "parent" | "root"): Promise<boolean> => {
+    try {
+      const res = await fetch(
+        `/api/v1/folders?path=${encodeURIComponent(path)}&mode=${encodeURIComponent(mode)}`,
+        { method: "DELETE", headers: authHeaders() },
+      );
+      if (!res.ok) {
+        showToast(t("folder.failed"));
+        return false;
+      }
+      showToast(t("folder.deleted"));
+      await loadList(search);
+      void loadFolders();
+      if (folderFilter && (folderFilter === path || folderFilter.startsWith(`${path}/`))) {
+        setFolderFilter(null);
+        selectFolder(null);
+      }
+      return true;
+    } catch {
+      showToast(t("folder.failed"));
+      return false;
+    }
+  };
+
   // --- Organising by drag: a card dropped on a folder moves there, dropped on the trash goes ---
   const moveMemoToFolder = async (id: string, folder: string) => {
     try {
@@ -2437,6 +2512,60 @@ export function useWorkspace() {
     }
   };
 
+  // --- Edit / delete one comment -------------------------------------------------------------
+  // The list is the note's discussion in the cache and on screen, so an edit replaces the row and
+  // a delete removes it — a reload is not needed to see the result, and reopening the note paints
+  // the corrected discussion at 0ms.
+  const updateComment = async (commentId: string, content: string): Promise<boolean> => {
+    const targetId = detail?.id ?? openNoteIdRef.current;
+    if (!targetId || demoMode || !content.trim()) return false;
+    try {
+      const res = await fetch(`/api/v1/comments/${encodeURIComponent(commentId)}`, {
+        method: "PATCH",
+        headers: authHeaders(),
+        body: JSON.stringify({ content: content.trim() }),
+      });
+      if (!res.ok) {
+        showToast(statusMessage(res.status));
+        return false;
+      }
+      const data = (await res.json()) as { comment: CommentRow };
+      const base = cache.commentsOf(targetId) ?? (openNoteIdRef.current === targetId ? comments : []);
+      const next = base.map((row) => (row.id === commentId ? { ...row, ...data.comment } : row));
+      rememberComments(targetId, next);
+      if (openNoteIdRef.current === targetId) setComments(next);
+      showToast(t("comments.edited"));
+      return true;
+    } catch {
+      showToast(t("error.actionFailed"));
+      return false;
+    }
+  };
+
+  const deleteComment = async (commentId: string): Promise<boolean> => {
+    const targetId = detail?.id ?? openNoteIdRef.current;
+    if (!targetId || demoMode) return false;
+    try {
+      const res = await fetch(`/api/v1/comments/${encodeURIComponent(commentId)}`, {
+        method: "DELETE",
+        headers: authHeaders(),
+      });
+      if (!res.ok && res.status !== 404) {
+        showToast(statusMessage(res.status));
+        return false;
+      }
+      const base = cache.commentsOf(targetId) ?? (openNoteIdRef.current === targetId ? comments : []);
+      const next = base.filter((row) => row.id !== commentId);
+      rememberComments(targetId, next);
+      if (openNoteIdRef.current === targetId) setComments(next);
+      showToast(t("comments.deleted"));
+      return true;
+    } catch {
+      showToast(t("error.actionFailed"));
+      return false;
+    }
+  };
+
   // --- Markdown toolbar (composer + inline editor) ---
   const { editorValue, editorEl, applyEditorResult, runToolbarAction,
     pickEditorFile, handleEditorFile } = useEditorActions({
@@ -2544,12 +2673,12 @@ export function useWorkspace() {
     setHistoryPick, historyBusy, comments, commentsLoading, commentsError, commentDraft, setCommentDraft,
     commentBusy, commentFileRef, commentImages, setCommentImages, toast, draftRef, editRef, toolbarFileRef, composerFull, setComposerFull,
     editorFull, setEditorFull, showToast, loadList, loadActivity, loadMore, signIn, signOut, changePassword,
-    dropTargetProps, trashDropProps, openShare, setShareEnabled, shareUrl, attachCommentFiles, detailId,
+    dropTargetProps, trashDropProps, folderActions: { create: createFolder, rename: renameFolder, remove: deleteFolder }, moveMemoToFolder, trashMemoById, openShare, setShareEnabled, shareUrl, attachCommentFiles, detailId,
     loadComments, drawerPanelRef, editAfterLoadRef, openDetailForEdit, openDetail, goHome, closeDetail,
     handleSaveEdit, reloadLatestEdit, applySearch, clearSearch, toggleSearch, toggleTag, applyScope, selectFolder,
     selectActor, toggleFolderCollapse, setMemoFlag, toggleTaskAt, handleEditorPaste, handleEditorDrop,
     handleCreate, handleDelete, handleInsight, handleWikiClick, handleImportFiles, exportObsidian, openStats,
     copyText, loadTokens, openInvite, createInvite, shareInvite, changeTokenRole, revokeToken, openTrash,
-    restoreTrashed, purgeTrashed, openHistory, restoreVersion, postComment, runToolbarAction, pickEditorFile,
+    restoreTrashed, purgeTrashed, openHistory, restoreVersion, postComment, updateComment, deleteComment, runToolbarAction, pickEditorFile,
     handleEditorFile, historyPreview, headings, allTags, tagCounts, agentCount: agentTotal, humanCount: humanTotal, visibleItems, actorOptions };
 }

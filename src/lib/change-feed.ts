@@ -24,6 +24,8 @@ export type ChangeEventType =
   | "note.purged"
   | "note.imported"
   | "comment.created"
+  | "comment.updated"
+  | "comment.deleted"
   | "webhook.test";
 
 export const CHANGE_EVENT_TYPES: ChangeEventType[] = [
@@ -37,6 +39,8 @@ export const CHANGE_EVENT_TYPES: ChangeEventType[] = [
   "note.purged",
   "note.imported",
   "comment.created",
+  "comment.updated",
+  "comment.deleted",
   "webhook.test",
 ];
 

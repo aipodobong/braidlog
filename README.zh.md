@@ -80,6 +80,18 @@ curl -s -X POST 'https://braidlog-demo.aipodobong.workers.dev/api/v1/ingest' -H 
 | --- | --- |
 | <img src="docs/assets/mobile-gallery-390.png" width="240" alt="Braidlog 画廊（390x844）：笔记卡片两列排布"> | <img src="docs/assets/mobile-detail-390.png" width="240" alt="Braidlog 笔记页（390x844）：工具栏与正文"> |
 
+## 2026-12-10 第二批更新
+
+- **评论也是 Markdown，而且可以修改。** 评论与笔记正文使用同一个安全渲染器 —— 可横向滚动的表格、代码块、行内格式，以及 `data:` 图片灯箱都保留。作者（或管理员）经过 150ms 确认后可以就地编辑或删除。`PATCH`/`DELETE /api/v1/comments/:id` 会按新文字重新同步 @提及，笔记版本号不会变动。
+- **AI 摘要改用界面语言作答。** 没有密钥时的替代摘要只用笔记自身的句子、标题和未勾选事项，生成韩语结构化 Markdown —— 핵심 요약 / 주요 포인트 / 다음 액션 —— 英文调试尾注已经去掉。Grok 与 Workers AI 也收到同样的三段式提示。
+- **文件夹可以自己管理。** 用 `+` 创建的空文件夹刷新后依然存在（新增 `folder_defs` 表，迁移 `0009`）。每行的 `⋯` 可连同子文件夹一起改名，或把其中笔记交给上级文件夹或未分类后只删文件夹。`POST`/`PATCH`/`DELETE /api/v1/folders`；改成已存在的文件夹会合并，改名不会提升笔记版本号。
+- **手指也能拖。** 抓住卡片上的手柄，`@dnd-kit/core` 会把它送到文件夹行或回收站（触摸长按 220ms，鼠标 4px），指针下的文件夹会亮起，卡片本身的 HTML5 拖拽仍为鼠标保留。
+- **头像与真实的称呼。** 每处署名、评论与统计行都为同一个人绘制同一个确定性头像，`owner-bootstrap` 在界面上读作 **Rina**，API 的令牌 ID 不变。
+- **统计表铺满宽度。** 代理 / 调用 / 传输三列均分行宽，桌面标签行从 32px 收紧到 24px。
+- **第四批也写进文档**：3D 图谱样式下拉、富文本网页剪藏（HTML → Markdown + R2）、笔记锁定、`@提及` 与 `/inbox`、令牌文件夹范围、首屏 FOUT 消除，以及 MCP 工具提示。
+
+`main`（2026-12-10）第二批时：契约测试 **194/194**，`tsc`（服务端 + Web）0 错误，Web 构建通过。
+
 ## 2026-12-10 更新
 
 在桌面和手机上实际点按一遍后做出的修改，以及这轮点按让它可以安全进行的结构拆分。契约测试（169 项）与 `tests/ui/state-transition-audit.mjs` 一起验证。
@@ -380,7 +392,7 @@ npm run dev:demo  # 带演示数据的只读实例 → http://localhost:8787
 npm run typecheck
 npm run build:server
 npm --prefix web install && npm --prefix web run build
-npm test          # 169/169 契约测试（tests/contract.test.ts）
+npm test          # 194/194 契约测试（tests/contract.test.ts）
 npm run bench
 ```
 

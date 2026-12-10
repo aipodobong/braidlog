@@ -121,6 +121,21 @@ function isSafeUrl(raw: string, opts?: { mailto?: boolean }): boolean {
 }
 
 /**
+ * A comment's photo is a `data:image/…;base64,…` URI the composer wrote into the text, so the
+ * discussion needs one narrow exception to the "no data: URLs" rule: an inline raster image with
+ * a real base64 payload, and nothing else (no `data:text/html`, no `svg+xml`). The note body keeps
+ * the strict rule; only surfaces that pass `allowInlineDataImages` open this door.
+ */
+function isInlineDataImage(raw: string): boolean {
+  const compact = raw.trim().replace(/[\u0000-\u0020\u007f]/g, "");
+  return /^data:image\/(?:png|jpe?g|gif|webp);base64,[a-z0-9+/]+=*$/i.test(compact);
+}
+
+function isAllowedImageTarget(raw: string, allowDataImages?: boolean): boolean {
+  return isSafeUrl(raw) || (Boolean(allowDataImages) && isInlineDataImage(raw));
+}
+
+/**
  * #18: an image written into a note belongs to whoever wrote the note, and a third-party URL
  * would tell that host the visitor's IP and reading time the moment the note opens. Only
  * same-origin images (attachments under `/api/v1/files/`, `/logo.png`, relative paths) load on
@@ -190,6 +205,7 @@ function renderInline(
   onImageClick?: (src: string, alt: string) => void,
   imageLabel = "Load external image",
   onFileClick?: (url: string, name: string) => void,
+  allowDataImages = false,
 ): ReactNode[] {
   const parts: ReactNode[] = [];
   // Link/image targets may contain balanced parentheses (`.../Foo_(bar)`), so the URL part is
@@ -240,7 +256,7 @@ function renderInline(
               <span className="min-w-0 truncate">{mm[1] || mm[2]}</span>
             </button>,
           );
-        } else if (isSafeUrl(mm[2])) {
+        } else if (isAllowedImageTarget(mm[2], allowDataImages)) {
           parts.push(
             <MarkdownImage
               key={k}
@@ -333,6 +349,8 @@ export function MarkdownView({
   externalImageLabel,
   mermaidErrorLabel,
   htmlLabels,
+  allowInlineDataImages,
+  compact,
 }: {
   content: string;
   onWikiClick?: (title: string) => void;
@@ -350,14 +368,24 @@ export function MarkdownView({
   mermaidErrorLabel?: string;
   /** Labels for the HTML draft preview (`Copy HTML`, `Preview`, …). */
   htmlLabels?: { label: string; copy: string; copied: string; preview: string; source: string };
+  /** Comments keep their photos inline as `data:` URIs; the note body never does. */
+  allowInlineDataImages?: boolean;
+  /** A discussion card reads at 13px with tighter blocks than a note body. */
+  compact?: boolean;
 }) {
   const blocks = parseBlocks(content);
   const imageLabel = externalImageLabel ?? "Load external image";
   // Every inline run gets the same label, so a paragraph image is gated the same way as a list one.
   const ri = (text: string, key: string) =>
-    renderInline(text, onWikiClick, key, onImageClick, imageLabel, onFileClick);
+    renderInline(text, onWikiClick, key, onImageClick, imageLabel, onFileClick, Boolean(allowInlineDataImages));
   return (
-    <div className="flex flex-col gap-1.5 break-words text-sm leading-relaxed">
+    <div
+      className={
+        compact
+          ? "flex flex-col gap-1 break-words text-[13px] leading-relaxed"
+          : "flex flex-col gap-1.5 break-words text-sm leading-relaxed"
+      }
+    >
       {blocks.map((block, i) => {
         switch (block.type) {
           case "heading": {
@@ -512,7 +540,7 @@ export function MarkdownView({
               </div>
             );
           case "image":
-            return isSafeUrl(block.src) ? (
+            return isAllowedImageTarget(block.src, allowInlineDataImages) ? (
               <MarkdownImage
                 key={i}
                 src={block.src}

@@ -65,11 +65,14 @@ export function extractSummaryL0(md: string, maxChars = 200): string {
 /**
  * The deterministic insight for a workspace with no AI binding or API key.
  *
- * It used to be `extractSummaryL0(content, 240)`, a plain `slice`: the panel ended mid-word and
- * mid-sentence (`…필터 선택이`) and said nothing about being rule-based. This builder keeps whole
- * sentences up to a readable budget, falls back to the last word boundary with an ellipsis when a
- * single sentence is longer than the budget, lists the note's headings as an outline, and labels
- * itself as local. Nothing here ever cuts inside a word.
+ * It used to end with an English apology (`*(local rule-based summary — no AI key
+ * configured)*`) under `### Summary` / `### Outline` headings, which read as a debug note on a
+ * Korean screen. It now answers in the same shape an AI insight does — 핵심 요약 / 주요 포인트 /
+ * 다음 액션 — using only what the note says: whole sentences for the summary, its headings (or
+ * bullets) for the points, and its unticked checkboxes for the next actions. Nothing is
+ * invented: when the note names no next action, the section says so. Nothing ever cuts inside a
+ * word, and a single sentence longer than the budget falls back to the last word boundary with
+ * an ellipsis.
  */
 export function buildLocalInsight(md: string, maxChars = 560): string {
   const source = stripFrontmatter(md);
@@ -113,14 +116,43 @@ export function buildLocalInsight(md: string, maxChars = 560): string {
   }
   // A line that still ends without a mark says the note goes on; never leave a bare cut.
   if (!/[.!?。！？…]$/.test(body)) body = `${body}…`;
-  const outline = headings
+
+  // 주요 포인트: the note's own structure, not a new claim about it. Headings first; without any
+  // heading the bullet lines are the outline a reader would scan. Both are capped so the panel
+  // stays a summary instead of a second copy of the note.
+  const bullets: string[] = [];
+  for (const line of source.split(/\r?\n/)) {
+    const m = /^\s*[-*+]\s+(?:\[[ xX]\]\s*)?(.+)$/.exec(line);
+    if (!m) continue;
+    const text = m[1].replace(/[`*_]/g, "").trim();
+    if (text && !bullets.includes(text)) bullets.push(text);
+    if (bullets.length >= 6) break;
+  }
+  const pointSource = headings
     .filter((heading) => heading.level > 1)
-    .slice(0, 6)
-    .map((heading) => `- ${heading.text}`)
-    .join("\n");
-  const lines = ["### Summary", "", body];
-  if (outline) lines.push("", "### Outline", outline);
-  lines.push("", "*(local rule-based summary — no AI key configured)*");
+    .map((heading) => heading.text)
+    .slice(0, 6);
+  const points = (pointSource.length > 0 ? pointSource : bullets).slice(0, 6);
+
+  // 다음 액션: only lines the author actually marked as open work (`- [ ] …`). A heuristic that
+  // guessed at imperatives would put words in the note's mouth, so an unticked box is the one
+  // honest signal; with none, the section says the note names no next action.
+  const actions: string[] = [];
+  for (const line of source.split(/\r?\n/)) {
+    const m = /^\s*[-*+]\s+\[\s\]\s+(.+)$/.exec(line);
+    if (!m) continue;
+    const text = m[1].replace(/[`*_]/g, "").trim();
+    if (text && !actions.includes(text)) actions.push(text);
+    if (actions.length >= 5) break;
+  }
+
+  const lines = ["### 핵심 요약", "", body];
+  if (points.length > 0) lines.push("", "### 주요 포인트", ...points.map((point) => `- ${point}`));
+  lines.push(
+    "",
+    "### 다음 액션",
+    ...(actions.length > 0 ? actions.map((action) => `- ${action}`) : ["- 적혀 있는 다음 작업이 없습니다."]),
+  );
   return lines.join("\n");
 }
 

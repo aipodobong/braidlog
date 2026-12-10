@@ -9,6 +9,8 @@
 
 import { ArrowLeft, BarChart3, RefreshCw } from "lucide-react";
 import type { createTranslator } from "../i18n";
+import { actorName } from "../lib/actor";
+import { Avatar } from "./Avatar";
 
 export interface StatsRow {
   agent_id: string;
@@ -93,12 +95,12 @@ export function StatsView({ t, locale, rows, error, loading, onRefresh, onBack }
         </div>
       )}
 
-      <div className="overflow-hidden rounded-xl border" style={{ borderColor: "var(--border)", backgroundColor: "var(--surface)" }}>
+      <div className="w-full overflow-hidden rounded-xl border" style={{ borderColor: "var(--border)", backgroundColor: "var(--surface)" }}>
         <div
-          className="grid grid-cols-[1fr_auto_auto] gap-2 border-b px-3 py-2 text-[11px] font-semibold uppercase tracking-wider"
+          className="grid w-full grid-cols-[minmax(0,2fr)_minmax(5.5rem,1fr)_minmax(6.5rem,1fr)] gap-2 border-b px-3 py-2 text-[11px] font-semibold uppercase tracking-wider"
           style={{ borderColor: "var(--border)", color: "var(--muted)" }}
         >
-          <span>{t("stats.agents")}</span>
+          <span className="truncate">{t("stats.agents")}</span>
           <span className="text-right">{t("stats.calls")}</span>
           <span className="text-right">{t("stats.bytes")}</span>
         </div>
@@ -109,10 +111,10 @@ export function StatsView({ t, locale, rows, error, loading, onRefresh, onBack }
         ) : (
           <ul className="divide-y" style={{ borderColor: "var(--border)" }}>
             {rows.map((row) => (
-              <li key={row.agent_id} className="grid grid-cols-[1fr_auto_auto] items-center gap-2 px-3 py-2 text-[12.5px]">
+              <li key={row.agent_id} className="grid w-full grid-cols-[minmax(0,2fr)_minmax(5.5rem,1fr)_minmax(6.5rem,1fr)] items-center gap-2 px-3 py-2 text-[12.5px]">
                 <span className="flex min-w-0 items-center gap-1.5">
-                  <span aria-hidden="true">🤖</span>
-                  <span className="truncate">{row.agent_id}</span>
+                  <Avatar name={row.agent_id} kind="agent" size={16} />
+                  <span className="truncate">{actorName(row.agent_id)}</span>
                 </span>
                 <span className="stitch-tabular text-right">{numberFormat.format(Number(row.calls) || 0)}</span>
                 <span className="stitch-tabular text-right" style={{ color: "var(--muted)" }}>

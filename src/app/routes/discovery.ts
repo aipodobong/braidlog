@@ -140,7 +140,25 @@ export function registerDiscoveryRoutes(app: App): void {
       "/api/v1/pages/{id}/unpin": { post: { summary: "Remove a pin", responses: { "200": { description: "Unpinned" } } } },
       "/api/v1/pages/{id}/archive": { post: { summary: "Move a note to the archive (status=archived, still readable with ?status=archived|all)", responses: { "200": { description: "Archived" } } } },
       "/api/v1/pages/{id}/unarchive": { post: { summary: "Bring an archived note back to normal", responses: { "200": { description: "Unarchived" } } } },
-      "/api/v1/folders": { get: { summary: "Distinct folder paths with live-note counts and flattened ancestor `paths` (read+; public in the demo)", responses: { "200": { description: "Folders" } } } },
+      "/api/v1/folders": {
+        get: { summary: "Distinct folder paths with live-note counts and flattened ancestor `paths`, including folders created before they hold a note (read+; public in the demo)", responses: { "200": { description: "Folders" } } },
+        post: {
+          summary: "Create an empty folder `{ folder }` (write+; idempotent — an existing folder answers `created: false`)",
+          responses: { "201": { description: "Created" }, "200": { description: "Already exists" }, "400": { description: "ERR|invalid_folder" }, "403": { description: "Read-only token or demo" } },
+        },
+        patch: {
+          summary: "Rename or move a folder and its subtree `{ from, to }` (write+; notes keep their place, a rename onto an existing folder merges and answers `merged: true`, a note's version does not move)",
+          responses: { "200": { description: "Renamed" }, "400": { description: "ERR|invalid_folder — empty, illegal characters, or a move into itself" }, "403": { description: "Read-only token or demo" }, "404": { description: "ERR|folder_not_found" } },
+        },
+        delete: {
+          summary: "Delete a folder without deleting its notes: `?path=…&mode=parent` hands them to the parent folder (subtree intact), `mode=root` unsorts them into 미분류 (write+)",
+          parameters: [
+            { name: "path", in: "query", required: true, schema: { type: "string" } },
+            { name: "mode", in: "query", required: false, schema: { type: "string", enum: ["parent", "root"] } },
+          ],
+          responses: { "200": { description: "Deleted" }, "400": { description: "ERR|invalid_folder or ERR|invalid_mode" }, "403": { description: "Read-only token or demo" }, "404": { description: "ERR|folder_not_found" } },
+        },
+      },
       "/api/v1/tags": { get: { summary: "Every tag with its note count, newest first by count; `status`/`folder`/`actor`/`pinned` take the same scope as /query so a count is exactly the list that tag opens (read+; public in the demo)", responses: { "200": { description: "Tags" } } } },
       "/api/v1/activity": {
         get: {
@@ -169,6 +187,16 @@ export function registerDiscoveryRoutes(app: App): void {
         post: {
           summary: "Add a comment (write+; author is the token's agent id; 403 in a read-only demo)",
           responses: { "201": { description: "Created" }, "400": { description: "Empty or oversized comment" }, "403": { description: "Read-only token or demo" }, "404": { description: "Not found" } },
+        },
+      },
+      "/api/v1/comments/{cid}": {
+        patch: {
+          summary: "Edit a comment `{ content }` — its author, or an admin (write+; mentions are re-synced from the new text)",
+          responses: { "200": { description: "Edited" }, "400": { description: "Empty or oversized comment" }, "403": { description: "ERR|comment_forbidden" }, "404": { description: "ERR|comment_not_found" } },
+        },
+        delete: {
+          summary: "Delete a comment — its author, or an admin (write+; its inbox mentions go with it, the note's version does not move)",
+          responses: { "200": { description: "Deleted" }, "403": { description: "ERR|comment_forbidden" }, "404": { description: "ERR|comment_not_found" } },
         },
       },
       "/api/v1/trash": { get: { summary: "List trashed notes (authenticated read+ only, never public in the demo)", responses: { "200": { description: "Trashed notes" }, "401": { description: "Unauthorized" } } } },

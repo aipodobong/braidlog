@@ -76,6 +76,18 @@ Every image below is a live capture on seed data (no personal data). Five are th
 | --- | --- |
 | <img src="docs/assets/mobile-gallery-390.png" width="240" alt="Braidlog gallery at 390x844: note cards laid out in two columns"> | <img src="docs/assets/mobile-detail-390.png" width="240" alt="Braidlog note at 390x844: the note toolbar over the body"> |
 
+## What changed in the 2026-12-10 (second) batch
+
+- **Comments are Markdown, and yours to fix.** A comment renders through the same safe renderer as a note body — scrollable tables, fenced code, inline emphasis, and the `data:` photo lightbox kept — and its author (or an admin) edits or deletes it inline behind a 150 ms confirmation. `PATCH`/`DELETE /api/v1/comments/:id` re-syncs the comment's @mentions when the text changes; the note's version never moves.
+- **The insight speaks the screen's language.** With no AI key the fallback is Korean structured Markdown — 핵심 요약 / 주요 포인트 / 다음 액션 — built only from the note's own sentences, headings and unticked boxes, and the English debugging footer is gone. Grok and Workers AI receive the same three-section prompt.
+- **Folders you can manage.** `+` creates an empty folder that survives a reload (new `folder_defs` table, migration `0009`), and each row's `⋯` renames the folder with its subtree, or deletes it while handing its notes to the parent folder or to 미분류. `POST`/`PATCH`/`DELETE /api/v1/folders`; a rename onto an existing folder merges, and a rename never bumps a note's version.
+- **Drag that a finger can do too.** A card's grip carries it onto any folder row or the trash through `@dnd-kit/core` (220 ms touch long-press, 4 px mouse), the folder under the pointer lights up, and the existing HTML5 drag stays on the card for a mouse.
+- **Avatars and honest names.** Every byline, comment and stats row draws the same deterministic avatar for the same actor, and `owner-bootstrap` reads as **Rina** while the API keeps the real token id.
+- **A stats table that fills its width.** Agent / calls / bytes now share the row instead of pushing the numbers to the far edge, and desktop tag rows are 24 px instead of 32 px.
+- **Batch 4, now documented here**: the 3D graph picture dropdown, rich web clipping (HTML → Markdown + R2), note locks, `@mentions` with `/inbox`, token folder scopes, the FOUT-free first paint, and MCP tool hints.
+
+At the head of this batch (`main`, 2026-12-10): **194/194** contract checks, `tsc` (server + web) 0 errors, web build green.
+
 ## What changed in the 2026-12-10 batch
 
 A live pass over the desktop and the phone, and the refactor that pass made safe to do. The contract suite (169 checks) and `tests/ui/state-transition-audit.mjs` cover it.
@@ -419,7 +431,7 @@ npm run dev:demo  # seeded, read-only instance on http://localhost:8787
 npm run typecheck
 npm run build:server
 npm --prefix web install && npm --prefix web run build
-npm test          # 169/169 contract checks (tests/contract.test.ts)
+npm test          # 194/194 contract checks (tests/contract.test.ts)
 npm run bench
 ```
 

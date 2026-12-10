@@ -6122,10 +6122,20 @@ describe("a tag count is the list its own press opens", () => {
     const content = `# 요약 경계\n\n## 심각도 요약\n\n${sentences.join(" ")}\n\n## 확인된 결함\n\n- 첫 번째 결함`;
     const out = await ask(content);
     expect(out.model).toBe("deterministic-l0");
-    expect(out.summary).toContain("### Summary");
-    expect(out.summary).toContain("### Outline");
+    // Korean, structured, and honest about its own shape: no English debugging footer.
+    expect(out.summary).toContain("### 핵심 요약");
+    expect(out.summary).toContain("### 주요 포인트");
+    expect(out.summary).toContain("### 다음 액션");
     expect(out.summary).toContain("- 심각도 요약");
-    expect(out.summary).toContain("local rule-based summary");
+    expect(out.summary).not.toContain("local rule-based");
+    // The note names no next action, and the section says so instead of guessing one.
+    expect(out.summary).toContain("- 적혀 있는 다음 작업이 없습니다.");
+
+    // An unticked checkbox is the one honest "next action" signal, and a ticked one is not.
+    const todo = await ask("# 배포\n\n본문입니다.\n\n- [ ] 내일 스테이징에 올리기\n- [x] 이미 끝낸 일");
+    const actions = todo.summary.split("### 다음 액션")[1] ?? "";
+    expect(actions).toContain("- 내일 스테이징에 올리기");
+    expect(actions).not.toContain("이미 끝낸 일");
 
     const bodyLine =
       out.summary.split("\n").find((line) => line && !line.startsWith("#") && !line.startsWith("*(")) ?? "";
@@ -6146,5 +6156,189 @@ describe("a tag count is the list its own press opens", () => {
     expect(longLine.endsWith("…")).toBe(true);
     const lastWord = longLine.slice(0, -1).split(" ").at(-1) ?? "";
     expect(longSentence).toContain(`${lastWord} `);
+  });
+
+  it("170. a comment can be edited and deleted by its author or an admin, and its mentions follow the edit", async () => {
+    const storage = new NodeSqliteAdapter(":memory:", initSql);
+    const app = createSupernoteApp({
+      storage,
+      bootstrapTokens: {
+        "tok-admin": { agentId: "owner", role: "admin" as const },
+        "tok-write": { agentId: "rina-patch", role: "write" as const },
+        "tok-human": { agentId: "human-podobong", role: "write" as const },
+        "tok-read": { agentId: "muse", role: "read" as const },
+      },
+    });
+    const WRITE = { Authorization: "Bearer tok-write", "Content-Type": "application/json" };
+    const READ = { Authorization: "Bearer tok-read" };
+    const note = (await asJson(
+      await app.request("/api/v1/ingest", { method: "POST", headers: WRITE, body: JSON.stringify({ content: "# Discussion\n\nbody" }) }),
+    )) as { id: string; version: number };
+    const posted = (await asJson(
+      await app.request(`/api/v1/pages/${note.id}/comments`, {
+        method: "POST",
+        headers: WRITE,
+        body: JSON.stringify({ content: "first @human" }),
+      }),
+    )) as { comment: { id: string } };
+    const cid = posted.comment.id;
+    const mentions = async () =>
+      Number((await storage.first<{ count: number }>("SELECT COUNT(*) AS count FROM mentions WHERE source_type = 'comment' AND source_id = ?", [cid]))?.count ?? 0);
+    expect(await mentions()).toBe(1);
+
+    // Someone else's write token is not the author and not an admin: refused, and nothing moves.
+    const foreign = await app.request(`/api/v1/comments/${cid}`, {
+      method: "PATCH",
+      headers: { Authorization: "Bearer tok-human", "Content-Type": "application/json" },
+      body: JSON.stringify({ content: "hijacked" }),
+    });
+    expect(foreign.status).toBe(403);
+    expect(await foreign.text()).toBe("ERR|comment_forbidden");
+
+    const edited = await app.request(`/api/v1/comments/${cid}`, {
+      method: "PATCH",
+      headers: WRITE,
+      body: JSON.stringify({ content: "second, no mention" }),
+    });
+    expect(edited.status).toBe(200);
+    const editedBody = (await asJson(edited)) as { comment: { content: string; created_at: string; updated_at: string } };
+    expect(editedBody.comment.content).toBe("second, no mention");
+    // `created_at` stays the posting time; `updated_at` is the edit.
+    expect(editedBody.comment.updated_at >= editedBody.comment.created_at).toBe(true);
+    // The mention the first version carried is gone with the text that carried it.
+    expect(await mentions()).toBe(0);
+
+    // An admin (the owner) may edit a comment written by an agent.
+    const asOwner = await app.request(`/api/v1/comments/${cid}`, {
+      method: "PATCH",
+      headers: { Authorization: "Bearer tok-admin", "Content-Type": "application/json" },
+      body: JSON.stringify({ content: "owner's wording" }),
+    });
+    expect(asOwner.status).toBe(200);
+
+    const empty = await app.request(`/api/v1/comments/${cid}`, {
+      method: "PATCH",
+      headers: WRITE,
+      body: JSON.stringify({ content: "   " }),
+    });
+    expect(empty.status).toBe(400);
+    expect(await empty.text()).toBe("ERR|empty_content");
+    const huge = await app.request(`/api/v1/comments/${cid}`, {
+      method: "PATCH",
+      headers: WRITE,
+      body: JSON.stringify({ content: "x".repeat(393_217) }),
+    });
+    expect(huge.status).toBe(400);
+    expect(await huge.text()).toBe("ERR|comment_too_large");
+
+    const del = await app.request(`/api/v1/comments/${cid}`, { method: "DELETE", headers: WRITE });
+    expect(del.status).toBe(200);
+    expect(((await asJson(del)) as { deleted: boolean }).deleted).toBe(true);
+    const listed = (await asJson(await app.request(`/api/v1/pages/${note.id}/comments`, { headers: READ }))) as { total: number };
+    expect(listed.total).toBe(0);
+    // Gone means gone on every verb — and the note itself never moved a version.
+    expect((await app.request(`/api/v1/comments/${cid}`, { method: "DELETE", headers: WRITE })).status).toBe(404);
+    expect(
+      (await app.request(`/api/v1/comments/${cid}`, { method: "PATCH", headers: WRITE, body: JSON.stringify({ content: "late" }) })).status,
+    ).toBe(404);
+    const kept = (await asJson(await app.request(`/api/v1/pages/${note.id}`, { headers: READ }))) as { version: number };
+    expect(kept.version).toBe(note.version);
+  });
+
+  it("171. a folder can be created empty, renamed with its subtree, merged, and deleted without losing a note", async () => {
+    const storage = new NodeSqliteAdapter(":memory:", initSql);
+    const app = createSupernoteApp({
+      storage,
+      bootstrapTokens: {
+        "tok-admin": { agentId: "owner", role: "admin" as const },
+        "tok-write": { agentId: "rina-patch", role: "write" as const },
+        "tok-read": { agentId: "muse", role: "read" as const },
+      },
+    });
+    const WRITE = { Authorization: "Bearer tok-write", "Content-Type": "application/json" };
+    const READ = { Authorization: "Bearer tok-read" };
+    const note = (await asJson(
+      await app.request("/api/v1/ingest", { method: "POST", headers: WRITE, body: JSON.stringify({ content: "# Folder move\n\nbody" }) }),
+    )) as { id: string; version: number };
+    const moved = await app.request(`/api/v1/pages/${note.id}`, {
+      method: "PATCH",
+      headers: WRITE,
+      body: JSON.stringify({ folder: "work" }),
+    });
+    expect(moved.status).toBe(200);
+    const versionAfterOrganize = ((await asJson(moved)) as { version: number }).version;
+
+    // `+` in the sidebar: an empty folder exists before anything is dropped into it.
+    const made = await app.request("/api/v1/folders", { method: "POST", headers: WRITE, body: JSON.stringify({ folder: "empty/sub" }) });
+    expect(made.status).toBe(201);
+    expect(((await asJson(made)) as { created: boolean }).created).toBe(true);
+    const again = await app.request("/api/v1/folders", { method: "POST", headers: WRITE, body: JSON.stringify({ folder: "empty/sub" }) });
+    expect(again.status).toBe(200);
+    expect(((await asJson(again)) as { created: boolean }).created).toBe(false);
+    const bad = await app.request("/api/v1/folders", { method: "POST", headers: WRITE, body: JSON.stringify({ folder: "../escape" }) });
+    expect(bad.status).toBe(400);
+    expect(await bad.text()).toBe("ERR|invalid_folder");
+
+    const listed = (await asJson(await app.request("/api/v1/folders", { headers: READ }))) as {
+      paths: string[];
+      items: Array<{ folder: string; count: number }>;
+    };
+    expect(listed.paths).toContain("empty");
+    expect(listed.paths).toContain("empty/sub");
+    expect(listed.items.find((row) => row.folder === "empty/sub")?.count).toBe(0);
+
+    // Rename keeps the note and carries the subtree: work → job.
+    const renamed = await app.request("/api/v1/folders", {
+      method: "PATCH",
+      headers: WRITE,
+      body: JSON.stringify({ from: "work", to: "job" }),
+    });
+    expect(renamed.status).toBe(200);
+    expect(((await asJson(renamed)) as { moved: number }).moved).toBe(1);
+    const afterRename = (await asJson(await app.request(`/api/v1/pages/${note.id}`, { headers: READ }))) as { folder: string; version: number };
+    expect(afterRename.folder).toBe("job");
+    // A rename is not an edit: the note's version does not move.
+    expect(afterRename.version).toBe(versionAfterOrganize);
+
+    // A folder cannot be moved inside itself.
+    const loop = await app.request("/api/v1/folders", {
+      method: "PATCH",
+      headers: WRITE,
+      body: JSON.stringify({ from: "job", to: "job/nested" }),
+    });
+    expect(loop.status).toBe(200);
+    expect(((await asJson(loop)) as { unchanged?: boolean }).unchanged).toBe(true);
+
+    // Renaming onto an existing folder merges instead of refusing (`empty/sub` is a real folder,
+    // created above; `empty` alone is only an implied ancestor).
+    const merged = await app.request("/api/v1/folders", {
+      method: "PATCH",
+      headers: WRITE,
+      body: JSON.stringify({ from: "job", to: "empty/sub" }),
+    });
+    expect(merged.status).toBe(200);
+    expect(((await asJson(merged)) as { merged: boolean }).merged).toBe(true);
+    expect(((await asJson(await app.request(`/api/v1/pages/${note.id}`, { headers: READ }))) as { folder: string }).folder).toBe("empty/sub");
+
+    // Deleting a folder never deletes a note: mode=parent hands it to the parent folder…
+    const handedUp = await app.request("/api/v1/folders?path=empty%2Fsub", { method: "DELETE", headers: WRITE });
+    expect(handedUp.status).toBe(200);
+    expect(((await asJson(handedUp)) as { moved: number; parent: string }).parent).toBe("empty");
+    expect(((await asJson(await app.request(`/api/v1/pages/${note.id}`, { headers: READ }))) as { folder: string }).folder).toBe("empty");
+
+    // …and mode=root unsorts it into 미분류.
+    const dropped = await app.request("/api/v1/folders?path=empty&mode=root", { method: "DELETE", headers: WRITE });
+    expect(dropped.status).toBe(200);
+    expect(((await asJson(dropped)) as { moved: number }).moved).toBe(1);
+    expect(((await asJson(await app.request(`/api/v1/pages/${note.id}`, { headers: READ }))) as { folder: string }).folder).toBe("");
+    const left = (await asJson(await app.request("/api/v1/folders", { headers: READ }))) as { paths: string[] };
+    expect(left.paths).not.toContain("empty");
+    expect(left.paths).not.toContain("empty/sub");
+
+    expect((await app.request("/api/v1/folders?path=empty&mode=root", { method: "DELETE", headers: WRITE })).status).toBe(404);
+    expect((await app.request("/api/v1/folders?path=empty&mode=sideways", { method: "DELETE", headers: WRITE })).status).toBe(400);
+    expect(
+      (await app.request("/api/v1/folders", { method: "PATCH", headers: WRITE, body: JSON.stringify({ from: "nowhere", to: "somewhere" }) })).status,
+    ).toBe(404);
   });
 });

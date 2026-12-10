@@ -12,6 +12,7 @@
     "build:graph3d": "vite build --config vite.graph3d.config.ts"
   },
   "dependencies": {
+    "@dnd-kit/core": "^6.3.1",
     "@file-viewer/preset-office": "^3.3.7",
     "@file-viewer/react": "^3.3.7",
     "@file-viewer/renderer-hangul": "^3.3.7",

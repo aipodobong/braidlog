@@ -7,7 +7,7 @@
  * `onClose` to know which one it is and to shut the drawer after a choice.
  */
 
-import { useMemo } from "react";
+import { useMemo, useState } from "react";
 import type { Dispatch, DragEvent as ReactDragEvent, ReactNode, SetStateAction } from "react";
 import {
   Activity,
@@ -24,9 +24,12 @@ import {
   KeyRound,
   LayoutGrid,
   LogOut,
+  MoreHorizontal,
   Network,
   Palette,
+  Pencil,
   Pin,
+  Plus,
   Trash2,
   Upload,
   UserPlus,
@@ -34,6 +37,9 @@ import {
 } from "lucide-react";
 import type { createTranslator, Locale } from "../i18n";
 import { LOCALE_OPTIONS } from "../i18n";
+import { animateFade } from "../lib/motion";
+import { actorName } from "../lib/actor";
+import { Avatar } from "./Avatar";
 import { roleLabel } from "../lib/note-utils";
 import { THEMES } from "../types";
 import type { FolderRow, Role, ViewScope } from "../types";
@@ -121,6 +127,12 @@ export interface SidebarProps {
   dropTargetProps: (folder: string | null) => DropProps;
   dropFolder: string | null;
   dragMemoId: string | null;
+  /** Create / rename / delete a folder from the sidebar (`+` and `⋯`). */
+  folderActions?: {
+    create: (folder: string) => Promise<boolean>;
+    rename: (from: string, to: string) => Promise<boolean>;
+    remove: (path: string, mode: "parent" | "root") => Promise<boolean>;
+  };
 
   actorOptions: Array<{ name: string; kind: "human" | "agent" }>;
   actorFilter: string | null;
@@ -188,6 +200,7 @@ export function Sidebar({
   dropTargetProps,
   dropFolder,
   dragMemoId,
+  folderActions,
   actorOptions,
   actorFilter,
   selectActor,
@@ -215,6 +228,50 @@ export function Sidebar({
     return { children, counts };
   }, [folders, folderPaths]);
 
+  // Folder management: `+` creates a path, `⋯` opens rename/delete on one row. The state is
+  // per sidebar instance (the desktop column and the mobile drawer), so an editor opened in one
+  // never leaves a stray input in the other.
+  const [addOpen, setAddOpen] = useState(false);
+  const [addDraft, setAddDraft] = useState("");
+  const [menuPath, setMenuPath] = useState<string | null>(null);
+  const [renamingPath, setRenamingPath] = useState<string | null>(null);
+  const [renameDraft, setRenameDraft] = useState("");
+  const [deletingPath, setDeletingPath] = useState<string | null>(null);
+  const [folderBusy, setFolderBusy] = useState(false);
+
+  const submitAdd = async () => {
+    const value = addDraft.trim();
+    if (!folderActions || folderBusy || !value) return;
+    setFolderBusy(true);
+    const ok = await folderActions.create(value);
+    setFolderBusy(false);
+    if (ok) {
+      setAddDraft("");
+      setAddOpen(false);
+    }
+  };
+
+  const submitRename = async () => {
+    if (!folderActions || folderBusy || !renamingPath) return;
+    const value = renameDraft.trim();
+    if (!value) return;
+    setFolderBusy(true);
+    const ok = await folderActions.rename(renamingPath, value);
+    setFolderBusy(false);
+    if (ok) {
+      setRenamingPath(null);
+      setRenameDraft("");
+    }
+  };
+
+  const submitDelete = async (mode: "parent" | "root") => {
+    if (!folderActions || folderBusy || !deletingPath) return;
+    setFolderBusy(true);
+    const ok = await folderActions.remove(deletingPath, mode);
+    setFolderBusy(false);
+    if (ok) setDeletingPath(null);
+  };
+
   const renderFolderNodes = (parent: string, depth: number, onClose?: () => void): ReactNode =>
     (folderChildren.children.get(parent) ?? []).map((path) => {
       const label = path.slice(path.lastIndexOf("/") + 1);
@@ -223,10 +280,14 @@ export function Sidebar({
       const collapsed = collapsedFolders.includes(path);
       const active = folderFilter === path;
       const hot = dropFolder === path && dragMemoId !== null;
+      const menuOpen = menuPath === path;
+      const renaming = renamingPath === path;
+      const deleting = deletingPath === path;
       return (
         <div key={path} className="flex flex-col">
           <div
             {...dropTargetProps(path)}
+            data-drop-folder={path}
             className={`flex min-h-11 items-center gap-1 rounded-lg pr-1 transition-colors md:min-h-8 ${
               hot ? "ring-1 ring-[var(--accent)]" : ""
             } ${active ? "stitch-accent-soft" : "hover:bg-white/5"}`}
@@ -260,7 +321,124 @@ export function Sidebar({
                 </span>
               )}
             </button>
+            {folderActions && (
+              <button
+                type="button"
+                aria-label={t("folder.more")}
+                aria-expanded={menuOpen}
+                title={t("folder.more")}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  setMenuPath(menuOpen ? null : path);
+                  setRenamingPath(null);
+                  setDeletingPath(null);
+                }}
+                className="grid size-7 shrink-0 place-items-center rounded-md hover:bg-white/10 md:size-6"
+                style={{ color: "var(--muted)" }}
+              >
+                <MoreHorizontal className="size-4 md:size-3.5" />
+              </button>
+            )}
           </div>
+          {(menuOpen || renaming || deleting) && (
+            <div
+              ref={(el) => {
+                if (el) animateFade(el, 150);
+              }}
+              className="mb-1 flex flex-col gap-1 rounded-lg border p-1.5"
+              style={{ borderColor: "var(--border)", backgroundColor: "var(--surface)", marginLeft: 4 + depth * 10 }}
+            >
+              {menuOpen && (
+                <>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setRenamingPath(path);
+                      setRenameDraft(path);
+                      setMenuPath(null);
+                    }}
+                    className="flex min-h-8 items-center gap-2 rounded-md px-2 text-left text-[12px] hover:bg-white/5"
+                  >
+                    <Pencil className="size-3.5 shrink-0 opacity-70" />
+                    {t("folder.rename")}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setDeletingPath(path);
+                      setMenuPath(null);
+                    }}
+                    className="flex min-h-8 items-center gap-2 rounded-md px-2 text-left text-[12px] hover:bg-white/5"
+                    style={{ color: "var(--error-text)" }}
+                  >
+                    <Trash2 className="size-3.5 shrink-0 opacity-70" />
+                    {t("folder.delete")}
+                  </button>
+                </>
+              )}
+              {renaming && (
+                <form
+                  className="flex items-center gap-1"
+                  onSubmit={(e) => {
+                    e.preventDefault();
+                    void submitRename();
+                  }}
+                >
+                  <input
+                    autoFocus
+                    value={renameDraft}
+                    onChange={(e) => setRenameDraft(e.target.value)}
+                    aria-label={t("folder.rename")}
+                    placeholder={t("folder.addPlaceholder")}
+                    className="h-8 min-w-0 flex-1 rounded-md border bg-transparent px-2 text-[12px] outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)]"
+                    style={{ borderColor: "var(--border)" }}
+                    onKeyDown={(e) => {
+                      if (e.key === "Escape") setRenamingPath(null);
+                    }}
+                  />
+                  <button
+                    type="submit"
+                    disabled={folderBusy || !renameDraft.trim()}
+                    className="stitch-btn h-8 shrink-0 px-2 text-[12px] text-white disabled:opacity-40"
+                    style={{ backgroundColor: "var(--accent)" }}
+                  >
+                    {t("comments.save")}
+                  </button>
+                </form>
+              )}
+              {deleting && (
+                <>
+                  <p className="px-0.5 text-[12px]" style={{ color: "var(--muted)" }}>
+                    {t("folder.deleteConfirm")}
+                  </p>
+                  <button
+                    type="button"
+                    disabled={folderBusy}
+                    onClick={() => void submitDelete("parent")}
+                    className="min-h-8 rounded-md px-2 text-left text-[12px] hover:bg-white/5 disabled:opacity-40"
+                  >
+                    {t("folder.keepParent")}
+                  </button>
+                  <button
+                    type="button"
+                    disabled={folderBusy}
+                    onClick={() => void submitDelete("root")}
+                    className="min-h-8 rounded-md px-2 text-left text-[12px] hover:bg-white/5 disabled:opacity-40"
+                  >
+                    {t("folder.keepRoot")}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setDeletingPath(null)}
+                    className="min-h-8 rounded-md px-2 text-left text-[12px] hover:bg-white/5"
+                    style={{ color: "var(--muted)" }}
+                  >
+                    {t("common.cancel")}
+                  </button>
+                </>
+              )}
+            </div>
+          )}
           {hasChildren && !collapsed && (
             // A hairline guide runs down the child block, so the hierarchy reads as a tree
             // instead of a flat indented list.
@@ -291,14 +469,13 @@ export function Sidebar({
           >
             <span
               className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full text-[12px] font-bold"
-              style={{ backgroundColor: "var(--accent-soft)", color: "var(--accent-soft-text)" }}
               aria-hidden="true"
             >
-              {(myName ?? t("sidebar.owner")).slice(0, 1).toUpperCase()}
+              <Avatar name={myName ?? t("sidebar.owner")} kind="human" size={32} />
             </span>
             <span className="flex min-w-0 flex-col leading-tight">
               <span className="flex items-center gap-1 text-[13px] font-bold tracking-wide">
-                {myName ?? t("sidebar.owner")}
+                {myName ? actorName(myName) : t("sidebar.owner")}
                 <ChevronDown className={`size-3.5 opacity-60 transition-transform ${accountMenuOpen ? "rotate-180" : ""}`} />
               </span>
               <span className="truncate text-xs" style={{ color: "var(--muted)" }}>
@@ -335,12 +512,11 @@ export function Sidebar({
                 <div className="flex items-center gap-3 border-b px-4 py-3.5" style={{ borderColor: "var(--border)" }}>
                   <span
                     className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full text-sm font-bold"
-                    style={{ backgroundColor: "var(--accent-soft)", color: "var(--accent-soft-text)" }}
                   >
-                    {(myName ?? t("sidebar.owner")).slice(0, 1).toUpperCase()}
+                    <Avatar name={myName ?? t("sidebar.owner")} kind="human" size={40} />
                   </span>
                   <div className="min-w-0">
-                    <div className="truncate text-sm font-bold">{myName ?? t("sidebar.owner")}</div>
+                    <div className="truncate text-sm font-bold">{myName ? actorName(myName) : t("sidebar.owner")}</div>
                     <div className="truncate text-xs" style={{ color: "var(--muted)" }}>
                       {myRole ? roleLabel(myRole, t) : t("app.subtitle")}
                     </div>
@@ -635,8 +811,72 @@ export function Sidebar({
         <div className="mt-3 flex shrink-0 flex-col md:mt-2">
           <div className="mb-1 flex items-center justify-between px-1 text-xs font-semibold uppercase tracking-wider" style={{ color: "var(--muted)" }}>
             <span>{t("sidebar.folders")}</span>
-            <span className="stitch-tabular text-[12px]">{folderPaths.filter(Boolean).length}</span>
+            <span className="flex items-center gap-1">
+              <span className="stitch-tabular text-[12px]">{folderPaths.filter(Boolean).length}</span>
+              {folderActions && (
+                <button
+                  type="button"
+                  aria-label={t("folder.add")}
+                  aria-expanded={addOpen}
+                  title={t("folder.add")}
+                  onClick={() => {
+                    setAddOpen((open) => !open);
+                    setMenuPath(null);
+                    setRenamingPath(null);
+                    setDeletingPath(null);
+                  }}
+                  className="grid size-7 place-items-center rounded-md hover:bg-white/10"
+                >
+                  <Plus className="size-4" />
+                </button>
+              )}
+            </span>
           </div>
+          {addOpen && (
+            <form
+              className="mb-1 flex items-center gap-1 px-1"
+              onSubmit={(e) => {
+                e.preventDefault();
+                void submitAdd();
+              }}
+            >
+              <input
+                autoFocus
+                value={addDraft}
+                onChange={(e) => setAddDraft(e.target.value)}
+                aria-label={t("folder.add")}
+                placeholder={t("folder.addPlaceholder")}
+                className="h-8 min-w-0 flex-1 rounded-md border bg-transparent px-2 text-[12px] outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)]"
+                style={{ borderColor: "var(--border)" }}
+                onKeyDown={(e) => {
+                  if (e.key === "Escape") {
+                    setAddOpen(false);
+                    setAddDraft("");
+                  }
+                }}
+              />
+              <button
+                type="submit"
+                disabled={folderBusy || !addDraft.trim()}
+                className="stitch-btn h-8 shrink-0 px-2 text-[12px] text-white disabled:opacity-40"
+                style={{ backgroundColor: "var(--accent)" }}
+              >
+                {t("folder.create")}
+              </button>
+              <button
+                type="button"
+                aria-label={t("common.cancel")}
+                onClick={() => {
+                  setAddOpen(false);
+                  setAddDraft("");
+                }}
+                className="grid size-8 shrink-0 place-items-center rounded-md hover:bg-white/10"
+                style={{ color: "var(--muted)" }}
+              >
+                <X className="size-4" />
+              </button>
+            </form>
+          )}
           <div className="flex flex-col gap-0.5">
             {/* "All folders" is a view of every folder, not a folder of its own (it used to read
                 미분류, which made the five folders below look like its children). It takes the
@@ -675,6 +915,7 @@ export function Sidebar({
               type="button"
               aria-pressed={folderFilter === ""}
               {...dropTargetProps("")}
+              data-drop-folder=""
               onClick={() => {
                 selectFolder("");
                 onClose?.();
@@ -732,7 +973,7 @@ export function Sidebar({
                   }`}
                   style={{ borderColor: "var(--border)" }}
                 >
-                  {actor.kind === "agent" ? "🤖" : "👤"} {actor.name}
+                  <Avatar name={actor.name} kind={actor.kind} size={14} /> {actorName(actor.name)}
                 </button>
               ))}
             </div>
@@ -744,7 +985,7 @@ export function Sidebar({
           <div className="mb-1 px-1 text-xs font-semibold uppercase tracking-wider" style={{ color: "var(--muted)" }}>
             {t("sidebar.tagSection")}
           </div>
-          <div className="flex flex-col gap-0.5">
+          <div className="flex flex-col gap-0.5 md:gap-0">
             <button
               type="button"
               aria-pressed={tagFilter === null}
@@ -757,7 +998,7 @@ export function Sidebar({
                 void loadList(undefined, { tag: null });
                 onClose?.();
               }}
-              className={`flex min-h-11 items-center gap-2 rounded-lg px-2 py-1 text-left text-[12.5px] md:min-h-8 md:py-0.5 ${
+              className={`flex min-h-11 items-center gap-2 rounded-lg px-2 py-1 text-left text-[12.5px] md:min-h-6 md:py-0 ${
                 tagFilter === null ? "stitch-accent-soft" : "hover:opacity-80"
               }`}
             >
@@ -777,7 +1018,7 @@ export function Sidebar({
                   toggleTag(tag);
                   onClose?.();
                 }}
-                className={`flex min-h-11 items-center gap-2 rounded-lg py-1 pl-4 pr-2 text-left text-[12.5px] md:min-h-8 md:py-0.5 ${
+                className={`flex min-h-11 items-center gap-2 rounded-lg py-1 pl-4 pr-2 text-left text-[12.5px] md:min-h-6 md:py-0 ${
                   tagFilter === tag ? "stitch-accent-soft" : "hover:opacity-80"
                 }`}
               >
@@ -807,6 +1048,7 @@ export function Sidebar({
       <div className="mt-auto pt-3">
         <div
           {...trashDropProps}
+          data-drop-trash="1"
           role="button"
           tabIndex={0}
           onClick={() => {

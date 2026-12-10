@@ -11,5 +11,9 @@
     "resolveJsonModule": true,
     "types": ["@cloudflare/workers-types", "node", "vitest/globals"]
   },
-  "include": ["src/**/*.ts", "tests/**/*.ts"]
+  "include": ["src/**/*.ts", "tests/**/*.ts"],
+  // The jsdom-only converter test needs the DOM lib, which the Worker/Node program must not
+  // take (its `BodyInit`/`BufferSource` differ from workers-types). Vitest still runs the file
+  // with esbuild; `web/tsconfig.json` typechecks the converter itself in the browser program.
+  "exclude": ["tests/html-to-markdown.test.ts"]
 }

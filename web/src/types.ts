@@ -100,6 +100,8 @@ export interface CommentRow {
   author: string;
   actor_kind?: "human" | "agent";
   created_at: string;
+  /** Present once the comment has been edited (or the server answered with the column). */
+  updated_at?: string;
 }
 
 /** The theme catalogue: shown in the sidebar account menu and in the header's palette menu. */

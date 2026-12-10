@@ -19,7 +19,8 @@ import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { Archive, Check, Code2, Copy, Folder, History, Pencil, Pin, Share2, Sparkles, Trash2 } from "lucide-react";
 import { createTranslator } from "../i18n";
 import type { Locale } from "../i18n";
-import { actorKind } from "../lib/actor";
+import { actorKind, actorName } from "../lib/actor";
+import { Avatar } from "./Avatar";
 import { useDraftText } from "../lib/draft-store";
 import { formatStamp } from "../lib/note-utils";
 import { markdownToHtml } from "../lib/html-sandbox-core";
@@ -138,6 +139,11 @@ export interface NoteDetailProps {
   commentImages: string[];
   setCommentImages: Dispatch<SetStateAction<string[]>>;
   editRef: RefObject<HTMLTextAreaElement>;
+  /** The signed-in actor id and role: a comment's own author (or an admin) may edit it. */
+  myActor?: string | null;
+  isAdmin?: boolean;
+  updateComment?: (commentId: string, content: string) => Promise<boolean>;
+  deleteComment?: (commentId: string) => Promise<boolean>;
 }
 
 export function NoteDetail({
@@ -220,6 +226,10 @@ export function NoteDetail({
   commentImages,
   setCommentImages,
   editRef,
+  myActor,
+  isAdmin,
+  updateComment,
+  deleteComment,
 }: NoteDetailProps) {
   // Only this editor (and its preview / save button) follows the text being typed.
   const [editDraft, setEditDraft] = useDraftText("edit");
@@ -283,8 +293,9 @@ export function NoteDetail({
                   style={{ borderColor: "var(--border)" }}
                 >
                   <div className="flex min-w-0 flex-wrap items-center gap-1.5 text-xs" style={{ color: "var(--muted)" }}>
-                    <span className="shrink-0 whitespace-nowrap">
-                      {actorKind(detail.last_actor, detail.actor_kind) === "agent" ? "🤖" : "👤"} {detail.last_actor} · v{detail.version}
+                    <span className="flex shrink-0 items-center gap-1 whitespace-nowrap">
+                      <Avatar name={detail.last_actor} kind={actorKind(detail.last_actor, detail.actor_kind)} size={16} />
+                      <span>{actorName(detail.last_actor)} · v{detail.version}</span>
                     </span>
                     {detail.folder ? (
                       <button
@@ -797,6 +808,10 @@ export function NoteDetail({
                   commentImages={commentImages}
                   setCommentImages={setCommentImages}
                   setLightbox={setLightbox}
+                  myActor={myActor}
+                  isAdmin={isAdmin}
+                  updateComment={updateComment}
+                  deleteComment={deleteComment}
                 />
               </div>
 

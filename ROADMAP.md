@@ -1,6 +1,42 @@
 # Braidlog Roadmap
 
-> Last updated: 2026-12-10 (pure-move module split — base: `main` `71da12f`)
+> Last updated: 2026-12-10 (comments, folders, identity — base: `main` `05975da`; 194 checks)
+
+## Comment, folder & identity batch — delivered 2026-12-10 (`05975da` + this batch)
+
+The contract suite grew to **194 checks** (#170 comments, #171 folders); `tsc` (server + web) is 0
+errors and the web build is green.
+
+1. **Comment Markdown & edit/delete** — ✅ `web/src/components/CommentsSection.tsx` renders a
+   comment through `MarkdownView` (`compact`, `allowInlineDataImages`) instead of
+   `whitespace-pre-wrap`: tables scroll in their own `overflow-x-auto`, fences keep their block,
+   inline emphasis is emphasis, and a `data:image/…;base64` photo keeps its lightbox while every
+   other `data:` target stays refused. `PATCH /api/v1/comments/:id` and
+   `DELETE /api/v1/comments/:id` allow the author or an admin (`ERR|comment_forbidden`), re-sync
+   the comment's mentions from the new text, drop them on delete, emit `comment.updated` /
+   `comment.deleted`, and never move the note's `version`. Inline edit and a 150 ms confirmation
+   live inside the card (no modal over the note).
+2. **AI assist structure** — ✅ `buildLocalInsight()` answers in Korean structured Markdown
+   (핵심 요약 / 주요 포인트 / 다음 액션) from the note's own sentences, headings and unticked
+   checkboxes, with the English `*(local rule-based summary …)*` footer removed; `worker.ts`
+   sends the same three-section prompt to Grok and Workers AI. **Still open:** binding `[ai]` or
+   an AI secret on staging/prod, so the deterministic path is the one the demo actually runs.
+3. **Folder management** — ✅ `folder_defs` (migration `0009`, self-healed on D1 the same way as
+   `0005`/`0006`) lets an empty folder exist. `POST /api/v1/folders` creates one,
+   `PATCH /api/v1/folders` renames/moves a subtree (merging when the target exists, never bumping
+   a note's version), `DELETE /api/v1/folders?path=&mode=parent|root` removes a folder and hands
+   its notes to the parent or to 미분류. The sidebar has `+` and a `⋯` popover per row (rename
+   input, delete confirmation with the two destinations).
+4. **Touch drag** — ✅ `@dnd-kit/core` carries a card by its grip onto any folder row or the
+   trash (MouseSensor 4 px, TouchSensor 220 ms long-press), hit-testing `data-drop-folder` /
+   `data-drop-trash` because the sidebar tree renders twice (duplicate droppable ids would
+   conflict). Native HTML5 drag stays on the card for a mouse.
+5. **Identity & density** — ✅ a deterministic `Avatar` (FNV-1a hue + initial + ✦ for agents) on
+   every byline, comment, actor chip and stats row; `owner-bootstrap`/`owner-node` display as
+   **Rina** while the token id stays; the stats table shares its width across three real columns;
+   desktop tag rows are `md:min-h-6`.
+6. **README ×4 and this file** — ✅ all four READMEs carry the batch in their own voice (194
+   checks), and the Next items below are marked.
 
 ## Near-term Product Roadmap — delivered 2026-12-08
 
@@ -250,12 +286,15 @@ contract suite grew to **162 checks** (#157 `#tag`/code fences, #158 bracketed w
 
 ## Next
 
-- **AI Assist structured Markdown summary & Workers AI wiring** — replace the one-line
+- **AI Assist structured Markdown summary & Workers AI wiring** — ✅ prompt + fallback delivered
+  2026-12-10 (#169 updated); **the `[ai]` binding / AI secret on staging and prod is still open**.
+  Was: replace the one-line
   English prompt in `worker.ts` with a structured Korean/bilingual Markdown summary prompt (key
   takeaways, structured bullets, next actions), bind Cloudflare Workers AI (`[ai]`) or configure
   an AI secret on staging/prod, and remove the `*(local rule-based summary — no AI key
   configured)*` footer from `buildLocalInsight()`.
-- **Comment Markdown rendering & edit/delete (design-system aligned)** — render comment text
+- **Comment Markdown rendering & edit/delete (design-system aligned)** — ✅ delivered 2026-12-10
+  (#170, `PATCH`/`DELETE /api/v1/comments/:id`). Was: render comment text
   parts through the same safe Markdown renderer as note bodies (with `overflow-x-auto`
   scrollable tables, code blocks, and inline formatting while keeping `data:` image lightbox),
   add `PATCH /api/v1/comments/:id` and `DELETE /api/v1/comments/:id` (with author/owner
@@ -294,9 +333,9 @@ contract suite grew to **162 checks** (#157 `#tag`/code fences, #158 bracketed w
 - **[Low] A broken `.pdf`/`.xlsx` document opens to a blank body with no failure message**
   (`web/src/lib/doc-viewer-impl.tsx:153`); `.hwpx`/`.pptx` still render. Show a render-failed
   notice with the file name instead of an empty pane.
-- **Refresh README screenshots & feature docs** — re-capture desktop/390px screenshots from the
-  demo instance after this polish and align the four READMEs (the feature lists in this batch are
-  described in `README.md` only so far).
+- **Refresh README screenshots & feature docs** — the four READMEs now describe this batch in
+  their own voice (2026-12-10, 194 checks); re-capturing the desktop/390px screenshots from the
+  demo instance after this polish is still open.
 - Owner-approved cutover of `<v1-worker>` → Braidlog (DNS/custom domain,
   redirect, and a final delta import for notes written after 2026-12-08 23:00 KST).
 - Rebuild the 69 trashed v1 notes as a trashed folder if the owner wants them visible.

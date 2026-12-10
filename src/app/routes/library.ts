@@ -67,6 +67,17 @@ export function registerLibraryRoutes(app: App, prefix: ApiPrefix, ctx: AppConte
       // every descendant (`work` also lists `work/auction`), so the count here is the whole
       // subtree — direct-only counts made `demo 1` open three notes. The root row is the exact
       // "미분류" list (`folder = ''`), so it stays direct.
+      // Folders that exist before they hold a note (the sidebar's `+`). A path stays real until
+      // it is deleted, so an empty folder survives a reload and can receive the first drop.
+      const defs = await deps.storage
+        .query<{ path: string }>("SELECT path FROM folder_defs ORDER BY path ASC")
+        .catch(() => [] as Array<{ path: string }>);
+      for (const def of defs) {
+        const path = def.path ?? "";
+        if (!path) continue;
+        const segments = path.split("/");
+        for (let i = 1; i <= segments.length; i++) paths.add(segments.slice(0, i).join("/"));
+      }
       const items = [...paths].sort().map((folder) => {
         if (folder === "") {
           const own = direct.get("");
@@ -85,6 +96,159 @@ export function registerLibraryRoutes(app: App, prefix: ApiPrefix, ctx: AppConte
         return { folder, count, archived, updated_at: updatedAt };
       });
       return respondJsonWithEtag(c, { ok: true, total: items.length, paths: [...paths].sort(), items });
+    });
+
+    // 2c.2b Create a folder that no note has to live in yet (write+).
+    //
+    // The path is normalised exactly like `memos.folder` (no `..`, no Windows-forbidden
+    // characters), so a folder created here is the same folder a note is moved into. Creating
+    // an existing folder is not an error: the caller wanted the folder to exist, and it does.
+    app.post(`${prefix}/folders`, async (c) => {
+      const authErr = await authenticate(c, true);
+      if (authErr) return authErr;
+      const body = (await c.req.json().catch(() => null)) as { folder?: unknown } | null;
+      const folder = normalizeFolder(typeof body?.folder === "string" ? body.folder : "");
+      if (folder === null || folder === "") return c.text(errText("invalid_folder", 400).body, 400);
+      const inMemos = await deps.storage.first<{ folder: string }>("SELECT folder FROM memos WHERE folder = ? LIMIT 1", [folder]);
+      const inDefs = await deps.storage.first<{ path: string }>("SELECT path FROM folder_defs WHERE path = ?", [folder]);
+      if (inMemos || inDefs) return c.json({ ok: true, folder, created: false });
+      const now = new Date().toISOString();
+      await deps.storage.execute(
+        "INSERT OR IGNORE INTO folder_defs (path, created_at, updated_at) VALUES (?, ?, ?)",
+        [folder, now, now],
+      );
+      return c.json({ ok: true, folder, created: true }, 201);
+    });
+
+    // 2c.2c Rename (or move) a folder and everything under it (write+).
+    //
+    // The notes move first and keep their relative place: renaming `work` to `job` turns
+    // `work/auction` into `job/auction` in one UPDATE. Renaming onto an existing folder merges
+    // the two (`merged: true`) instead of refusing — the caller asked for one folder, and one
+    // folder is what they get. A note's `version` does not move: a rename is not an edit of the
+    // note, and bumping 40 versions would make every open editor see a false conflict.
+    app.patch(`${prefix}/folders`, async (c) => {
+      const authErr = await authenticate(c, true);
+      if (authErr) return authErr;
+      const body = (await c.req.json().catch(() => null)) as { from?: unknown; to?: unknown } | null;
+      const from = normalizeFolder(typeof body?.from === "string" ? body.from : "");
+      const to = normalizeFolder(typeof body?.to === "string" ? body.to : "");
+      if (from === null || to === null) return c.text(errText("invalid_folder", 400).body, 400);
+      if (from === "" || to === "") return c.text(errText("invalid_folder", 400).body, 400);
+      // A folder cannot be moved inside itself: `a` → `a/b` would leave `a/b/b` behind forever.
+      if (to === from || to.startsWith(`${from}/`)) {
+        return c.json({ ok: true, from, to: from, moved: 0, merged: false, unchanged: true });
+      }
+      const prefix = `${escapeLike(from)}/%`;
+      const inMemos = await deps.storage.first<{ count: number }>(
+        "SELECT COUNT(*) AS count FROM memos WHERE folder = ? OR folder LIKE ? ESCAPE '\\'",
+        [from, prefix],
+      );
+      const inDefs = await deps.storage.first<{ count: number }>(
+        "SELECT COUNT(*) AS count FROM folder_defs WHERE path = ? OR path LIKE ? ESCAPE '\\'",
+        [from, prefix],
+      );
+      const total = Number(inMemos?.count ?? 0) + Number(inDefs?.count ?? 0);
+      if (total === 0) return c.text(errText("folder_not_found", 404).body, 404);
+      const target = await deps.storage.first<{ count: number }>(
+        "SELECT (SELECT COUNT(*) FROM memos WHERE folder = ?) + (SELECT COUNT(*) FROM folder_defs WHERE path = ?) AS count",
+        [to, to],
+      );
+      const merged = Number(target?.count ?? 0) > 0;
+      const now = new Date().toISOString();
+      // `substr(folder, len+1)` is "" for the folder itself (so it becomes exactly `to`) and
+      // "/child" for anything below it (so the subtree keeps its shape).
+      const moved = await deps.storage.execute(
+        "UPDATE memos SET folder = ? || substr(folder, ?) WHERE folder = ? OR folder LIKE ? ESCAPE '\\'",
+        [to, from.length + 1, from, prefix],
+      );
+      if (merged) {
+        // The target already exists: the source rows have nowhere to go, so they are dropped
+        // after their notes have joined the target folder.
+        await deps.storage.execute(
+          "DELETE FROM folder_defs WHERE path = ? OR path LIKE ? ESCAPE '\\'",
+          [from, prefix],
+        );
+      } else {
+        await deps.storage.execute(
+          "UPDATE folder_defs SET path = ? || substr(path, ?), updated_at = ? WHERE path = ? OR path LIKE ? ESCAPE '\\'",
+          [to, from.length + 1, now, from, prefix],
+        );
+      }
+      await deps.storage.execute(
+        "INSERT OR IGNORE INTO folder_defs (path, created_at, updated_at) VALUES (?, ?, ?)",
+        [to, now, now],
+      );
+      return c.json({ ok: true, from, to, moved: moved.changes ?? 0, merged });
+    });
+
+    // 2c.2d Delete a folder without losing the notes in it (write+).
+    //
+    // `mode=parent` (the default) keeps every note and hands it to the parent folder, with the
+    // subtree intact (`work/auction` → `auction` when `work` goes). `mode=root` unsorts the
+    // whole subtree into 미분류. Notes are never deleted here: a folder is a label, and a label
+    // that goes away must not take writing with it.
+    app.delete(`${prefix}/folders`, async (c) => {
+      const authErr = await authenticate(c, true);
+      if (authErr) return authErr;
+      const path = normalizeFolder(c.req.query("path") ?? "");
+      if (path === null || path === "") return c.text(errText("invalid_folder", 400).body, 400);
+      const mode = (c.req.query("mode") ?? "parent").trim().toLowerCase();
+      if (mode !== "parent" && mode !== "root") return c.text(errText("invalid_mode", 400).body, 400);
+      const prefix = `${escapeLike(path)}/%`;
+      const inMemos = await deps.storage.first<{ count: number }>(
+        "SELECT COUNT(*) AS count FROM memos WHERE folder = ? OR folder LIKE ? ESCAPE '\\'",
+        [path, prefix],
+      );
+      const inDefs = await deps.storage.first<{ count: number }>(
+        "SELECT COUNT(*) AS count FROM folder_defs WHERE path = ? OR path LIKE ? ESCAPE '\\'",
+        [path, prefix],
+      );
+      if (Number(inMemos?.count ?? 0) + Number(inDefs?.count ?? 0) === 0) {
+        return c.text(errText("folder_not_found", 404).body, 404);
+      }
+      const parent = path.includes("/") ? path.slice(0, path.lastIndexOf("/")) : "";
+      const now = new Date().toISOString();
+      let moved: number;
+      if (mode === "root") {
+        const res = await deps.storage.execute(
+          "UPDATE memos SET folder = '' WHERE folder = ? OR folder LIKE ? ESCAPE '\\'",
+          [path, prefix],
+        );
+        moved = res.changes ?? 0;
+        await deps.storage.execute("DELETE FROM folder_defs WHERE path = ? OR path LIKE ? ESCAPE '\\'", [path, prefix]);
+      } else {
+        const exact = await deps.storage.execute("UPDATE memos SET folder = ? WHERE folder = ?", [parent, path]);
+        // A top-level folder's children become top-level folders; nothing takes a leading slash.
+        const below = parent
+          ? await deps.storage.execute(
+              "UPDATE memos SET folder = ? || substr(folder, ?) WHERE folder LIKE ? ESCAPE '\\'",
+              [parent, path.length + 1, prefix],
+            )
+          : await deps.storage.execute(
+              // `/x` → `x` (substr drops the leading slash of the remainder).
+              "UPDATE memos SET folder = substr(folder, ?) WHERE folder LIKE ? ESCAPE '\\'",
+              [path.length + 2, prefix],
+            );
+        moved = (exact.changes ?? 0) + (below.changes ?? 0);
+        await deps.storage.execute("DELETE FROM folder_defs WHERE path = ?", [path]);
+        if (parent) {
+          await deps.storage.execute(
+            "UPDATE folder_defs SET path = ? || substr(path, ?), updated_at = ? WHERE path LIKE ? ESCAPE '\\'",
+            [parent, path.length + 1, now, prefix],
+          );
+          await deps.storage.execute(
+            "INSERT OR IGNORE INTO folder_defs (path, created_at, updated_at) VALUES (?, ?, ?)",
+            [parent, now, now],
+          );
+        } else {
+          await deps.storage.execute(
+            "UPDATE folder_defs SET path = substr(path, ?), updated_at = ? WHERE path LIKE ? ESCAPE '\\'",
+            [path.length + 2, now, prefix],
+          );
+        }
+      }
+      return c.json({ ok: true, path, mode, moved, parent: mode === "parent" ? parent : "" });
     });
 
     // 2c.3 Tags — every tag with its note count (read+; demo-public).

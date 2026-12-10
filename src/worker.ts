@@ -2,7 +2,7 @@ import { createSupernoteApp, withSecurityHeaders } from "./app.js";
 import type { AiAdapter } from "./storage/adapter.js";
 import { R2BlobAdapter } from "./storage/blob-adapter.js";
 import { CloudflareVectorAdapter, D1StorageAdapter } from "./storage/d1-adapter.js";
-import { GUARDRAIL_COLUMNS, HUMAN_AUTH_DDL, MENTIONS_DDL, SHARE_DDL } from "./storage/schema.js";
+import { GUARDRAIL_COLUMNS, FOLDER_DDL, HUMAN_AUTH_DDL, MENTIONS_DDL, SHARE_DDL } from "./storage/schema.js";
 
 export interface Env {
   DB: D1Database;
@@ -25,6 +25,20 @@ export interface Env {
 
 function createWorkerAi(env: Env): AiAdapter | undefined {
   if (!env.AI && !env.XAI_API_KEY) return undefined;
+  // One prompt, three sections: the AI insight is read beside the note on a Korean screen, so
+  // the answer is Korean Markdown in the same shape the rule-based insight uses (핵심 요약 /
+  // 주요 포인트 / 다음 액션). It used to be `Summarize concisely in markdown.`, which came back as
+  // an English paragraph with a heading the panel did not expect.
+  const SUMMARY_PROMPT = [
+    "You summarise one Braidlog note as Korean Markdown (한국어).",
+    "Write exactly these three sections, in this order and with these headings:",
+    "### 핵심 요약 — two or three sentences that only restate what the note says.",
+    "### 주요 포인트 — three to six '- ' bullets; no claim the note does not support.",
+    "### 다음 액션 — only the note's own unfinished work as '- ' bullets; if it names none, write '- 적혀 있는 다음 작업이 없습니다.'",
+    "No preamble, no closing line, no meta commentary.",
+    "If the note is written in another language, keep proper nouns and quote the key original sentence in parentheses after the Korean sentence.",
+    "Note:",
+  ].join("\n");
   return {
     async expandQuery(query: string): Promise<string[]> {
       if (!env.AI) return [];
@@ -56,7 +70,7 @@ function createWorkerAi(env: Env): AiAdapter | undefined {
             // enough to finish its last sentence instead.
             max_tokens: 1024,
             messages: [
-              { role: "system", content: prompt ?? "Summarize concisely in markdown." },
+              { role: "system", content: prompt ?? SUMMARY_PROMPT },
               { role: "user", content: content.slice(0, 8000) },
             ],
           }),
@@ -70,7 +84,7 @@ function createWorkerAi(env: Env): AiAdapter | undefined {
       if (env.AI) {
         const res = (await env.AI.run("@cf/meta/llama-3.2-3b-instruct" as Parameters<Ai["run"]>[0], {
           max_tokens: 1024,
-          messages: [{ role: "user", content: `${prompt ?? "Summarize in markdown:"}\n\n${content.slice(0, 6000)}` }],
+          messages: [{ role: "user", content: `${prompt ?? SUMMARY_PROMPT}\n\n${content.slice(0, 6000)}` }],
         })) as { response?: string };
         return { model: "@cf/meta/llama-3.2-3b-instruct", summary: res.response ?? "" };
       }
@@ -84,7 +98,7 @@ let extraSchemaReady: Promise<void> | null = null;
 function ensureHumanSchema(db: D1Database): Promise<void> {
   if (!extraSchemaReady) {
     extraSchemaReady = db
-      .batch([...HUMAN_AUTH_DDL, ...SHARE_DDL].map((sql) => db.prepare(sql)))
+      .batch([...HUMAN_AUTH_DDL, ...SHARE_DDL, ...FOLDER_DDL].map((sql) => db.prepare(sql)))
       .then(() => undefined)
       .catch((err) => {
         // Let the next request try again instead of caching a failure forever.

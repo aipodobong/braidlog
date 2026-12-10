@@ -10,7 +10,9 @@
 import type { Dispatch, RefObject, SetStateAction } from "react";
 import { Activity, Folder, LayoutGrid, List, Pencil, Pin, Search, X } from "lucide-react";
 import type { createTranslator, Locale } from "../i18n";
-import { actorKind } from "../lib/actor";
+import { actorKind, actorName } from "../lib/actor";
+import { Avatar } from "./Avatar";
+import { NoteDragHandle } from "../lib/note-drag";
 import type { EditorKind } from "../lib/editor";
 import { NoteComposer } from "./NoteComposer";
 import type { ClipboardEvent as ReactClipboardEvent, DragEvent as ReactDragEvent } from "react";
@@ -541,6 +543,9 @@ export function NoteFeed({
                           style={{ color: "var(--muted)" }}
                         >
                           <span className="flex shrink-0 items-center gap-1 whitespace-nowrap">
+                            {/* A mouse can drag the card itself; this grip is the handle a finger
+                                uses (the card around it keeps scrolling the list). */}
+                            <NoteDragHandle id={item.id} title={item.title} label={t("drag.grab")} />
                             {Boolean(item.pinned) && (
                               <Pin className="size-3 shrink-0" style={{ color: "var(--accent)" }} aria-label={t("note.pinned")} />
                             )}
@@ -551,9 +556,14 @@ export function NoteFeed({
                           <span className="flex min-w-0 items-center gap-1 whitespace-nowrap">
                             {/* `text-overflow` does nothing on a flex container: the text needs an
                                 inner element, or `owner-bootstrap` gets cut mid-word with no “…”. */}
-                            <span className="min-w-0 truncate">
-                              {item.folder ? `${item.folder} · ` : ""}
-                              {actorKind(item.last_actor, item.actor_kind) === "agent" ? "🤖" : "👤"} {item.last_actor} · v{item.version}
+                            <span className="flex min-w-0 items-center gap-1">
+                              {/* `text-overflow` does nothing on a flex container: the text needs an
+                                  inner element, or `owner-bootstrap` gets cut mid-word with no “…”. */}
+                              <Avatar name={item.last_actor} kind={actorKind(item.last_actor, item.actor_kind)} size={14} />
+                              <span className="min-w-0 truncate">
+                                {item.folder ? `${item.folder} · ` : ""}
+                                {actorName(item.last_actor)} · v{item.version}
+                              </span>
                             </span>
                           </span>
                         </div>

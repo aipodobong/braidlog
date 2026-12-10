@@ -11,6 +11,7 @@ import { lazy, Suspense, useEffect } from "react";
 import { ArrowLeft, Home, LayoutGrid, Menu, Palette, Search } from "lucide-react";
 import { roleLabel } from "./lib/note-utils";
 import { warmAppChunks, warmOnFirstInteraction } from "./lib/prefetch-chunks";
+import { NoteDragProvider } from "./lib/note-drag";
 import { ErrorBoundary } from "./components/ErrorBoundary";
 import { Sidebar } from "./components/Sidebar";
 import { ActivityFeed, NoteFeed } from "./components/NoteFeed";
@@ -92,13 +93,13 @@ export function App() {
     setHistoryPick, historyBusy, comments, commentsLoading, commentsError, commentDraft, setCommentDraft,
     commentBusy, commentFileRef, toast, draftRef, editRef, toolbarFileRef, composerFull, setComposerFull,
     editorFull, setEditorFull, showToast, loadList, loadActivity, loadMore, signIn, signOut, changePassword,
-    dropTargetProps, trashDropProps, openShare, setShareEnabled, shareUrl, attachCommentFiles, detailId,
+    dropTargetProps, trashDropProps, folderActions, moveMemoToFolder, trashMemoById, openShare, setShareEnabled, shareUrl, attachCommentFiles, detailId,
     loadComments, drawerPanelRef, editAfterLoadRef, openDetailForEdit, openDetail, goHome, closeDetail,
     handleSaveEdit, reloadLatestEdit, applySearch, clearSearch, toggleSearch, toggleTag, applyScope, selectFolder,
     selectActor, toggleFolderCollapse, setMemoFlag, toggleTaskAt, handleEditorPaste, handleEditorDrop,
     handleCreate, handleDelete, handleInsight, handleWikiClick, handleImportFiles, exportObsidian, openStats,
     copyText, loadTokens, openInvite, createInvite, shareInvite, changeTokenRole, revokeToken, openTrash,
-    restoreTrashed, purgeTrashed, openHistory, restoreVersion, postComment, runToolbarAction, pickEditorFile,
+    restoreTrashed, purgeTrashed, openHistory, restoreVersion, postComment, updateComment, deleteComment, runToolbarAction, pickEditorFile,
     handleEditorFile, historyPreview, headings, allTags, tagCounts, agentCount, humanCount, visibleItems, actorOptions,
     commentImages, setCommentImages } = useWorkspace();
 
@@ -144,7 +145,29 @@ export function App() {
     );
   }
 
+  const noteDrag = {
+    onStart: (id: string) => setDragMemoId(id),
+    onTarget: (target: { folder: string } | { trash: true } | null) => {
+      setDropFolder(target && "folder" in target ? target.folder : null);
+      setDropTrash(Boolean(target && "trash" in target));
+    },
+    onDrop: (id: string, target: { folder: string } | { trash: true } | null) => {
+      setDragMemoId(null);
+      setDropFolder(null);
+      setDropTrash(false);
+      if (!target) return;
+      if ("trash" in target) void trashMemoById(id);
+      else void moveMemoToFolder(id, target.folder);
+    },
+    onCancel: () => {
+      setDragMemoId(null);
+      setDropFolder(null);
+      setDropTrash(false);
+    },
+  };
+
   return (
+    <NoteDragProvider {...noteDrag}>
     <div key={sessionKey} className="flex h-dvh w-full overflow-hidden">
       <input
         ref={toolbarFileRef}
@@ -211,6 +234,7 @@ export function App() {
           dropTargetProps={dropTargetProps}
           dropFolder={dropFolder}
           dragMemoId={dragMemoId}
+          folderActions={folderActions}
           actorOptions={actorOptions}
           actorFilter={actorFilter}
           selectActor={selectActor}
@@ -343,6 +367,7 @@ export function App() {
               dropTargetProps={dropTargetProps}
               dropFolder={dropFolder}
               dragMemoId={dragMemoId}
+              folderActions={folderActions}
               actorOptions={actorOptions}
               actorFilter={actorFilter}
               selectActor={selectActor}
@@ -713,6 +738,10 @@ export function App() {
                 commentImages={commentImages}
                 setCommentImages={setCommentImages}
                 editRef={editRef}
+                myActor={myName}
+                isAdmin={myRole === "admin"}
+                updateComment={updateComment}
+                deleteComment={deleteComment}
                 />
             </Suspense>
             </ErrorBoundary>
@@ -862,5 +891,6 @@ export function App() {
         />
       </Suspense>
     </div>
+    </NoteDragProvider>
   );
 }

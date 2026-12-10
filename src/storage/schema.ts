@@ -38,6 +38,18 @@ export const SHARE_DDL: string[] = [
 ];
 
 /**
+ * Folders that exist before (or without) a note in them (`migrations/0009_folders.sql`).
+ *
+ * A folder used to exist only as the value of `memos.folder`, so the sidebar's `+` could not
+ * create one and an empty folder vanished on the next reload. The path stays the primary key:
+ * renaming or deleting a folder moves the notes first and then rewrites these rows.
+ */
+export const FOLDER_DDL: string[] = [
+  `CREATE TABLE IF NOT EXISTS folder_defs (
+     path TEXT PRIMARY KEY, created_at TEXT NOT NULL, updated_at TEXT NOT NULL)`,
+];
+
+/**
  * The @mention inbox from `migrations/0008_agent_guardrails.sql`. Every statement is
  * `IF NOT EXISTS` so the Worker can hand it to D1 on demand (see `ensureGuardrailSchema`)
  * and a database that already ran the migration pays nothing.
@@ -145,6 +157,8 @@ export function ensureCollabSchema(db: DatabaseSync): void {
       ...HUMAN_AUTH_DDL,
       // 0006 (public share links).
       ...SHARE_DDL,
+      // 0009 (folders that exist without a note).
+      ...FOLDER_DDL,
       // 0008 (agent guardrails: mentions inbox).
       ...MENTIONS_DDL,
     ].join(";\n") + ";",
