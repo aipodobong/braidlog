@@ -250,6 +250,11 @@ contract suite grew to **162 checks** (#157 `#tag`/code fences, #158 bracketed w
 
 ## Next
 
+- **AI Assist structured Markdown summary & Workers AI wiring** — replace the one-line
+  English prompt in `worker.ts` with a structured Korean/bilingual Markdown summary prompt (key
+  takeaways, structured bullets, next actions), bind Cloudflare Workers AI (`[ai]`) or configure
+  an AI secret on staging/prod, and remove the `*(local rule-based summary — no AI key
+  configured)*` footer from `buildLocalInsight()`.
 - **Comment edit & delete (design-system aligned)** — add `PATCH /api/v1/comments/:id` and
   `DELETE /api/v1/comments/:id` (with author/owner permission check and soft/audit handling), and
   expose inline edit + delete actions in `CommentsSection` using Braidlog's theme tokens,
