@@ -38,6 +38,36 @@ export const SHARE_DDL: string[] = [
 ];
 
 /**
+ * The @mention inbox from `migrations/0008_agent_guardrails.sql`. Every statement is
+ * `IF NOT EXISTS` so the Worker can hand it to D1 on demand (see `ensureGuardrailSchema`)
+ * and a database that already ran the migration pays nothing.
+ */
+export const MENTIONS_DDL: string[] = [
+  `CREATE TABLE IF NOT EXISTS mentions (
+     id TEXT PRIMARY KEY, memo_id TEXT NOT NULL,
+     source_type TEXT NOT NULL CHECK (source_type IN ('note', 'comment')),
+     source_id TEXT NOT NULL, target_actor TEXT NOT NULL, mentioned_by TEXT NOT NULL,
+     snippet TEXT NOT NULL, read_at TEXT NULL, created_at TEXT NOT NULL,
+     UNIQUE (source_type, source_id, target_actor))`,
+  "CREATE INDEX IF NOT EXISTS idx_mentions_inbox ON mentions(target_actor, read_at, created_at DESC)",
+  "CREATE INDEX IF NOT EXISTS idx_mentions_memo ON mentions(memo_id)",
+];
+
+/**
+ * Columns added by `migrations/0008_agent_guardrails.sql`, as `[table, column, DDL]`.
+ * Both the Node adapter and the Worker read `PRAGMA table_info` first, because `ALTER TABLE
+ * ADD COLUMN` has no `IF NOT EXISTS` form and a second run would fail the whole batch.
+ */
+export const GUARDRAIL_COLUMNS: Array<{ table: string; column: string; ddl: string }> = [
+  { table: "memos", column: "locked", ddl: "ALTER TABLE memos ADD COLUMN locked INTEGER NOT NULL DEFAULT 0" },
+  { table: "memos", column: "locked_by", ddl: "ALTER TABLE memos ADD COLUMN locked_by TEXT NULL" },
+  { table: "memos", column: "locked_at", ddl: "ALTER TABLE memos ADD COLUMN locked_at TEXT NULL" },
+  { table: "memo_snapshots", column: "edit_reason", ddl: "ALTER TABLE memo_snapshots ADD COLUMN edit_reason TEXT NULL" },
+  { table: "agent_tokens", column: "allowed_folders", ddl: "ALTER TABLE agent_tokens ADD COLUMN allowed_folders TEXT NULL" },
+  { table: "agent_tokens", column: "comment_only", ddl: "ALTER TABLE agent_tokens ADD COLUMN comment_only INTEGER NOT NULL DEFAULT 0" },
+];
+
+/**
  * Additive schema for the "collaboration & organisation" batch (mirrors
  * `migrations/0003_collab_org.sql`). D1 applies that file through
  * `wrangler d1 migrations apply`; a Node SQLite database (local server, every
@@ -57,6 +87,9 @@ export function ensureCollabSchema(db: DatabaseSync): void {
 
   const memoColumns = tableColumns("memos");
   if (memoColumns.length > 0) {
+    for (const row of GUARDRAIL_COLUMNS.filter((c) => c.table === "memos")) {
+      if (!memoColumns.includes(row.column)) db.exec(row.ddl);
+    }
     if (!memoColumns.includes("folder")) {
       db.exec("ALTER TABLE memos ADD COLUMN folder TEXT NOT NULL DEFAULT ''");
     }
@@ -75,9 +108,20 @@ export function ensureCollabSchema(db: DatabaseSync): void {
     }
   }
 
+  const snapshotColumns = tableColumns("memo_snapshots");
+  const editReason = GUARDRAIL_COLUMNS.find((c) => c.table === "memo_snapshots");
+  if (snapshotColumns.length > 0 && editReason && !snapshotColumns.includes(editReason.column)) {
+    db.exec(editReason.ddl);
+  }
+
   const tokenColumns = tableColumns("agent_tokens");
-  if (tokenColumns.length > 0 && !tokenColumns.includes("expires_at")) {
-    db.exec("ALTER TABLE agent_tokens ADD COLUMN expires_at TEXT");
+  if (tokenColumns.length > 0) {
+    if (!tokenColumns.includes("expires_at")) {
+      db.exec("ALTER TABLE agent_tokens ADD COLUMN expires_at TEXT");
+    }
+    for (const row of GUARDRAIL_COLUMNS.filter((c) => c.table === "agent_tokens")) {
+      if (!tokenColumns.includes(row.column)) db.exec(row.ddl);
+    }
   }
 
   db.exec(
@@ -101,6 +145,8 @@ export function ensureCollabSchema(db: DatabaseSync): void {
       ...HUMAN_AUTH_DDL,
       // 0006 (public share links).
       ...SHARE_DDL,
+      // 0008 (agent guardrails: mentions inbox).
+      ...MENTIONS_DDL,
     ].join(";\n") + ";",
   );
 }

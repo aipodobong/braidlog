@@ -17,6 +17,8 @@ export type ChangeEventType =
   | "note.created"
   | "note.updated"
   | "note.organized"
+  | "note.locked"
+  | "note.unlocked"
   | "note.deleted"
   | "note.restored"
   | "note.purged"
@@ -28,6 +30,8 @@ export const CHANGE_EVENT_TYPES: ChangeEventType[] = [
   "note.created",
   "note.updated",
   "note.organized",
+  "note.locked",
+  "note.unlocked",
   "note.deleted",
   "note.restored",
   "note.purged",

@@ -1,0 +1,77 @@
+export interface HtmlClipResult {
+  markdown: string;
+  imageSources: string[];
+}
+
+interface ConverterModules {
+  DOMPurify: typeof import("dompurify").default;
+  TurndownService: typeof import("turndown").default;
+}
+
+let converterModulesPromise: Promise<ConverterModules> | undefined;
+
+function loadConverterModules(): Promise<ConverterModules> {
+  // Lazy loading keeps the sanitizer and converter out of the first paint bundle.
+  converterModulesPromise ??= Promise.all([import("dompurify"), import("turndown")]).then(
+    ([dompurifyModule, turndownModule]) => ({
+      DOMPurify: dompurifyModule.default,
+      TurndownService: turndownModule.default,
+    }),
+  );
+  return converterModulesPromise;
+}
+
+export async function convertHtmlToMarkdown(rawHtml: string): Promise<HtmlClipResult> {
+  if (typeof window === "undefined" || typeof DOMParser === "undefined") {
+    return { markdown: rawHtml.trim(), imageSources: [] };
+  }
+
+  const { DOMPurify, TurndownService } = await loadConverterModules();
+  const sanitizedHtml = DOMPurify.sanitize(rawHtml, {
+    FORBID_TAGS: ["script", "style", "iframe", "object", "embed", "form", "input", "button"],
+    FORBID_ATTR: ["style", "srcdoc", "formaction"],
+    ALLOWED_URI_REGEXP:
+      /^(?:(?:https?|blob):|data:image\/(?:png|jpe?g|gif|webp|avif);base64,)/i,
+  });
+  const document = new DOMParser().parseFromString(sanitizedHtml, "text/html");
+
+  // Reading source URLs lets callers proxy remote images and move data URIs to blob storage.
+  const imageSources = [...new Set(
+    Array.from(document.querySelectorAll("img"))
+      .map((image) => image.getAttribute("src") || image.getAttribute("data-src") || image.getAttribute("data-original"))
+      .filter((source): source is string => Boolean(source)),
+  )];
+
+  const turndown = new TurndownService({
+    headingStyle: "atx",
+    codeBlockStyle: "fenced",
+    bulletListMarker: "-",
+    emDelimiter: "*",
+    strongDelimiter: "**",
+    linkStyle: "inlined",
+  });
+  turndown.remove(["script", "style", "noscript", "iframe", "object", "embed"]);
+  turndown.addRule("fencedCodeWithLang", {
+    filter: (node) => node.nodeName === "PRE" && node.querySelector("code") !== null,
+    replacement: (_content, node) => {
+      const code = node.querySelector("code");
+      if (!code) return "";
+      const languageClass = Array.from(code.classList).find((name) => /^(?:language|lang)-[\w+-]+$/.test(name));
+      const language = languageClass?.replace(/^(?:language|lang)-/, "") ?? "";
+      return `\n\n\`\`\`${language}\n${code.textContent ?? ""}\n\`\`\`\n\n`;
+    },
+  });
+  turndown.addRule("image", {
+    filter: "img",
+    replacement: (_content, node) => {
+      const source =
+        node.getAttribute("src") || node.getAttribute("data-src") || node.getAttribute("data-original");
+      if (!source) return "";
+      const alt = (node.getAttribute("alt") ?? "").replace(/\[/g, "\\[").replace(/\]/g, "\\]");
+      return `![${alt}](${source})`;
+    },
+  });
+
+  const markdown = turndown.turndown(document.body.innerHTML).replace(/\n{3,}/g, "\n\n").trim();
+  return { markdown, imageSources };
+}

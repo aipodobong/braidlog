@@ -70,6 +70,10 @@ interface MemoRow {
   insight_md?: string | null;
   insight_version?: number | null;
   insight_updated_at?: string | null;
+  // Human lock (migration 0008): a frozen note keeps its text, its comments stay open.
+  locked?: number | null;
+  locked_by?: string | null;
+  locked_at?: string | null;
 }
 
 interface AuthIdentity {
@@ -80,6 +84,12 @@ interface AuthIdentity {
   kind?: "agent" | "human";
   /** The human_sessions row behind this request, so logout/change-password can target it. */
   sessionId?: string;
+  /**
+   * Agent-token scope (migration 0008). `null`/absent = every folder; an array limits writes to
+   * those folders and their descendants. A comment-only token may post comments but not edit.
+   */
+  allowedFolders?: string[] | null;
+  commentOnly?: boolean;
 }
 
 type Variables = {

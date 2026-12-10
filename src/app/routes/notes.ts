@@ -5,8 +5,102 @@ import { readJsonBody } from "../http/body.js";
 import { embedsFileKey } from "../http/keys.js";
 import { parseExplicitTags, tagsTooLong, mergeTags, parseMemoMeta } from "../notes/meta.js";
 import { blocksToMarkdown, classifyActor, diffBlocks, extractHeadingsL1, extractSummaryL0, extractTitle, markdownToBlocks, publicBlocks, replaceCodeBlockText, stripFrontmatter } from "../../lib/note-utils.js";
+import { checkNoteWrite, knownMentionActors, syncMentions, clearMentions, type GuardFailure } from "../notes/guardrails.js";
 import type { AppContext } from "../context.js";
 import type { ApiPrefix, App, AuthIdentity, MemoRow } from "../types.js";
+
+/** A guard failure carries JSON when the caller needs to know which folder or lock refused it. */
+function guardResponse(
+  c: { json: (body: Record<string, unknown>, status: 403 | 423) => Response; text: (body: string, status: 403 | 423) => Response },
+  failure: GuardFailure | null,
+): Response | null {
+  if (!failure) return null;
+  return failure.json ? (c.json(failure.json, failure.status) as Response) : (c.text(failure.body, failure.status) as Response);
+}
+
+/** An edit reason is optional metadata: 160 characters, no newline spam, no silent truncation. */
+function parseEditReason(raw: unknown): { ok: true; value: string | null } | { ok: false } {
+  if (raw === undefined || raw === null || raw === "") return { ok: true, value: null };
+  if (typeof raw !== "string" || raw.length > 160) return { ok: false };
+  const trimmed = raw.trim();
+  return { ok: true, value: trimmed ? trimmed : null };
+}
+
+/** One place that keeps the mention inbox in step with a note body. */
+async function syncNoteMentions(
+  deps: AppContext["deps"],
+  actorSet: () => Promise<ReadonlySet<string>>,
+  id: string,
+  content: string,
+  author: string,
+): Promise<void> {
+  const knownActors = await knownMentionActors(deps, await actorSet());
+  await syncMentions(deps, { memoId: id, sourceType: "note", sourceId: id, content, mentionedBy: author, knownActors });
+}
+
+/**
+ * The conflict answer, kept `ERR|version_conflict` by default because every existing client
+ * (and the contract suite) reads that exact line. `?format=json` adds the block-level detail an
+ * agent needs to merge instead of guessing, capped so one 409 cannot burn thousands of tokens
+ * on a rewritten 25KB note.
+ */
+async function versionConflictResponse(
+  c: {
+    req: { query: (k: string) => string | undefined };
+    json: (body: Record<string, unknown>, status: 409) => Response;
+    text: (body: string, status: 409) => Response;
+  },
+  deps: AppContext["deps"],
+  row: MemoRow,
+  expectedVersion: number,
+  humans: ReadonlySet<string>,
+): Promise<Response> {
+  if (c.req.query("format") !== "json") return c.text(errText("version_conflict", 409).body, 409);
+  const [snapshot, lastEdit] = await Promise.all([
+    deps.storage.first<{ content: string }>(
+      "SELECT content FROM memo_snapshots WHERE memo_id = ? AND version = ? ORDER BY created_at DESC LIMIT 1",
+      [row.id, expectedVersion],
+    ),
+    deps.storage
+      .first<{ edit_reason: string | null }>(
+        "SELECT edit_reason FROM memo_snapshots WHERE memo_id = ? ORDER BY version DESC, created_at DESC LIMIT 1",
+        [row.id],
+      )
+      .catch(() => null),
+  ]);
+  const diff = snapshot
+    ? diffBlocks(snapshot.content, row.content)
+    : { changed_blocks: [], removed_block_ids: [], unchanged_count: 0 };
+  const allBlocks = publicBlocks(diff.changed_blocks);
+  const bytes = new TextEncoder().encode(JSON.stringify(allBlocks)).byteLength;
+  // Over the cap, send headings and ids only: the next step is an outline read, not a dump.
+  const truncated = bytes > 2_048 || allBlocks.length > 5;
+  const changed = truncated ? [] : allBlocks;
+  return c.json(
+    {
+      ok: false,
+      error: "ERR|version_conflict",
+      memo_id: row.id,
+      expected_version: expectedVersion,
+      current_version: row.version,
+      last_actor: row.last_actor,
+      last_actor_kind: classifyActor(row.last_actor, humans),
+      last_edit_reason: lastEdit?.edit_reason ?? null,
+      diff_truncated: truncated,
+      diff_bytes: bytes,
+      changed_blocks: changed,
+      changed_block_ids: allBlocks.map((block) => block.id),
+      changed_headings: allBlocks
+        .filter((block) => block.type === "h1" || block.type === "h2" || block.type === "h3")
+        .map((block) => block.text),
+      removed_block_ids: diff.removed_block_ids,
+      next_action: truncated
+        ? `Diff too large. Call GET /api/v1/pages/${row.id}?view=outline then fetch only needed sections, and retry PUT with expected_version=${row.version}.`
+        : `Merge changed_blocks into your draft and retry PUT /api/v1/pages/${row.id} with expected_version=${row.version}.`,
+    },
+    409,
+  );
+}
 
 export function registerNoteReadRoute(app: App, prefix: ApiPrefix, ctx: AppContext): void {
   const { deps, actorSet, authenticate } = ctx;
@@ -32,7 +126,9 @@ export function registerNoteReadRoute(app: App, prefix: ApiPrefix, ctx: AppConte
       // The ETag names the insight too: generating one changes neither `version` nor
       // `updated_at`, so a reader holding the note's old ETag would get a 304 for a payload
       // that now carries an insight — the panel then stayed empty until the body was edited.
-      const etag = `"v${row.version}-${row.updated_at}-${row.insight_updated_at ?? ""}"`;
+      // The lock marker does the same for a freeze: it bumps no version, but it changes what the
+      // editor must show (a read-only banner), so it has to invalidate the cached read.
+      const etag = `"v${row.version}-${row.updated_at}-${row.insight_updated_at ?? ""}${row.locked ? `-L${row.locked_at ?? ""}` : ""}"`;
 
       // P2-9 Incremental block diff: `?since_version=<N>` returns only the blocks that changed.
       let diffFallback: string | null = null;
@@ -120,6 +216,9 @@ export function registerNoteReadRoute(app: App, prefix: ApiPrefix, ctx: AppConte
         tags,
         created_at: row.created_at,
         updated_at: row.updated_at,
+        locked: Boolean(row.locked),
+        locked_by: row.locked_by ?? null,
+        locked_at: row.locked_at ?? null,
       };
       // The insight belongs to this note, so it travels with it: a reader who reopens the note
       // (or another device that opens it) sees the last generated insight instead of an empty
@@ -136,7 +235,7 @@ export function registerNoteReadRoute(app: App, prefix: ApiPrefix, ctx: AppConte
 }
 
 export function registerNoteBlockRoutes(app: App, prefix: ApiPrefix, ctx: AppContext): void {
-  const { deps, safeSyncWikilinkEdges, syncRenamedWikilinks, computeTags, memoWriteApplied, resolveIngestHash, authenticate, emitChange } = ctx;
+  const { deps, actorSet, safeSyncWikilinkEdges, syncRenamedWikilinks, computeTags, memoWriteApplied, resolveIngestHash, authenticate, emitChange } = ctx;
 
     // 6. Patch Blocks (optimistic locking)
     app.patch(`${prefix}/pages/:id/blocks`, async (c) => {
@@ -158,12 +257,19 @@ export function registerNoteBlockRoutes(app: App, prefix: ApiPrefix, ctx: AppCon
         folder?: unknown;
         pinned?: unknown;
         status?: unknown;
+        edit_reason?: unknown;
       } | null;
       if (!body || typeof body.expected_version !== "number" || !Array.isArray(body.ops)) {
         return c.text(errText("invalid_patch_payload", 400).body, 400);
       }
       const meta = parseMemoMeta(body);
       if (!meta.ok) return c.text(errText(meta.code, 400).body, 400);
+      const reason = parseEditReason(body.edit_reason);
+      if (!reason.ok) return c.text(errText("invalid_edit_reason", 400).body, 400);
+      // A lock, a comment-only token and the folder allow-list are checked before any work is
+      // done: a refused write must not parse, diff or reindex a note first.
+      const guarded = guardResponse(c, checkNoteWrite(auth, row, { targetFolder: meta.folder ?? null }));
+      if (guarded) return guarded;
       const explicitTags = parseExplicitTags(body.tags);
       if (!explicitTags.ok) return c.text(errText(explicitTags.code, 400).body, 400);
       // An empty op list or an unknown op used to bump the version with no visible change.
@@ -172,7 +278,7 @@ export function registerNoteBlockRoutes(app: App, prefix: ApiPrefix, ctx: AppCon
         return c.text(errText("invalid_patch_payload", 400).body, 400);
       }
       if (body.expected_version !== row.version) {
-        return c.text(errText("version_conflict", 409).body, 409);
+        return versionConflictResponse(c, deps, row, body.expected_version, await actorSet());
       }
 
       const blocks = markdownToBlocks(row.content);
@@ -252,8 +358,8 @@ export function registerNoteBlockRoutes(app: App, prefix: ApiPrefix, ctx: AppCon
           ],
         },
         {
-          sql: `INSERT INTO memo_snapshots (id, memo_id, version, content, reason, actor, created_at)
-                SELECT ?, ?, ?, ?, 'patch', ?, ?
+          sql: `INSERT INTO memo_snapshots (id, memo_id, version, content, reason, actor, created_at, edit_reason)
+                SELECT ?, ?, ?, ?, 'patch', ?, ?, ?
                 WHERE EXISTS (SELECT 1 FROM memos WHERE id = ? AND version = ? AND content = ? AND status != 'trashed')
                   AND NOT EXISTS (SELECT 1 FROM memo_snapshots WHERE memo_id = ? AND version = ?)`,
           params: [
@@ -263,6 +369,7 @@ export function registerNoteBlockRoutes(app: App, prefix: ApiPrefix, ctx: AppCon
             row.content,
             auth.agentId,
             now,
+            reason.value,
             id,
             nextVersion,
             nextContent,
@@ -277,6 +384,7 @@ export function registerNoteBlockRoutes(app: App, prefix: ApiPrefix, ctx: AppCon
       }
       await safeSyncWikilinkEdges(id, nextContent);
       if (nextTitle !== row.title) await syncRenamedWikilinks(id, nextTitle);
+      await syncNoteMentions(deps, actorSet, id, nextContent, auth.agentId);
       if (deps.vector) {
         await deps.vector.upsert(id, `${extractTitle(nextContent)}\n${nextContent}`, { status: "normal" }).catch(() => {});
       }
@@ -291,7 +399,7 @@ export function registerNoteBlockRoutes(app: App, prefix: ApiPrefix, ctx: AppCon
 }
 
 export function registerNoteWriteRoutes(app: App, prefix: ApiPrefix, ctx: AppContext): void {
-  const { deps, safeSyncWikilinkEdges, syncRenamedWikilinks, computeTags, memoWriteApplied, resolveIngestHash, authenticate, emitChange } = ctx;
+  const { deps, actorSet, safeSyncWikilinkEdges, syncRenamedWikilinks, computeTags, memoWriteApplied, resolveIngestHash, authenticate, emitChange } = ctx;
 
     // 6b. Replace Full Markdown (optimistic locking)
     app.put(`${prefix}/pages/:id`, async (c) => {
@@ -321,6 +429,7 @@ export function registerNoteWriteRoutes(app: App, prefix: ApiPrefix, ctx: AppCon
         folder?: unknown;
         pinned?: unknown;
         status?: unknown;
+        edit_reason?: unknown;
       } | null;
       const raw = parsedBody?.content_md ?? parsedBody?.content;
       if (!parsedBody || typeof parsedBody.expected_version !== "number" || typeof raw !== "string" || !raw.trim()) {
@@ -328,10 +437,14 @@ export function registerNoteWriteRoutes(app: App, prefix: ApiPrefix, ctx: AppCon
       }
       const meta = parseMemoMeta(parsedBody);
       if (!meta.ok) return c.text(errText(meta.code, 400).body, 400);
+      const reason = parseEditReason(parsedBody.edit_reason);
+      if (!reason.ok) return c.text(errText("invalid_edit_reason", 400).body, 400);
       const explicitTags = parseExplicitTags(parsedBody.tags);
       if (!explicitTags.ok) return c.text(errText(explicitTags.code, 400).body, 400);
+      const guarded = guardResponse(c, checkNoteWrite(auth, row, { targetFolder: meta.folder ?? null }));
+      if (guarded) return guarded;
       if (parsedBody.expected_version !== row.version) {
-        return c.text(errText("version_conflict", 409).body, 409);
+        return versionConflictResponse(c, deps, row, parsedBody.expected_version, await actorSet());
       }
 
       const nextContent = stripFrontmatter(raw);
@@ -376,8 +489,8 @@ export function registerNoteWriteRoutes(app: App, prefix: ApiPrefix, ctx: AppCon
           ],
         },
         {
-          sql: `INSERT INTO memo_snapshots (id, memo_id, version, content, reason, actor, created_at)
-                SELECT ?, ?, ?, ?, 'edit', ?, ?
+          sql: `INSERT INTO memo_snapshots (id, memo_id, version, content, reason, actor, created_at, edit_reason)
+                SELECT ?, ?, ?, ?, 'edit', ?, ?, ?
                 WHERE EXISTS (SELECT 1 FROM memos WHERE id = ? AND version = ? AND content = ? AND status != 'trashed')
                   AND NOT EXISTS (SELECT 1 FROM memo_snapshots WHERE memo_id = ? AND version = ?)`,
           params: [
@@ -387,6 +500,7 @@ export function registerNoteWriteRoutes(app: App, prefix: ApiPrefix, ctx: AppCon
             row.content,
             auth.agentId,
             now,
+            reason.value,
             id,
             nextVersion,
             nextContent,
@@ -403,6 +517,7 @@ export function registerNoteWriteRoutes(app: App, prefix: ApiPrefix, ctx: AppCon
       }
       await safeSyncWikilinkEdges(id, nextContent);
       if (nextTitle !== row.title) await syncRenamedWikilinks(id, nextTitle);
+      await syncNoteMentions(deps, actorSet, id, nextContent, auth.agentId);
       if (deps.vector) {
         await deps.vector.upsert(id, `${extractTitle(nextContent)}\n${nextContent}`, { status: "normal" }).catch(() => {});
       }
@@ -493,9 +608,13 @@ export function registerNoteWriteRoutes(app: App, prefix: ApiPrefix, ctx: AppCon
       if (meta.folder === undefined && meta.pinned === undefined && meta.status === undefined && explicitTags.tags === undefined) {
         return c.text(errText("invalid_patch_payload", 400).body, 400);
       }
+      const guarded = guardResponse(c, checkNoteWrite(c.get("auth"), row, { targetFolder: meta.folder ?? null }));
+      if (guarded) return guarded;
       if (body.expected_version !== undefined) {
         if (typeof body.expected_version !== "number") return c.text(errText("invalid_patch_payload", 400).body, 400);
-        if (body.expected_version !== row.version) return c.text(errText("version_conflict", 409).body, 409);
+        if (body.expected_version !== row.version) {
+          return versionConflictResponse(c, deps, row, body.expected_version, await actorSet());
+        }
       }
       const now = new Date().toISOString();
       const folder = meta.folder ?? (row.folder ?? "");
@@ -590,6 +709,9 @@ export function registerNoteWriteRoutes(app: App, prefix: ApiPrefix, ctx: AppCon
         const id = c.req.param("id") ?? "";
         const row = await deps.storage.first<MemoRow>("SELECT * FROM memos WHERE id = ? AND status != 'trashed'", [id]);
         if (!row) return c.text(errText("page_not_found", 404).body, 404);
+        // Pin/archive is still a write: a locked or out-of-scope note is refused the same way.
+        const guarded = guardResponse(c, checkNoteWrite(c.get("auth"), row));
+        if (guarded) return guarded;
         const out = await applyMemoFlags(id, c.get("auth"), row, route.patch);
         if (!out.ok) return c.text(errText("version_conflict", 409).body, 409);
         await emitChange(c, "note.organized", { id, title: row.title, version: out.version }, c.get("auth").agentId, {
@@ -604,7 +726,7 @@ export function registerNoteWriteRoutes(app: App, prefix: ApiPrefix, ctx: AppCon
 }
 
 export function registerNoteDeleteRoutes(app: App, prefix: ApiPrefix, ctx: AppContext): void {
-  const { deps, safeSyncWikilinkEdges, syncInboundWikilinks, computeTags, memoStatusApplied, authenticate, emitChange } = ctx;
+  const { deps, actorSet, safeSyncWikilinkEdges, syncInboundWikilinks, computeTags, memoStatusApplied, authenticate, emitChange } = ctx;
 
     // 7. Soft Delete (hard=true allowed only for owner/admin) & Restore
     app.delete(`${prefix}/pages/:id`, async (c) => {
@@ -627,6 +749,7 @@ export function registerNoteDeleteRoutes(app: App, prefix: ApiPrefix, ctx: AppCo
           { sql: "DELETE FROM edges WHERE memo_id = ? OR src_id = ? OR dst_id = ?", params: [id, id, id] },
           // A purged note must not keep a public share link alive or stay a wikilink target.
           { sql: "DELETE FROM public_shares WHERE memo_id = ?", params: [id] },
+          { sql: "DELETE FROM mentions WHERE memo_id = ?", params: [id] },
           { sql: "DELETE FROM wikilink_refs WHERE src_id = ?", params: [id] },
           { sql: "DELETE FROM memos WHERE id = ?", params: [id] },
         ]);
@@ -655,7 +778,11 @@ export function registerNoteDeleteRoutes(app: App, prefix: ApiPrefix, ctx: AppCo
         return c.json({ ok: true, id, status: "purged", files_deleted: filesDeleted });      }
       const row = await deps.storage.first<MemoRow>("SELECT * FROM memos WHERE id = ? AND status != 'trashed'", [id]);
       if (!row) return c.text(errText("page_not_found", 404).body, 404);
-
+      // Trashing is a write like any other: a locked note stays where it is, and an agent may
+      // only remove notes inside the folders its token was issued for.
+      const guarded = guardResponse(c, checkNoteWrite(auth, row));
+      if (guarded) return guarded;
+      await clearMentions(deps, "note", id);
       const now = new Date().toISOString();
       const nextVersion = row.version + 1;
       // A delete is a write: it bumps `version` under the same optimistic guard as an edit, so an
@@ -702,6 +829,7 @@ export function registerNoteDeleteRoutes(app: App, prefix: ApiPrefix, ctx: AppCo
       }
       await safeSyncWikilinkEdges(id, row.content);
       await syncInboundWikilinks(row.title, id).catch(() => 0);
+      await syncNoteMentions(deps, actorSet, id, row.content, auth.agentId);
       await emitChange(c, "note.restored", { id, title: row.title, version: nextVersion }, auth.agentId, { via: "restore" });
       return c.json({ ok: true, id, status: "normal", version: nextVersion, updated_at: now });
     });
@@ -733,5 +861,45 @@ export function registerNoteDeleteRoutes(app: App, prefix: ApiPrefix, ctx: AppCo
       }
       return c.json({ ok: true, id, version: nextVersion, unchanged: 0 });
     });
+
+}
+
+export function registerNoteLockRoutes(app: App, prefix: ApiPrefix, ctx: AppContext): void {
+  const { deps, authenticate, emitChange } = ctx;
+
+    // 9. Freeze / thaw a confirmed note.
+    // A lock is a person's decision about their own text, so only a signed-in person (or an
+    // admin token) may set it. An agent that could unlock itself would make the guard decoration.
+    for (const action of ["lock", "unlock"] as const) {
+      app.post(`${prefix}/pages/:id/${action}`, async (c) => {
+        const authErr = await authenticate(c, true);
+        if (authErr) return authErr;
+        const auth = c.get("auth");
+        if (auth.kind !== "human" && auth.role !== "admin") {
+          return c.json(
+            {
+              ok: false,
+              error: "ERR|human_only_action",
+              next_action: "Ask a person (or an admin token) to lock or unlock this note.",
+            },
+            403,
+          );
+        }
+        const id = c.req.param("id");
+        const row = await deps.storage.first<MemoRow>("SELECT * FROM memos WHERE id = ? AND status != 'trashed'", [id]);
+        if (!row) return c.text(errText("page_not_found", 404).body, 404);
+        const now = new Date().toISOString();
+        // The lock is metadata about the note, not a revision of it: `version` and `updated_at`
+        // stay put so every editor holding the note keeps a valid ETag after a freeze.
+        if (action === "lock") {
+          await deps.storage.execute("UPDATE memos SET locked = 1, locked_by = ?, locked_at = ? WHERE id = ?", [auth.agentId, now, id]);
+          await emitChange(c, "note.locked", { id, title: row.title, version: row.version }, auth.agentId, {});
+          return c.json({ ok: true, id, locked: true, locked_by: auth.agentId, locked_at: now });
+        }
+        await deps.storage.execute("UPDATE memos SET locked = 0, locked_by = NULL, locked_at = NULL WHERE id = ?", [id]);
+        await emitChange(c, "note.unlocked", { id, title: row.title, version: row.version }, auth.agentId, {});
+        return c.json({ ok: true, id, locked: false, locked_by: null, locked_at: null });
+      });
+    }
 
 }

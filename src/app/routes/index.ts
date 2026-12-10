@@ -9,9 +9,11 @@ import { registerFileRoutes } from "./files.js";
 import { registerGraphNodeRoute, registerGraphRoutes } from "./graph.js";
 import { registerHealthRoute } from "./health.js";
 import { registerIdentityRoutes, registerTokenRoutes } from "./identity.js";
+import { registerImageProxyRoute } from "./image-proxy.js";
+import { registerInboxRoutes } from "./inbox.js";
 import { registerIngestRoute } from "./ingest.js";
 import { registerLibraryRoutes } from "./library.js";
-import { registerNoteBlockRoutes, registerNoteDeleteRoutes, registerNoteReadRoute, registerNoteWriteRoutes } from "./notes.js";
+import { registerNoteBlockRoutes, registerNoteDeleteRoutes, registerNoteLockRoutes, registerNoteReadRoute, registerNoteWriteRoutes } from "./notes.js";
 import { registerQueryRoute } from "./query.js";
 import { registerExportRoute, registerImportRoute } from "./transfer.js";
 
@@ -22,6 +24,7 @@ export function registerApiRoutes(app: App, prefix: ApiPrefix, ctx: AppContext):
   registerLibraryRoutes(app, prefix, ctx);
   registerCommentShareRoutes(app, prefix, ctx);
   registerFileRoutes(app, prefix, ctx);
+  registerImageProxyRoute(app, prefix, ctx);
   registerAgentGuideRoute(app, prefix, ctx);
   registerIngestRoute(app, prefix, ctx);
   registerQueryRoute(app, prefix, ctx);
@@ -29,6 +32,7 @@ export function registerApiRoutes(app: App, prefix: ApiPrefix, ctx: AppContext):
   registerNoteReadRoute(app, prefix, ctx);
   registerNoteBlockRoutes(app, prefix, ctx);
   registerNoteWriteRoutes(app, prefix, ctx);
+  registerNoteLockRoutes(app, prefix, ctx);
   registerNoteDeleteRoutes(app, prefix, ctx);
   registerGraphRoutes(app, prefix, ctx);
   registerEventStreamRoutes(app, prefix, ctx);
@@ -38,4 +42,5 @@ export function registerApiRoutes(app: App, prefix: ApiPrefix, ctx: AppContext):
   registerExportRoute(app, prefix, ctx);
   registerInsightRoute(app, prefix, ctx);
   registerMcpRoute(app, prefix, ctx);
+  registerInboxRoutes(app, prefix, ctx);
 }

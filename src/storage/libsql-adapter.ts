@@ -1,4 +1,5 @@
 import type { SqlParam, StatementSpec, StorageAdapter } from "./adapter.js";
+import { GUARDRAIL_COLUMNS, MENTIONS_DDL } from "./schema.js";
 
 /**
  * A third `StorageAdapter`: the same SQL runs on Turso/libsql (a hosted SQLite) instead of D1 or
@@ -179,4 +180,18 @@ export async function applyLibsqlSchema(adapter: LibsqlStorageAdapter, ...script
       if (sql) await adapter.execute(sql);
     }
   }
+  // 0008 is additive and idempotent (the routes select `locked`, `edit_reason`,
+  // `allowed_folders`), so a caller that handed in only the older scripts still ends with the
+  // schema the app expects. `ALTER TABLE ADD COLUMN` has no IF NOT EXISTS: read the columns first.
+  for (const table of new Set(GUARDRAIL_COLUMNS.map((column) => column.table))) {
+    const columns = await adapter
+      .query<{ name?: string }>(`PRAGMA table_info(${table})`)
+      .then((rows) => rows.map((row) => String(row.name ?? "")))
+      .catch(() => [] as string[]);
+    if (columns.length === 0) continue;
+    for (const column of GUARDRAIL_COLUMNS.filter((entry) => entry.table === table)) {
+      if (!columns.includes(column.column)) await adapter.execute(column.ddl).catch(() => undefined);
+    }
+  }
+  for (const sql of MENTIONS_DDL) await adapter.execute(sql).catch(() => undefined);
 }

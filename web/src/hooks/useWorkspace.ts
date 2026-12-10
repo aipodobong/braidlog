@@ -13,6 +13,16 @@ import type { ClipboardEvent as ReactClipboardEvent, DragEvent as ReactDragEvent
 import { createTranslator, type Locale } from "../i18n";
 import { insertText, type EditorKind } from "../lib/editor";
 import { compressImage, formatBytes } from "../lib/image-compress";
+import { convertHtmlToMarkdown } from "../lib/clip/html-to-markdown";
+import {
+  dropDataImages,
+  escapeRegExp,
+  imagePlaceholder,
+  replacePendingToken,
+  rewriteExternalImagesToProxy,
+  supportsImageSrc,
+} from "../lib/clip/clip-core";
+import { runClipUploads } from "../lib/clip/upload-queue";
 import { animateDetailIn, animateFade, animateIn, animatePopover, EASE_PRIMARY, paneDuration } from "../lib/motion";
 import { actorKind } from "../lib/actor";
 import { getDraftText, setDraftText } from "../lib/draft-store";
@@ -2077,20 +2087,97 @@ export function useWorkspace() {
     }
   };
 
+  // --- Rich clipboard: a web page or document paste becomes Markdown, not a wall of HTML ---
+  const uploadClipBlob = async (blob: Blob, filename: string): Promise<{ url: string; content_type: string }> => {
+    const form = new FormData();
+    form.set("file", new File([blob], filename, { type: blob.type || "image/png" }));
+    const res = await fetch("/api/v1/files", {
+      method: "POST",
+      headers: token ? { Authorization: `Bearer ${token}` } : {},
+      body: form,
+    });
+    if (!res.ok) throw new Error(await res.text());
+    return (await res.json()) as { url: string; content_type: string };
+  };
+
+  const insertRichClip = async (kind: EditorKind, html: string, plain: string): Promise<void> => {
+    try {
+      const converted = await convertHtmlToMarkdown(html);
+      let markdown = converted.markdown || plain;
+      if (!markdown.trim()) return;
+
+      if (!blobEnabled) {
+        // Without R2 nothing can be stored. Remote pictures stay usable through the Worker image
+        // proxy (hotlink/CORS hosts still render), and an inline data URI collapses to its alt
+        // text instead of pushing a base64 photo into the note body.
+        markdown = rewriteExternalImagesToProxy(dropDataImages(markdown));
+        const value = editorValue(kind);
+        const el = editorEl(kind);
+        applyEditorResult(kind, insertText(value, el?.selectionStart ?? value.length, el?.selectionEnd ?? value.length, markdown));
+        return;
+      }
+
+      // Each remote image becomes a placeholder first, so the text appears immediately and every
+      // upload swaps only its own token (the rest of the note is never rewritten).
+      const jobs: Array<{ jobId: string; src: string; alt: string }> = [];
+      for (const src of converted.imageSources) {
+        if (!supportsImageSrc(src) || jobs.length >= 20) continue;
+        const altPattern = new RegExp(`!\\[([^\\]\\n]*)\\]\\(${escapeRegExp(src)}\\)`);
+        const alt = altPattern.exec(markdown)?.[1] ?? "";
+        const jobId = `clip-${Date.now().toString(36)}-${jobs.length}`;
+        markdown = markdown.replace(altPattern, () => imagePlaceholder(jobId, alt, jobs.length + 1, converted.imageSources.length));
+        jobs.push({ jobId, src, alt });
+      }
+
+      const value = editorValue(kind);
+      const el = editorEl(kind);
+      applyEditorResult(kind, insertText(value, el?.selectionStart ?? value.length, el?.selectionEnd ?? value.length, markdown));
+      if (jobs.length === 0) {
+        showToast(t("attach.done"));
+        return;
+      }
+
+      const { replacements, failed } = await runClipUploads(jobs, { upload: uploadClipBlob });
+      let next = editorValue(kind);
+      for (const job of jobs) {
+        // A failed upload keeps readable text (the alt) rather than a dead pending:// link.
+        next = replacePendingToken(next, job.jobId, replacements.get(job.jobId) ?? job.alt);
+      }
+      applyEditorResult(kind, { text: next, selStart: next.length, selEnd: next.length });
+      showToast(failed > 0 ? t("attach.failed") : t("attach.done"));
+    } catch {
+      showToast(t("attach.failed"));
+    }
+  };
+
   const handleEditorPaste = async (kind: EditorKind, event: ReactClipboardEvent<HTMLTextAreaElement>) => {
-    const files = Array.from(event.clipboardData?.files ?? []).filter((file) => file.type.startsWith("image/"));
-    if (files.length === 0) return;
+    // DataTransfer is emptied once the event loop turns, so every read happens before any await.
+    const data = event.clipboardData;
+    const html = data?.getData("text/html") ?? "";
+    const plain = data?.getData("text/plain") ?? "";
+    const imageFiles = Array.from(data?.files ?? []).filter((file) => file.type.startsWith("image/"));
+    if (!html.trim() && imageFiles.length === 0) return;
     event.preventDefault();
-    for (const file of files) await uploadImageFile(kind, file);
+    if (html.trim()) {
+      await insertRichClip(kind, html, plain);
+      return;
+    }
+    for (const file of imageFiles) await uploadImageFile(kind, file);
   };
 
   const handleEditorDrop = async (kind: EditorKind, event: ReactDragEvent<HTMLTextAreaElement>) => {
-    const files = Array.from(event.dataTransfer?.files ?? []);
-    if (files.length === 0) return;
+    const data = event.dataTransfer;
+    const html = data?.getData("text/html") ?? "";
+    const plain = data?.getData("text/plain") ?? "";
+    const files = Array.from(data?.files ?? []);
+    const imageFiles = files.filter((file) => file.type.startsWith("image/"));
+    if (!html.trim() && imageFiles.length === 0) return;
     event.preventDefault();
-    for (const file of files) {
-      if (file.type.startsWith("image/")) await uploadImageFile(kind, file);
+    if (html.trim()) {
+      await insertRichClip(kind, html, plain);
+      return;
     }
+    for (const file of imageFiles) await uploadImageFile(kind, file);
   };
 
   const handleCreate = async () => {

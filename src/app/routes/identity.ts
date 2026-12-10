@@ -2,12 +2,40 @@
 import { TOKEN_PREFIX, AGENT_ID_RE, TOKEN_ROLES } from "../constants.js";
 import { errText } from "../errors.js";
 import { randomHex } from "../http/keys.js";
-import { sha256Hex } from "../../lib/note-utils.js";
+import { sha256Hex, normalizeFolder } from "../../lib/note-utils.js";
 import { changeFeed } from "../../lib/change-feed.js";
 import { DUMMY_PASSWORD_RECORD, USERNAME_RE, hashPassword, normalizeUsername, passwordProblem, verifyPassword } from "../../lib/human-auth.js";
 import type { HumanUserRow } from "../auth.js";
 import type { AppContext } from "../context.js";
 import type { ApiPrefix, App } from "../types.js";
+
+/**
+ * `allowed_folders` is a folder allow-list, never a prefix string: each entry is normalized
+ * the same way a note's folder is, and an empty entry (the root) is refused so a scoped token
+ * can never be issued with "everywhere" by accident.
+ */
+function parseFolderList(raw: unknown): { ok: true; value: string[] | null } | { ok: false } {
+  if (raw === null || raw === undefined) return { ok: true, value: null };
+  if (!Array.isArray(raw) || raw.length > 20) return { ok: false };
+  const out: string[] = [];
+  for (const item of raw) {
+    if (typeof item !== "string") return { ok: false };
+    const folder = normalizeFolder(item);
+    if (folder === null || folder === "") return { ok: false };
+    out.push(folder);
+  }
+  return { ok: true, value: [...new Set(out)] };
+}
+
+function readFolderList(raw: string | null): string[] | null {
+  if (!raw) return null;
+  try {
+    const parsed: unknown = JSON.parse(raw);
+    return Array.isArray(parsed) ? parsed.filter((v): v is string => typeof v === "string") : [];
+  } catch {
+    return [];
+  }
+}
 
 export function registerIdentityRoutes(app: App, prefix: ApiPrefix, ctx: AppContext): void {
   const { deps, forgetHumanActorCache, loginThrottle, ensureExtraTables, findHumanUser, issueHumanSession, authenticate, requireAdmin } = ctx;
@@ -218,13 +246,19 @@ export function registerTokenRoutes(app: App, prefix: ApiPrefix, ctx: AppContext
         role: string;
         created_at: string;
         expires_at: string | null;
-      }>("SELECT id, agent_id, role, created_at, expires_at FROM agent_tokens ORDER BY created_at ASC, id ASC");
+        allowed_folders: string | null;
+        comment_only: number | null;
+      }>("SELECT id, agent_id, role, created_at, expires_at, allowed_folders, comment_only FROM agent_tokens ORDER BY created_at ASC, id ASC");
       // `expired` is derived here so a manage-access list does not have to re-implement the
       // clock comparison the auth path uses.
       const now = Date.now();
-      const items = rows.map((row) => ({
-        ...row,
-        expired: row.expires_at ? Date.parse(row.expires_at) <= now : false,
+      const items = rows.map(({ allowed_folders, comment_only, ...rest }) => ({
+        ...rest,
+        // Defaults are omitted, not sent as null: a client that never used scopes sees the exact
+        // shape it saw before 0008 (the contract suite pins that shape).
+        ...(readFolderList(allowed_folders) === null ? {} : { allowed_folders: readFolderList(allowed_folders) }),
+        ...(Number(comment_only ?? 0) === 1 ? { comment_only: true } : {}),
+        expired: rest.expires_at ? Date.parse(rest.expires_at) <= now : false,
       }));
       return c.json({ ok: true, total: items.length, items });
     });
@@ -232,7 +266,13 @@ export function registerTokenRoutes(app: App, prefix: ApiPrefix, ctx: AppContext
     app.post(`${prefix}/tokens`, async (c) => {
       const adminErr = await requireAdmin(c);
       if (adminErr) return adminErr;
-      const body = (await c.req.json().catch(() => null)) as { agent_id?: unknown; role?: unknown; expires_in_days?: unknown } | null;
+      const body = (await c.req.json().catch(() => null)) as {
+        agent_id?: unknown;
+        role?: unknown;
+        expires_in_days?: unknown;
+        allowed_folders?: unknown;
+        comment_only?: unknown;
+      } | null;
       const agentId = typeof body?.agent_id === "string" ? body.agent_id.trim() : "";
       const role = body?.role;
       if (!agentId || agentId.length > 64 || !AGENT_ID_RE.test(agentId)) {
@@ -241,6 +281,12 @@ export function registerTokenRoutes(app: App, prefix: ApiPrefix, ctx: AppContext
       if (typeof role !== "string" || !TOKEN_ROLES.has(role)) {
         return c.text(errText("invalid_role", 400).body, 400);
       }
+      const folders = parseFolderList(body?.allowed_folders);
+      if (!folders.ok) return c.text(errText("invalid_folder", 400).body, 400);
+      if (body?.comment_only !== undefined && typeof body.comment_only !== "boolean") {
+        return c.text(errText("invalid_comment_only", 400).body, 400);
+      }
+      const commentOnly = body?.comment_only === true ? 1 : 0;
       // `null` / `0` / omitted = never expires; anything else is a day count up to 10 years.
       const rawExpiry = body?.expires_in_days;
       let expiresAt: string | null = null;
@@ -260,36 +306,53 @@ export function registerTokenRoutes(app: App, prefix: ApiPrefix, ctx: AppContext
       const id = crypto.randomUUID();
       try {
         await deps.storage.execute(
-          "INSERT INTO agent_tokens (id, agent_id, token_hash, role, created_at, expires_at) VALUES (?, ?, ?, ?, ?, ?)",
-          [id, agentId, tokenHash, role, new Date().toISOString(), expiresAt],
+          "INSERT INTO agent_tokens (id, agent_id, token_hash, role, created_at, expires_at, allowed_folders, comment_only) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+          [id, agentId, tokenHash, role, new Date().toISOString(), expiresAt, folders.value ? JSON.stringify(folders.value) : null, commentOnly],
         );
       } catch {
         return c.text(errText("agent_exists", 409).body, 409);
       }
-      return c.json({ ok: true, id, agent_id: agentId, role, expires_at: expiresAt, token }, 201);
+      return c.json({ ok: true, id, agent_id: agentId, role, expires_at: expiresAt, allowed_folders: folders.value, comment_only: commentOnly === 1, token }, 201);
     });
 
     app.patch(`${prefix}/tokens/:id`, async (c) => {
       const adminErr = await requireAdmin(c);
       if (adminErr) return adminErr;
       const id = c.req.param("id");
-      const row = await deps.storage.first<{ id: string; agent_id: string; role: string; expires_at: string | null }>(
-        "SELECT id, agent_id, role, expires_at FROM agent_tokens WHERE id = ?",
+      const row = await deps.storage.first<{ id: string; agent_id: string; role: string; expires_at: string | null; allowed_folders: string | null; comment_only: number | null }>(
+        "SELECT id, agent_id, role, expires_at, allowed_folders, comment_only FROM agent_tokens WHERE id = ?",
         [id],
       );
       if (!row) return c.text(errText("token_not_found", 404).body, 404);
-      const body = (await c.req.json().catch(() => null)) as { role?: unknown } | null;
-      const role = body?.role;
-      if (typeof role !== "string" || !TOKEN_ROLES.has(role)) {
-        return c.text(errText("invalid_role", 400).body, 400);
+      const body = (await c.req.json().catch(() => null)) as { role?: unknown; allowed_folders?: unknown; comment_only?: unknown } | null;
+      if (!body || (body.role === undefined && body.allowed_folders === undefined && body.comment_only === undefined)) {
+        return c.text(errText("invalid_patch_payload", 400).body, 400);
       }
+      let role = row.role;
+      if (body.role !== undefined) {
+        if (typeof body.role !== "string" || !TOKEN_ROLES.has(body.role)) {
+          return c.text(errText("invalid_role", 400).body, 400);
+        }
+        role = body.role;
+      }
+      const folders = body.allowed_folders === undefined
+        ? { ok: true as const, value: readFolderList(row.allowed_folders) }
+        : parseFolderList(body.allowed_folders);
+      if (!folders.ok) return c.text(errText("invalid_folder", 400).body, 400);
+      if (body.comment_only !== undefined && typeof body.comment_only !== "boolean") {
+        return c.text(errText("invalid_comment_only", 400).body, 400);
+      }
+      const commentOnly = body.comment_only === undefined ? Number(row.comment_only ?? 0) === 1 : body.comment_only;
       if (row.role === "admin" && role !== "admin" && tokenIsLive(row.expires_at)) {
         if ((await countLiveAdmins(new Date().toISOString())) <= 1) {
           return c.text(errText("last_admin_protected", 409).body, 409);
         }
       }
-      await deps.storage.execute("UPDATE agent_tokens SET role = ? WHERE id = ?", [role, id]);
-      return c.json({ ok: true, id: row.id, agent_id: row.agent_id, role });
+      await deps.storage.execute(
+        "UPDATE agent_tokens SET role = ?, allowed_folders = ?, comment_only = ? WHERE id = ?",
+        [role, folders.value ? JSON.stringify(folders.value) : null, commentOnly ? 1 : 0, id],
+      );
+      return c.json({ ok: true, id: row.id, agent_id: row.agent_id, role, allowed_folders: folders.value, comment_only: commentOnly });
     });
 
     app.delete(`${prefix}/tokens/:id`, async (c) => {

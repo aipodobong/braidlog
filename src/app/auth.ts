@@ -20,10 +20,25 @@ export interface HumanUserRow extends PasswordRecord {
   password_changed_at: string | null;
 }
 
+/**
+ * `agent_tokens.allowed_folders` is a JSON array string (NULL = every folder). A corrupt or
+ * non-array value is read as an empty allow-list, not as NULL: a broken scope must never turn
+ * into an unrestricted token.
+ */
+function readFolderScope(raw: string | null): string[] | null {
+  if (raw === null || raw === "") return null;
+  try {
+    const parsed: unknown = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return [];
+    return parsed.filter((value): value is string => typeof value === "string").slice(0, 50);
+  } catch {
+    return [];
+  }
+}
+
 export function createAuthHelpers(deps: AppDeps, hooks: { forgetHumanActorCache: () => void }) {
   const { forgetHumanActorCache } = hooks;
-function isDemoPublicRead(method: string, path: string): boolean {
-  if (method !== "GET" && method !== "HEAD") return false;
+function isDemoPublicRead(method: string, path: string): boolean {  if (method !== "GET" && method !== "HEAD") return false;
   return DEMO_PUBLIC_READ_PATHS.some((re) => re.test(path));
 }
 
@@ -138,8 +153,14 @@ const sharedLoginThrottle = createLoginThrottle();
     const isHumanToken = token.startsWith(HUMAN_TOKEN_PREFIX);
     const row = isHumanToken
       ? null
-      : await deps.storage.first<{ agent_id: string; role: "read" | "write" | "admin"; expires_at: string | null }>(
-          "SELECT agent_id, role, expires_at FROM agent_tokens WHERE token_hash = ?",
+      : await deps.storage.first<{
+          agent_id: string;
+          role: "read" | "write" | "admin";
+          expires_at: string | null;
+          allowed_folders: string | null;
+          comment_only: number | null;
+        }>(
+          "SELECT agent_id, role, expires_at, allowed_folders, comment_only FROM agent_tokens WHERE token_hash = ?",
           [hash],
         );
     if (!row) {
@@ -177,7 +198,12 @@ const sharedLoginThrottle = createLoginThrottle();
     if (headerActor && headerActor !== row.agent_id) {
       return new Response("ERR|agent_id_mismatch", { status: 403 });
     }
-    c.set("auth", { agentId: row.agent_id, role: row.role });
+    c.set("auth", {
+      agentId: row.agent_id,
+      role: row.role,
+      allowedFolders: readFolderScope(row.allowed_folders),
+      commentOnly: Number(row.comment_only ?? 0) === 1,
+    });
     return null;
   }
 

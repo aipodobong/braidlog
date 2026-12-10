@@ -2,7 +2,7 @@ import { createSupernoteApp, withSecurityHeaders } from "./app.js";
 import type { AiAdapter } from "./storage/adapter.js";
 import { R2BlobAdapter } from "./storage/blob-adapter.js";
 import { CloudflareVectorAdapter, D1StorageAdapter } from "./storage/d1-adapter.js";
-import { HUMAN_AUTH_DDL, SHARE_DDL } from "./storage/schema.js";
+import { GUARDRAIL_COLUMNS, HUMAN_AUTH_DDL, MENTIONS_DDL, SHARE_DDL } from "./storage/schema.js";
 
 export interface Env {
   DB: D1Database;
@@ -96,6 +96,40 @@ function ensureHumanSchema(db: D1Database): Promise<void> {
   return extraSchemaReady;
 }
 
+/**
+ * The guardrail columns and the mentions table from `0008_agent_guardrails.sql`.
+ *
+ * A deploy-only API token cannot run `wrangler d1 migrations apply`, so the same shape is
+ * ensured here on the first request of an isolate. `ALTER TABLE ADD COLUMN` has no
+ * `IF NOT EXISTS`, hence the `PRAGMA table_info` read first; both calls happen once.
+ */
+let guardrailSchemaReady: Promise<void> | null = null;
+function ensureGuardrailSchema(db: D1Database): Promise<void> {
+  if (!guardrailSchemaReady) {
+    guardrailSchemaReady = (async () => {
+      const columns = async (table: string): Promise<string[]> => {
+        const res = await db.prepare(`PRAGMA table_info(${table})`).all<{ name?: string }>();
+        return (res.results ?? []).map((row) => String(row.name ?? "")).filter(Boolean);
+      };
+      const statements: D1PreparedStatement[] = [];
+      for (const table of new Set(GUARDRAIL_COLUMNS.map((c) => c.table))) {
+        const existing = await columns(table);
+        for (const row of GUARDRAIL_COLUMNS.filter((c) => c.table === table)) {
+          if (!existing.includes(row.column)) statements.push(db.prepare(row.ddl));
+        }
+      }
+      statements.push(...MENTIONS_DDL.map((sql) => db.prepare(sql)));
+      if (statements.length > 0) await db.batch(statements);
+    })().catch((err) => {
+      // Let the next request try again instead of caching a failure forever.
+      guardrailSchemaReady = null;
+      console.error("guardrail_schema_failed", err instanceof Error ? err.message : String(err));
+      throw err;
+    });
+  }
+  return guardrailSchemaReady;
+}
+
 export default {
   async fetch(request: Request, env: Env, ctx: ExecutionContext) {
     const url = new URL(request.url);
@@ -119,6 +153,9 @@ export default {
       if (assetResp.status !== 404) return withSecurityHeaders(assetResp);
     }
 
+    // Columns the routes below select unconditionally (`locked`, `allowed_folders`, ...) must
+    // exist before the app runs a query; this is a memoised no-op after the first request.
+    await ensureGuardrailSchema(env.DB);
     const storage = new D1StorageAdapter(env.DB);
     const vector = env.VECTORIZE && env.AI ? new CloudflareVectorAdapter(env.VECTORIZE, env.AI) : undefined;
     const bootstrapTokens: Record<string, { agentId: string; role: "read" | "write" | "admin" }> = {};

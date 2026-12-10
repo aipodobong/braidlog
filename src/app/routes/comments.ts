@@ -3,6 +3,7 @@ import { MAX_COMMENT_BYTES } from "../constants.js";
 import { errText } from "../errors.js";
 import { randomHex } from "../http/keys.js";
 import { classifyActor } from "../../lib/note-utils.js";
+import { knownMentionActors, syncMentions } from "../notes/guardrails.js";
 import type { AppContext } from "../context.js";
 import type { ApiPrefix, App } from "../types.js";
 
@@ -79,6 +80,10 @@ export function registerCommentShareRoutes(app: App, prefix: ApiPrefix, ctx: App
         "INSERT INTO comments (id, memo_id, content, author, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?)",
         [comment.id, id, content, comment.author, comment.created_at, comment.created_at],
       );
+      // A comment is where an agent asks a human to change a locked note, so its mentions must
+      // reach the inbox even though the note body never changes.
+      const knownActors = await knownMentionActors(deps, humans);
+      await syncMentions(deps, { memoId: id, sourceType: "comment", sourceId: comment.id, content, mentionedBy: comment.author, knownActors });
       await emitChange(c, "comment.created", { id, version: null }, comment.author, { comment_id: comment.id });
       // The response now carries the author's kind, so the client paints 👤/🤖 on the comment it
       // just posted without re-reading the whole discussion to learn it.

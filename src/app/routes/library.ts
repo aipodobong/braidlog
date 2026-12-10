@@ -241,7 +241,7 @@ export function registerLibraryRoutes(app: App, prefix: ApiPrefix, ctx: AppConte
       const [countRows, items] = (await deps.storage.batch([
         { sql: "SELECT COUNT(*) AS c FROM memo_snapshots WHERE memo_id = ?", params: [id] },
         {
-          sql: `SELECT id, version, content, reason, actor, created_at FROM memo_snapshots
+          sql: `SELECT id, version, content, reason, actor, created_at, edit_reason FROM memo_snapshots
                 WHERE memo_id = ? ORDER BY version DESC, created_at DESC LIMIT ?`,
           params: [id, limit],
         },
@@ -255,6 +255,7 @@ export function registerLibraryRoutes(app: App, prefix: ApiPrefix, ctx: AppConte
             actor: item.actor,
             actor_kind: classifyActor(item.actor, humans),
             created_at: item.created_at,
+            edit_reason: item.edit_reason ?? null,
             redacted: true,
           }))
         : items.map((item) => ({ ...item, actor_kind: classifyActor(item.actor, humans) }));

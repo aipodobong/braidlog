@@ -4,12 +4,13 @@ import { errText } from "../errors.js";
 import { readTextWithLimit } from "../http/body.js";
 import { tagsTooLong, parseMemoMeta } from "../notes/meta.js";
 import { extractHeadingsL1, extractSummaryL0, extractTags, extractTitle, isJunkTag, parseToonPayload, sha256Hex, stripFrontmatter } from "../../lib/note-utils.js";
+import { checkTokenWrite, knownMentionActors, syncMentions } from "../notes/guardrails.js";
 import type { AppContext } from "../context.js";
 import type { MemoMeta } from "../notes/meta.js";
 import type { ApiPrefix, App } from "../types.js";
 
 export function registerIngestRoute(app: App, prefix: ApiPrefix, ctx: AppContext): void {
-  const { deps, safeSyncWikilinkEdges, syncInboundWikilinks, authenticate, emitChange } = ctx;
+  const { deps, actorSet, safeSyncWikilinkEdges, syncInboundWikilinks, authenticate, emitChange } = ctx;
 
     // 3. Ingest
     app.post(`${prefix}/ingest`, async (c) => {
@@ -63,6 +64,11 @@ export function registerIngestRoute(app: App, prefix: ApiPrefix, ctx: AppContext
       const cleanContent = stripFrontmatter(content);
       if (!cleanContent) {
         return c.text(errText("empty_content", 400).body, 400);
+      }
+      // A comment-only token creates nothing; a scoped token may only create inside its folders.
+      const guarded = checkTokenWrite(auth, { targetFolder: meta.folder ?? "", bodyWrite: true });
+      if (guarded) {
+        return guarded.json ? c.json(guarded.json, guarded.status) : c.text(guarded.body, guarded.status);
       }
 
       const ingestHash = await sha256Hex(cleanContent);
@@ -150,6 +156,8 @@ export function registerIngestRoute(app: App, prefix: ApiPrefix, ctx: AppContext
       await safeSyncWikilinkEdges(id, cleanContent);
       // A source written before this note existed gains its inbound edge now.
       await syncInboundWikilinks(title, id).catch(() => 0);
+      const knownActors = await knownMentionActors(deps, await actorSet());
+      await syncMentions(deps, { memoId: id, sourceType: "note", sourceId: id, content: cleanContent, mentionedBy: actor, knownActors });
       await emitChange(c, "note.created", { id, title, version: 1 }, actor, { folder: meta.folder ?? "", tags });
       return c.json({ ok: true, id, version: 1, dedup: 0 }, 201);
     });
