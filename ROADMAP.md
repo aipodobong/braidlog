@@ -255,6 +255,10 @@ contract suite grew to **162 checks** (#157 `#tag`/code fences, #158 bracketed w
   every accompanying image/attachment is stored through the existing `/api/v1/files` route into
   R2 (an external image without CORS goes through a Worker proxy; clipping a URL as a whole later
   adds `kepano/defuddle`, MIT).
+- **First-paint font jitter (FOUT) removal** — `main.tsx`'s `loadFontsAfterPaint()` lets `Pretendard`
+  arrive after the first paint, so glyph shapes and line height shift in one step and the page looks
+  crude. Serve the font with `font-display: optional` plus a `<head>` preload (or bundle
+  `Pretendard` itself) so the first frame is fixed and nothing swaps later.
 - **Benchmark & finish retrieval v2** — Workers AI reranking (`@cf/baai/bge-reranker-base`, QMD
   75/25 → 40/60 blending), a scoped Cache API layer (60–300s, invalidated on write), the
   p50/p95 · Recall@10 · MRR harness, and an LLM query-expansion cap (hard 300–500ms timeout).
