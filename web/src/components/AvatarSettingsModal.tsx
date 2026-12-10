@@ -185,7 +185,11 @@ export function AvatarSettingsModal({ open, onClose, t, locale, token, actors }:
                       )}
                     </div>
                     <div className="truncate text-[11px]" style={{ color: "var(--muted)" }}>
-                      {actor.kind === "agent" ? (official ? officialAvatarLabel(official, locale) : t("avatar.agent")) : t("avatar.human")}
+                      {official
+                        ? officialAvatarLabel(official, locale)
+                        : actor.kind === "agent"
+                          ? t("avatar.agent")
+                          : t("avatar.human")}
                       {savedAt === actor.id ? ` · ${t("avatar.saved")}` : ""}
                     </div>
                   </div>
