@@ -27,10 +27,11 @@ errors and the web build is green.
    a note's version), `DELETE /api/v1/folders?path=&mode=parent|root` removes a folder and hands
    its notes to the parent or to 미분류. The sidebar has `+` and a `⋯` popover per row (rename
    input, delete confirmation with the two destinations).
-4. **Touch drag** — ✅ `@dnd-kit/core` carries a card by its grip onto any folder row or the
-   trash (MouseSensor 4 px, TouchSensor 220 ms long-press), hit-testing `data-drop-folder` /
-   `data-drop-trash` because the sidebar tree renders twice (duplicate droppable ids would
-   conflict). Native HTML5 drag stays on the card for a mouse.
+4. **Touch drag** — ✅ a 200 ms long-press on a card's grip (`web/src/lib/note-drag.tsx`, plain
+   pointer events) carries it onto any folder row or the trash, hit-testing `data-drop-folder` /
+   `data-drop-trash` because the sidebar tree renders twice. `@dnd-kit/core` was installed and
+   measured first: it put ~35 kB gzip on the entry chunk for one gesture, so it was removed and
+   the same gesture is ~60 lines. Native HTML5 drag stays on the card for a mouse.
 5. **Identity & density** — ✅ a deterministic `Avatar` (FNV-1a hue + initial + ✦ for agents) on
    every byline, comment, actor chip and stats row; `owner-bootstrap`/`owner-node` display as
    **Rina** while the token id stays; the stats table shares its width across three real columns;

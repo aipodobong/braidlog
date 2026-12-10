@@ -12,7 +12,8 @@ import { Activity, Folder, LayoutGrid, List, Pencil, Pin, Search, X } from "luci
 import type { createTranslator, Locale } from "../i18n";
 import { actorKind, actorName } from "../lib/actor";
 import { Avatar } from "./Avatar";
-import { NoteDragHandle } from "../lib/note-drag";
+import { NoteDragGrip } from "../lib/note-drag";
+import type { NoteDropTarget } from "../lib/note-drag";
 import type { EditorKind } from "../lib/editor";
 import { NoteComposer } from "./NoteComposer";
 import type { ClipboardEvent as ReactClipboardEvent, DragEvent as ReactDragEvent } from "react";
@@ -176,6 +177,8 @@ export interface NoteFeedProps {
   setDragMemoId: Dispatch<SetStateAction<string | null>>;
   setDropFolder: Dispatch<SetStateAction<string | null>>;
   setDropTrash: Dispatch<SetStateAction<boolean>>;
+  /** A card carried by its grip and released: the App moves it (or trashes it). */
+  dropNote: (id: string, target: NoteDropTarget | null) => void;
   openDetail: (id: string) => void;
   openDetailForEdit: (id: string) => void;
   prefetchDetail: (id: string) => void;
@@ -237,6 +240,7 @@ export function NoteFeed({
   setDragMemoId,
   setDropFolder,
   setDropTrash,
+  dropNote,
   openDetail,
   openDetailForEdit,
   prefetchDetail,
@@ -545,7 +549,16 @@ export function NoteFeed({
                           <span className="flex shrink-0 items-center gap-1 whitespace-nowrap">
                             {/* A mouse can drag the card itself; this grip is the handle a finger
                                 uses (the card around it keeps scrolling the list). */}
-                            <NoteDragHandle id={item.id} title={item.title} label={t("drag.grab")} />
+                            <NoteDragGrip
+                              id={item.id}
+                              label={t("drag.grab")}
+                              onStart={(id) => setDragMemoId(id)}
+                              onMove={(target) => {
+                                setDropFolder(target && "folder" in target ? target.folder : null);
+                                setDropTrash(Boolean(target && "trash" in target));
+                              }}
+                              onEnd={(id, target) => dropNote(id, target)}
+                            />
                             {Boolean(item.pinned) && (
                               <Pin className="size-3 shrink-0" style={{ color: "var(--accent)" }} aria-label={t("note.pinned")} />
                             )}

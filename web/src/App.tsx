@@ -11,7 +11,6 @@ import { lazy, Suspense, useEffect } from "react";
 import { ArrowLeft, Home, LayoutGrid, Menu, Palette, Search } from "lucide-react";
 import { roleLabel } from "./lib/note-utils";
 import { warmAppChunks, warmOnFirstInteraction } from "./lib/prefetch-chunks";
-import { NoteDragProvider } from "./lib/note-drag";
 import { ErrorBoundary } from "./components/ErrorBoundary";
 import { Sidebar } from "./components/Sidebar";
 import { ActivityFeed, NoteFeed } from "./components/NoteFeed";
@@ -145,29 +144,17 @@ export function App() {
     );
   }
 
-  const noteDrag = {
-    onStart: (id: string) => setDragMemoId(id),
-    onTarget: (target: { folder: string } | { trash: true } | null) => {
-      setDropFolder(target && "folder" in target ? target.folder : null);
-      setDropTrash(Boolean(target && "trash" in target));
-    },
-    onDrop: (id: string, target: { folder: string } | { trash: true } | null) => {
-      setDragMemoId(null);
-      setDropFolder(null);
-      setDropTrash(false);
-      if (!target) return;
-      if ("trash" in target) void trashMemoById(id);
-      else void moveMemoToFolder(id, target.folder);
-    },
-    onCancel: () => {
-      setDragMemoId(null);
-      setDropFolder(null);
-      setDropTrash(false);
-    },
+  // A finger that long-pressed a card's grip and let go over a folder or the trash.
+  const dropNote = (id: string, target: { folder: string } | { trash: true } | null) => {
+    setDragMemoId(null);
+    setDropFolder(null);
+    setDropTrash(false);
+    if (!target) return;
+    if ("trash" in target) void trashMemoById(id);
+    else void moveMemoToFolder(id, target.folder);
   };
 
   return (
-    <NoteDragProvider {...noteDrag}>
     <div key={sessionKey} className="flex h-dvh w-full overflow-hidden">
       <input
         ref={toolbarFileRef}
@@ -649,6 +636,7 @@ export function App() {
               setDragMemoId={setDragMemoId}
               setDropFolder={setDropFolder}
               setDropTrash={setDropTrash}
+              dropNote={dropNote}
               openDetail={openDetail}
               openDetailForEdit={openDetailForEdit}
               prefetchDetail={prefetchDetail}
@@ -891,6 +879,5 @@ export function App() {
         />
       </Suspense>
     </div>
-    </NoteDragProvider>
   );
 }
