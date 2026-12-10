@@ -167,15 +167,15 @@ Braidlog 不依赖外部 AI 厂商也能用。在 `wrangler.toml` 里加两行 �
 
 | 功能 | 模型 | 运行位置 |
 | --- | --- | --- |
-| **AI 洞察**（按需生成笔记摘要） | `@cf/meta/llama-3.2-3b-instruct` | Workers AI |
+| **AI 洞察**（按需生成笔记摘要） | `@cf/google/gemma-4-26b-a4b-it` | Workers AI |
 | **AI 洞察**（设置了 `XAI_API_KEY` 时） | 优先 `grok-3-mini`，失败则回退 Workers AI | xAI API → Workers AI |
-| 搜索查询扩展（FTS5 同义词） | `@cf/meta/llama-3.2-3b-instruct` | Workers AI |
+| 搜索查询扩展（FTS5 同义词） | `@cf/google/gemma-4-26b-a4b-it` | Workers AI |
 | 语义检索的向量嵌入 | `@cf/qwen/qwen3-embedding-0.6b` + Vectorize 索引 | Workers AI + Vectorize |
 
 成本应该这样理解：
 
 - Cloudflare 免费计划的 Workers AI 包含每日神经元额度（撰写时为 10,000 neurons/day，Cloudflare 可能调整，使用前请查看其定价页）。在额度内，AI 洞察、查询扩展和嵌入都是 $0，且**不需要 API 密钥，也不需要信用卡**。
-- 免费路径使用 3B 模型。它能写出可用的短摘要和关键词扩展，但不是前沿模型。`XAI_API_KEY` 是可选项，只改变摘要和洞察路径；如果 xAI 请求失败或没有密钥，同一次调用会回退到 Workers AI。
+- 免费路径使用 Gemma 4 26B A4B：混合专家模型（总量 26B，每个 token 激活 4B，上下文 256K），用韩语三段结构写出洞察，并原样保留代码块和标识符。`XAI_API_KEY` 是可选项，只改变摘要和洞察路径；如果 xAI 请求失败或没有密钥，同一次调用会回退到 Workers AI。
 - 向量检索需要 `AI` 与 `VECTORIZE` **两者都有**；没有时仍可通过 SQLite FTS5 加 AI 同义词缓存搜索。
 - 查询扩展会缓存（200 条，1 小时），并硬性限制为 UTC 每日 200 次；每次搜索通过 `ai_expansion: { source, used_today, daily_cap }` 报告额度使用情况。
 - 纯 Node 模式（`npm run start:node`）没有 Cloudflare AI 绑定：应用完全不带 AI 也能运行，需要时自行接入 `AiAdapter`。
@@ -262,7 +262,7 @@ Braidlog 有意不做的事：
 - **没有账号与多租户鉴权。** 通过带角色的 Bearer 令牌访问。适合个人工作区或小型可信团队，不适合面向陌生人的 SaaS。
 - **没有 CRDT 实时协同编辑。** 冲突以 `409` 检测、重读后解决，不做逐字符合并。
 - **没有自动事实抽取。** 笔记由人或智能体明确写入，不会在后台挖掘对话。
-- **免费 AI 很小。** 3B 模型适合短摘要和关键词扩展；长分析摘要更适合 `XAI_API_KEY`（Grok）或自建适配器。
+- **免费 AI 只有一个模型。** 洞察和关键词扩展共用同一个 Workers AI 模型；它按单篇笔记的体量设计，长篇分析报告更适合 `XAI_API_KEY`（Grok）或自建适配器。
 - **界面以功能够用为准。** 有 7 种主题和能用的编辑器，但不是 Notion 式块编辑器。
 
 ## 快速对比（`npm run bench` 实测）

@@ -167,15 +167,15 @@ Braidlog에서는 이 전체가 SQLite 워크스페이스 하나이고, 흐름�
 
 | 기능 | 모델 | 실행 위치 |
 | --- | --- | --- |
-| **AI 인사이트**(요청 시 노트 요약) | `@cf/meta/llama-3.2-3b-instruct` | Workers AI |
+| **AI 인사이트**(요청 시 노트 요약) | `@cf/google/gemma-4-26b-a4b-it` | Workers AI |
 | **AI 인사이트** (`XAI_API_KEY`가 있을 때) | `grok-3-mini` 우선, 실패하면 Workers AI | xAI API → Workers AI |
-| 검색 질의 확장(FTS5 동의어) | `@cf/meta/llama-3.2-3b-instruct` | Workers AI |
+| 검색 질의 확장(FTS5 동의어) | `@cf/google/gemma-4-26b-a4b-it` | Workers AI |
 | 의미 검색용 임베딩 | `@cf/qwen/qwen3-embedding-0.6b` + Vectorize 인덱스 | Workers AI + Vectorize |
 
 비용은 이렇게 봐야 합니다.
 
 - Cloudflare 무료 플랜의 Workers AI에는 하루 뉴런 한도가 포함됩니다(작성 시점 10,000 neurons/day, Cloudflare 정책에 따라 바뀔 수 있으니 요금 페이지를 확인하세요). 그 한도 안에서는 AI 인사이트·질의 확장·임베딩이 $0이고, **API 키도 신용카드도 필요 없습니다**.
-- 무료 경로는 3B 모델입니다. 쓸 만한 짧은 요약과 키워드 확장은 하지만 프런티어 모델은 아닙니다. `XAI_API_KEY`는 선택 사항이고 요약·인사이트 경로만 바꿉니다. xAI 요청이 실패하거나 키가 없으면 같은 호출이 Workers AI로 넘어갑니다.
+- 무료 경로는 Gemma 4 26B A4B입니다. 전문가 혼합(MoE) 모델로 전체 26B·토큰당 4B만 활성화되고 문맥 256K를 받습니다. 인사이트를 한국어 세 구획으로 쓰고 코드블록·식별자는 원문 그대로 둡니다. `XAI_API_KEY`는 선택 사항이고 요약·인사이트 경로만 바꿉니다. xAI 요청이 실패하거나 키가 없으면 같은 호출이 Workers AI로 넘어갑니다.
 - 벡터 검색은 `AI`와 `VECTORIZE`가 **둘 다** 있어야 합니다. 없으면 SQLite FTS5와 AI 동의어 캐시로 검색은 계속 됩니다.
 - 질의 확장은 캐시(200건, 1시간)되고 UTC 하루 200회로 막힙니다. 검색 응답의 `ai_expansion: { source, used_today, daily_cap }`으로 한도에 닿았는지 보입니다.
 - 일반 Node(`npm run start:node`)에는 Cloudflare AI 바인딩이 없습니다. AI 없이 전부 동작하고, 필요하면 직접 `AiAdapter`를 붙이면 됩니다.
@@ -262,7 +262,7 @@ Braidlog가 일부러 하지 않는 것:
 - **계정·멀티테넌트 인증 없음.** 역할이 붙은 베어러 토큰으로 접근합니다. 개인 워크스페이스나 소규모 신뢰 팀에는 맞고, 낯선 사용자 대상 SaaS에는 맞지 않습니다.
 - **CRDT 실시간 공동 편집 없음.** 충돌은 `409`로 감지하고 다시 읽어 해결합니다. 글자 단위 병합은 하지 않습니다.
 - **자동 사실 추출 없음.** 노트는 사람이나 에이전트가 명시적으로 씁니다. 백그라운드에서 대화를 캐지 않습니다.
-- **무료 AI는 작습니다.** 3B 모델은 짧은 요약과 키워드 확장에 적합합니다. 긴 분석 요약은 `XAI_API_KEY`(Grok)나 직접 붙인 어댑터가 낫습니다.
+- **무료 AI는 한 모델입니다.** 인사이트와 키워드 확장을 Workers AI 모델 하나로 처리합니다. 노트 한 건 크기에 맞춘 모델이라 긴 분석 보고서에는 `XAI_API_KEY`(Grok)나 직접 붙인 어댑터가 낫습니다.
 - **UI는 기능 위주입니다.** 테마 7종과 동작하는 편집기는 있지만 Notion식 블록 편집기는 아닙니다.
 
 ## 빠른 비교 (`npm run bench` 실측)

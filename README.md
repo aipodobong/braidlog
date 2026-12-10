@@ -165,15 +165,15 @@ Braidlog does not need an external AI vendor to be useful. With two bindings in 
 
 | Feature | Model | Where it runs |
 | --- | --- | --- |
-| **AI Insight** (on-demand note summary) | `@cf/meta/llama-3.2-3b-instruct` | Workers AI |
+| **AI Insight** (on-demand note summary) | `@cf/google/gemma-4-26b-a4b-it` | Workers AI |
 | **AI Insight**, if `XAI_API_KEY` is set | `grok-3-mini` first, Workers AI as fallback | xAI API → Workers AI |
-| Search query expansion (synonyms for FTS5) | `@cf/meta/llama-3.2-3b-instruct` | Workers AI |
+| Search query expansion (synonyms for FTS5) | `@cf/google/gemma-4-26b-a4b-it` | Workers AI |
 | Embeddings for semantic search | `@cf/qwen/qwen3-embedding-0.6b` + Vectorize index | Workers AI + Vectorize |
 
 What that costs in practice, stated plainly:
 
 - On Cloudflare's free plan, Workers AI includes a daily neuron allowance (10,000 neurons/day at the time of writing; Cloudflare can change it — check their pricing page before relying on it). Within that allowance, AI insights, query expansion and embeddings cost $0 and need **no API key and no credit card**.
-- The free path uses a 3B model. It writes usable short summaries and keyword expansions; it is not a frontier model. `XAI_API_KEY` is optional and only changes the summary/insight path — if the xAI request fails or the key is missing, the same call falls back to Workers AI.
+- The free path runs Gemma 4 26B A4B, a mixture-of-experts model (26B total, 4B active per token, 256K context) that answers the insight in Korean with the three section headings and keeps code blocks and identifiers as written. `XAI_API_KEY` is optional and only changes the summary/insight path — if the xAI request fails or the key is missing, the same call falls back to Workers AI.
 - Vector search requires **both** `AI` and `VECTORIZE`; without them search still works through SQLite FTS5 plus the AI synonym cache.
 - Query expansion is cached (200 entries, 1h TTL) and hard-capped at 200 expansions per UTC day; each search reports `ai_expansion: { source, used_today, daily_cap }` so you can see when you hit the cap.
 - On plain Node (`npm run start:node`) there is no Cloudflare AI binding: the app runs fully without AI, and you wire your own `AiAdapter` if you want it.
@@ -260,7 +260,7 @@ And where Braidlog is deliberately limited:
 - **No accounts, no multi-tenant auth.** Access is by bearer token with a role. Good for a personal workspace or a small trusted team; not a SaaS for strangers.
 - **No CRDT real-time co-editing.** Conflicts are detected (409) and resolved by re-reading, not merged character by character.
 - **No automatic fact extraction.** Notes are written explicitly by a human or an agent; Braidlog does not mine conversations in the background.
-- **The free AI is small.** A 3B model is fine for short summaries and keyword expansion; long analytical summaries are better with `XAI_API_KEY` (Grok) or your own adapter.
+- **The free AI is one model.** One Workers AI model covers both the insight and keyword expansion, and it is sized for a note, not for a long analytical report; that is what `XAI_API_KEY` (Grok) or your own adapter is for.
 - **The UI is functional, not a design product.** Seven themes and a working editor, but not Notion's block editor.
 
 ## Quick Comparison (measured with `npm run bench`)
