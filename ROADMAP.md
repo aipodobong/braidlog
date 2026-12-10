@@ -250,6 +250,11 @@ contract suite grew to **162 checks** (#157 `#tag`/code fences, #158 bracketed w
 
 ## Next
 
+- **Web drag·drop & paste rich clipping (`mixmark-io/turndown` MIT + R2 upload)** — dragging or
+  pasting prose and photos into the browser turns the clipboard's `text/html` into Markdown, and
+  every accompanying image/attachment is stored through the existing `/api/v1/files` route into
+  R2 (an external image without CORS goes through a Worker proxy; clipping a URL as a whole later
+  adds `kepano/defuddle`, MIT).
 - **Benchmark & finish retrieval v2** — Workers AI reranking (`@cf/baai/bge-reranker-base`, QMD
   75/25 → 40/60 blending), a scoped Cache API layer (60–300s, invalidated on write), the
   p50/p95 · Recall@10 · MRR harness, and an LLM query-expansion cap (hard 300–500ms timeout).
