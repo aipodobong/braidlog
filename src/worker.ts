@@ -23,34 +23,124 @@ export interface Env {
   TRUST_PROXY?: string;
 }
 
+/**
+ * The one Workers AI model this Worker calls, for the note insight and for search-keyword
+ * expansion. Gemma 4 26B A4B is a MoE model (26B total, 4B active) from the Workers AI catalog
+ * and answers Korean without translating the note's code or identifiers first.
+ *
+ * It replaced `@cf/meta/llama-3.2-3b-instruct`, whose Korean came back short and whose answer
+ * shape left the insight panel half-empty. When the model changes, `model` in an insight response
+ * changes with it — that field is how a live check proves which model answered.
+ */
+const WORKERS_AI_MODEL = "@cf/google/gemma-4-26b-a4b-it";
+
+/**
+ * The text of a Workers AI answer, whichever shape it arrives in.
+ *
+ * A chat model on the binding answers `{ response }`; the OpenAI-compatible route answers
+ * `{ choices: [{ message: { content } }] }`, and a model with reasoning or vision can hand the
+ * content back as parts. Reading all of them here keeps one shape from silently becoming "" — an
+ * empty answer is not a summary, and the caller has to be able to tell the two apart.
+ */
+function aiAnswerText(value: unknown): string {
+  if (typeof value === "string") return value;
+  if (!value || typeof value !== "object") return "";
+  const res = value as {
+    response?: unknown;
+    result?: { response?: unknown };
+    choices?: Array<{ message?: { content?: unknown } }>;
+  };
+  const direct = res.response ?? res.result?.response;
+  if (typeof direct === "string" && direct.trim()) return direct;
+  const content = res.choices?.[0]?.message?.content;
+  if (typeof content === "string") return content;
+  if (Array.isArray(content)) {
+    return content
+      .map((part) => (typeof part === "string" ? part : String((part as { text?: unknown })?.text ?? "")))
+      .join("");
+  }
+  return "";
+}
+
+/** A model answer that arrived wrapped in one fence (` ```markdown … ``` `) keeps only its body. */
+function unwrapFence(text: string): string {
+  const trimmed = text.trim();
+  const fenced = /^```[a-zA-Z]*\n([\s\S]*?)\n?```$/.exec(trimmed);
+  return (fenced ? fenced[1] : trimmed).trim();
+}
+
+/**
+ * Runs one prompt on the model. A failure is logged with the model and the provider's own message
+ * and then re-thrown: an insight that quietly fell back to the rule-based text looked identical
+ * to a working model, which is what made the missing `ai` binding in staging hard to see.
+ */
+async function runWorkersAi(
+  env: Env,
+  purpose: string,
+  input: Parameters<Ai["run"]>[1],
+): Promise<string> {
+  if (!env.AI) return "";
+  let answer: unknown;
+  try {
+    answer = await env.AI.run(WORKERS_AI_MODEL as Parameters<Ai["run"]>[0], input);
+  } catch (err) {
+    const detail = err instanceof Error ? `${err.name}: ${err.message}` : String(err);
+    console.error(`workers_ai_failed ${JSON.stringify({ model: WORKERS_AI_MODEL, purpose, detail })}`);
+    throw new Error(`${purpose}: ${WORKERS_AI_MODEL} — ${detail}`);
+  }
+  const text = unwrapFence(aiAnswerText(answer));
+  if (!text) {
+    const keys = answer && typeof answer === "object" ? Object.keys(answer as object).join(",") : typeof answer;
+    console.error(`workers_ai_empty ${JSON.stringify({ model: WORKERS_AI_MODEL, purpose, keys })}`);
+  }
+  return text;
+}
+
 function createWorkerAi(env: Env): AiAdapter | undefined {
   if (!env.AI && !env.XAI_API_KEY) return undefined;
   // One prompt, three sections: the AI insight is read beside the note on a Korean screen, so
   // the answer is Korean Markdown in the same shape the rule-based insight uses (핵심 요약 /
   // 주요 포인트 / 다음 액션). It used to be `Summarize concisely in markdown.`, which came back as
   // an English paragraph with a heading the panel did not expect.
+  //
+  // The note is often about code, so the prompt separates what may be reworded from what may not:
+  // prose is summarised in Korean, while a fenced block, a `inline` span, a variable name
+  // (`api_key`), a path and a command stay exactly as written — a summary that renames `_` into a
+  // space or translates `deploy` is wrong even though it reads well.
   const SUMMARY_PROMPT = [
-    "You summarise one Braidlog note as Korean Markdown (한국어).",
-    "Write exactly these three sections, in this order and with these headings:",
-    "### 핵심 요약 — two or three sentences that only restate what the note says.",
-    "### 주요 포인트 — three to six '- ' bullets; no claim the note does not support.",
-    "### 다음 액션 — only the note's own unfinished work as '- ' bullets; if it names none, write '- 적혀 있는 다음 작업이 없습니다.'",
-    "No preamble, no closing line, no meta commentary.",
-    "If the note is written in another language, keep proper nouns and quote the key original sentence in parentheses after the Korean sentence.",
-    "Note:",
+    "너는 Braidlog 노트 한 건을 한국어 Markdown으로 정리하는 요약기다.",
+    "노트를 읽고 아래 세 구획을 이 순서와 제목 그대로 쓴다.",
+    "",
+    "### 핵심 요약",
+    "노트가 말한 것만으로 2~3문장. 노트에 없는 내용은 쓰지 않는다.",
+    "",
+    "### 주요 포인트",
+    "노트가 실제로 다룬 항목을 '- ' 불릿 3~6개로. 노트가 뒷받침하지 않는 주장은 넣지 않는다.",
+    "",
+    "### 다음 액션",
+    "노트에 적힌 미완료 작업만 '- ' 불릿으로. 없으면 '- 적혀 있는 다음 작업이 없습니다.' 한 줄만.",
+    "",
+    "지킬 것:",
+    "- 제목 줄은 '### 핵심 요약', '### 주요 포인트', '### 다음 액션' 글자 그대로. 다른 제목·서문·맺음말·메타 설명 금지.",
+    "- 코드블록(```)은 여는·닫는 표시와 언어 이름까지 원문 그대로 옮기고, 설명문으로 풀어 쓰지 않는다.",
+    "- 인라인 코드(`…`), 변수명·함수명·파일명·경로·명령어·식별자는 번역하지 않고 원문 그대로 둔다. `_`를 공백으로 바꾸거나 대소문자를 바꾸지 않는다.",
+    "- 숫자·단위·날짜·버전·커밋 해시는 노트에 적힌 값을 그대로 쓴다.",
+    "- 노트가 다른 언어로 쓰였으면 고유명사와 핵심 원문 문장은 그대로 두고, 설명만 한국어로 쓴다.",
+    "- 노트에 없는 추측·평가·인사말은 넣지 않는다.",
   ].join("\n");
   return {
     async expandQuery(query: string): Promise<string[]> {
       if (!env.AI) return [];
-      const res = (await env.AI.run("@cf/meta/llama-3.2-3b-instruct" as Parameters<Ai["run"]>[0], {
+      const text = await runWorkersAi(env, "expand_failed", {
+        max_tokens: 256,
         messages: [
           {
             role: "user",
-            content: `Extract 3 to 5 Korean/English search keywords or synonyms for: "${query}". Reply as comma-separated words only.`,
+            content: `Extract 3 to 5 Korean/English search keywords or synonyms for: "${query}". Reply as comma-separated words only, no sentence.`,
           },
         ],
-      })) as { response?: string };
-      return (res.response ?? "")
+      });
+      return text
         .split(/[,\n]/)
         .map((s) => s.trim())
         .filter((s) => s.length >= 2)
@@ -82,11 +172,16 @@ function createWorkerAi(env: Env): AiAdapter | undefined {
         }
       }
       if (env.AI) {
-        const res = (await env.AI.run("@cf/meta/llama-3.2-3b-instruct" as Parameters<Ai["run"]>[0], {
-          max_tokens: 1024,
-          messages: [{ role: "user", content: `${prompt ?? SUMMARY_PROMPT}\n\n${content.slice(0, 6000)}` }],
-        })) as { response?: string };
-        return { model: "@cf/meta/llama-3.2-3b-instruct", summary: res.response ?? "" };
+        // A system message carries the shape and the user message carries the note: the model
+        // follows the three headings more reliably than when prompt and note are one blob.
+        const summary = await runWorkersAi(env, "insight_failed", {
+          max_tokens: 2048,
+          messages: [
+            { role: "system", content: prompt ?? SUMMARY_PROMPT },
+            { role: "user", content: content.slice(0, 12000) },
+          ],
+        });
+        return { model: WORKERS_AI_MODEL, summary };
       }
       return { model: "none", summary: "" };
     },

@@ -27,5 +27,8 @@
       "database_id": "00000000-0000-0000-0000-000000000000",
       "migrations_dir": "migrations"
     }
-  ]
+  ],
+  // Workers AI for the note insight and search-keyword expansion (gemma-4-26b-a4b-it).
+  // Without this binding the insight silently falls back to the rule-based summary.
+  "ai": { "binding": "AI" }
 }
