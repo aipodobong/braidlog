@@ -21,6 +21,7 @@ import {
   ZIP_LIMITS,
 } from "../src/lib/note-utils.js";
 import { isSafeUrl } from "../web/src/lib/safe-url.js";
+import { resolveBootstrapToken } from "../src/lib/bootstrap-token.js";
 import { parseInlineLink, splitTableRow } from "../web/src/lib/markdown-inline.js";
 import { createTranslator } from "../web/src/i18n.js";
 import { insertText, localStamp, prefixLines, toggleHeading, wrapSelection } from "../web/src/lib/editor.js";
@@ -308,6 +309,79 @@ describe("Braidlog Contract Suite (48 checks)", () => {
       }),
     });
     expect(JSON.parse((await asJson(call)).result.content[0].text).ok).toBe(true);
+  });
+
+  it("10a. MCP tools/list declares all four behaviour hints, as booleans, on every tool", async () => {
+    const { app } = setupTestApp();
+    const list = (await asJson(
+      await app.request("/api/v1/mcp", {
+        method: "POST",
+        headers: H_WRITE,
+        body: JSON.stringify({ jsonrpc: "2.0", id: 3, method: "tools/list" }),
+      }),
+    )) as { result: { tools: Array<{ name: string; annotationsRaw?: unknown; annotations?: Record<string, unknown> }> } };
+
+    // The exact contract each tool advertises, so a client's policy ("may I run this without
+    // asking?") is decided from the hints and not from the tool's name.
+    const expected: Record<string, Record<string, boolean>> = {
+      query_notes: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+      read_note: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+      // A write, but a repeatable one: the content hash dedups onto the existing note.
+      ingest_note: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+    };
+    expect(list.result.tools.map((t) => t.name).sort()).toEqual(Object.keys(expected).sort());
+    for (const tool of list.result.tools) {
+      expect(tool.annotations, tool.name).toBeTypeOf("object");
+      // All four keys present and real booleans — a string "true" would be a different answer.
+      for (const key of ["readOnlyHint", "destructiveHint", "idempotentHint", "openWorldHint"]) {
+        expect(typeof tool.annotations![key], `${tool.name}.${key}`).toBe("boolean");
+      }
+      expect(tool.annotations, tool.name).toEqual(expected[tool.name]);
+    }
+  });
+
+  it("10b. MCP ingest_note is idempotent: the same content answers with the same note", async () => {
+    const { app } = setupTestApp();
+    const send = async (id: number) =>
+      (await asJson(
+        await app.request("/api/v1/mcp", {
+          method: "POST",
+          headers: H_WRITE,
+          body: JSON.stringify({
+            jsonrpc: "2.0",
+            id,
+            method: "tools/call",
+            params: { name: "ingest_note", arguments: { content: "# Repeatable\n\nsame bytes" } },
+          }),
+        }),
+      )) as { result: { content: Array<{ text: string }> } };
+
+    const first = JSON.parse((await send(1)).result.content[0].text) as { id: string; dedup: number };
+    const second = JSON.parse((await send(2)).result.content[0].text) as { id: string; dedup: number };
+    expect(first.dedup).toBe(0);
+    expect(second.dedup).toBe(1);
+    expect(second.id).toBe(first.id);
+    // One note in the workspace, because the second call changed nothing — the idempotentHint.
+    const rows = (await asJson(await app.request("/api/v1/query?q=Repeatable", { headers: H_READ }))) as { items?: unknown[]; results?: unknown[] };
+    expect((rows.items ?? rows.results ?? []).length).toBe(1);
+  });
+
+  it("10c. a generated bootstrap token is never written to the log", () => {
+    const logged: string[] = [];
+    const token = resolveBootstrapToken({ readOnlyDemo: false, warn: (m) => logged.push(m) });
+    expect(token).toMatch(/^sn2_[0-9a-f]{36}$/);
+    expect(logged.length).toBe(1);
+    expect(logged[0]).toContain("BOOTSTRAP_TOKEN not set");
+    // Neither the whole secret nor a usable piece of it reaches the message.
+    expect(logged[0]).not.toContain(token!);
+    expect(logged[0]).not.toContain(token!.slice(4));
+    expect(logged[0]).not.toContain(token!.slice(-6));
+
+    const quiet: string[] = [];
+    expect(resolveBootstrapToken({ token: "  given-token  ", readOnlyDemo: false, warn: (m) => quiet.push(m) })).toBe("given-token");
+    // A read-only demo has no write token at all, and says nothing.
+    expect(resolveBootstrapToken({ readOnlyDemo: true, warn: (m) => quiet.push(m) })).toBeUndefined();
+    expect(quiet).toEqual([]);
   });
 
   it("11. Bulk import & Obsidian ZIP export", async () => {

@@ -6,6 +6,37 @@ import { buildLocalInsight, extractHeadingsL1, extractSummaryL0, extractTags, ex
 import type { AppContext } from "../context.js";
 import type { ApiPrefix, App } from "../types.js";
 
+/**
+ * MCP behaviour hints (MCP 2025-03-26, `Tool.annotations`). All four are declared on every tool,
+ * explicitly, so a client can decide what to ask before it runs anything and never has to guess
+ * from the name.
+ *
+ * `ingest_note` is `idempotentHint: true` because it is not a plain create: the note is keyed by
+ * `sha256(content)` in `ingest_hash`, so the same content answers with the note that already
+ * exists (`dedup: 1`, trashed notes restored) instead of adding a second one. Repeating the call
+ * therefore leaves the workspace as it was.
+ */
+const MCP_TOOLS = [
+  {
+    name: "query_notes",
+    description: "Search notes with L0 summaries (q is required; optional limit 1..50)",
+    inputSchema: { type: "object", properties: { q: { type: "string" }, limit: { type: "integer", minimum: 1, maximum: 50 } }, required: ["q"] },
+    annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+  },
+  {
+    name: "read_note",
+    description: "Read note by ID",
+    inputSchema: { type: "object", properties: { id: { type: "string" } }, required: ["id"] },
+    annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+  },
+  {
+    name: "ingest_note",
+    description: "Create note",
+    inputSchema: { type: "object", properties: { content: { type: "string" } }, required: ["content"] },
+    annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+  },
+] as const;
+
 export function registerAgentGuideRoute(app: App, prefix: ApiPrefix, ctx: AppContext): void {
 
     // 2. Agent Guide
@@ -194,13 +225,7 @@ export function registerMcpRoute(app: App, prefix: ApiPrefix, ctx: AppContext): 
           return c.json({
             jsonrpc: "2.0",
             id: rpcId,
-            result: {
-              tools: [
-                { name: "query_notes", description: "Search notes with L0 summaries (q is required; optional limit 1..50)", inputSchema: { type: "object", properties: { q: { type: "string" }, limit: { type: "integer", minimum: 1, maximum: 50 } }, required: ["q"] } },
-                { name: "read_note", description: "Read note by ID", inputSchema: { type: "object", properties: { id: { type: "string" } }, required: ["id"] } },
-                { name: "ingest_note", description: "Create note", inputSchema: { type: "object", properties: { content: { type: "string" } }, required: ["content"] } },
-              ],
-            },
+            result: { tools: MCP_TOOLS },
           });
         }
         if (method === "tools/call") {
