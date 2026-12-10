@@ -90,7 +90,7 @@ export function App() {
     setOutlineWidth, mainRef, searchRef, insightMd, insightVersion, insightUpdatedAt, insightLoading, copied, setCopied, deleteOpen, setDeleteOpen,
     editing, setEditing, editSaving, editError, setEditError, editConflict,
     setEditConflict, wikiPreview, setWikiPreview, statsOpen, setStatsOpen, statsRows, statsLoading, importOpen, setImportOpen,
-    myRole, myName, avatarsOpen, setAvatarsOpen, avatarActors, inviteOpen, setInviteOpen, inviteKind, setInviteKind, inviteName, setInviteName, inviteRole, setInviteRole,
+    myRole, myName, myActorId, avatarsOpen, setAvatarsOpen, avatarActors, inviteOpen, setInviteOpen, inviteKind, setInviteKind, inviteName, setInviteName, inviteRole, setInviteRole,
     inviteBusy, inviteMsg, setInviteMsg, inviteOutput, setInviteOutput, inviteShare, setInviteShare, tokens, tokensLoading, tokensError, trashOpen,
     setTrashOpen, trashRows, trashBusy, historyOpen, setHistoryOpen, historyRows, historyCurrent, historyPick,
     setHistoryPick, historyBusy, comments, commentsLoading, commentsError, commentDraft, setCommentDraft,
@@ -183,6 +183,7 @@ export function App() {
           accountSub={accountSub}
           setAccountSub={setAccountSub}
           myName={myName}
+          myActorId={myActorId}
           myRole={myRole}
           signOut={signOut}
           setPwOpen={setPwOpen}
@@ -318,6 +319,7 @@ export function App() {
               accountSub={accountSub}
               setAccountSub={setAccountSub}
               myName={myName}
+              myActorId={myActorId}
               myRole={myRole}
               signOut={signOut}
               setPwOpen={setPwOpen}

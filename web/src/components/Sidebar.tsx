@@ -75,6 +75,8 @@ export interface SidebarProps {
   setAccountSub: Dispatch<SetStateAction<"none" | "lang" | "theme">>;
 
   myName: string | null;
+  /** The token's actor id — the same id the bylines carry, so the profile face matches them. */
+  myActorId?: string | null;
   myRole: Role | null;
 
   signOut: () => Promise<void>;
@@ -163,6 +165,7 @@ export function Sidebar({
   accountSub,
   setAccountSub,
   myName,
+  myActorId,
   myRole,
   signOut,
   setPwOpen,
@@ -478,7 +481,7 @@ export function Sidebar({
               className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full text-[12px] font-bold"
               aria-hidden="true"
             >
-              <Avatar name={myName ?? t("sidebar.owner")} kind="human" size={32} />
+              <Avatar name={myActorId ?? myName ?? t("sidebar.owner")} kind="human" size={32} />
             </span>
             <span className="flex min-w-0 flex-col leading-tight">
               <span className="flex items-center gap-1 text-[13px] font-bold tracking-wide">
@@ -520,7 +523,7 @@ export function Sidebar({
                   <span
                     className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full text-sm font-bold"
                   >
-                    <Avatar name={myName ?? t("sidebar.owner")} kind="human" size={40} />
+                    <Avatar name={myActorId ?? myName ?? t("sidebar.owner")} kind="human" size={40} />
                   </span>
                   <div className="min-w-0">
                     <div className="truncate text-sm font-bold">{myName ? actorName(myName) : t("sidebar.owner")}</div>

@@ -253,6 +253,9 @@ export function useWorkspace() {
   const [myRole, setMyRole] = useState<Role | null>(null);
   // The signed-in person's username (null for an agent token, which has no username).
   const [myName, setMyName] = useState<string | null>(null);
+  // The token's own actor id (`owner-node`, `demo-visitor`, `podobong`): the profile picture is
+  // drawn from it, so it is the same face the bylines use rather than the word "사람".
+  const [myActorId, setMyActorId] = useState<string | null>(null);
   const [inviteOpen, setInviteOpen] = useState(false);
   // An invitation can be for a person (a link they sign in with) or for an agent (a prompt with
   // the token). It used to be pinned to "agent", so a human link could never be created.
@@ -953,6 +956,7 @@ export function useWorkspace() {
     setThemeMenuOpen(false);
     setMyRole(null);
     setMyName(null);
+    setMyActorId(null);
     setToast("");
     setToastAction(null);
     if (toastTimerRef.current !== null) {
@@ -1344,15 +1348,17 @@ export function useWorkspace() {
     if (!token || publicShareRoute) {
       setMyRole(null);
       setMyName(null);
+      setMyActorId(null);
       return;
     }
     let alive = true;
     fetch("/api/v1/auth/me", { headers: authHeaders() })
       .then((r) => (r.ok ? r.json() : null))
-      .then((me: { role?: Role; username?: string } | null) => {
+      .then((me: { role?: Role; username?: string; agent_id?: string } | null) => {
         if (!alive) return;
         setMyRole(me?.role ?? null);
         setMyName(me?.username ?? null);
+        setMyActorId(me?.agent_id ?? null);
       })
       .catch(() => {});
     return () => {
@@ -2696,7 +2702,7 @@ export function useWorkspace() {
     setOutlineWidth, mainRef, searchRef, insightMd, insightVersion, insightUpdatedAt, insightLoading, copied, setCopied, deleteOpen, setDeleteOpen,
     editing, setEditing, editSaving, editError, setEditError, editConflict,
     setEditConflict, wikiPreview, setWikiPreview, statsOpen, setStatsOpen, statsRows, statsLoading, importOpen, setImportOpen,
-    myRole, myName, avatarsOpen, setAvatarsOpen, avatarActors, inviteOpen, setInviteOpen, inviteKind, setInviteKind, inviteName, setInviteName, inviteRole, setInviteRole,
+    myRole, myName, myActorId, avatarsOpen, setAvatarsOpen, avatarActors, inviteOpen, setInviteOpen, inviteKind, setInviteKind, inviteName, setInviteName, inviteRole, setInviteRole,
     inviteBusy, inviteMsg, setInviteMsg, inviteOutput, setInviteOutput, inviteShare, setInviteShare, tokens, tokensLoading, tokensError, trashOpen,
     setTrashOpen, trashRows, trashBusy, historyOpen, setHistoryOpen, historyRows, historyCurrent, historyPick,
     setHistoryPick, historyBusy, comments, commentsLoading, commentsError, commentDraft, setCommentDraft,
