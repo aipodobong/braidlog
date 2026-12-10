@@ -44,7 +44,7 @@ vetters); `tsc` (server + web) is 0 errors and the web build is green.
 
 **Still open, kept separate from the batch above**
 
-- **Owner (`Podobong`) default Pomeranian avatar** — use the pre-cut 128×128 transparent PNG (`web/public/avatars/owner-pomeranian.png`, background-removed from the user-supplied 2026-12-11 photo) as the default/initial avatar for **`Podobong`** (`owner-bootstrap` / `podobong`), replacing the generic green `P` badge across sidebar, feed, comments, and `AvatarSettingsModal`.
+- **Owner (`Podobong`) default Pomeranian avatar & photo picker in `AvatarSettingsModal`** — use the pre-cut 128×128 transparent PNG (`web/public/avatars/owner-pomeranian.png`, background-removed from the user-supplied 2026-12-11 photo) as the default/initial avatar for **`Podobong`** (`owner-bootstrap` / `podobong`), replacing the generic green `P` badge across sidebar, feed, comments, and `AvatarSettingsModal`; and add a photo/preset picker in `AvatarSettingsModal` so the user can easily pick from built-in/uploaded photos (or choose a device photo with transparent PNG support) per actor.
 - **Sidebar actor chip alignment & borderless design** — remove the `rounded-full border` pill
   outline on `Sidebar.tsx` actor filter chips (switch to borderless `rounded-lg` +
   `stitch-accent-soft` / subtle hover matching folders and tags), fix `<Avatar />` + label
