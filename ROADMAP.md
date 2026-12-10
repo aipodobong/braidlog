@@ -50,6 +50,8 @@ vetters); `tsc` (server + web) is 0 errors and the web build is green.
   `stitch-accent-soft` / subtle hover matching folders and tags), fix `<Avatar />` + label
   vertical/horizontal centering with `inline-flex items-center gap-1.5`, and tight-crop/center
   the 5 official avatar PNGs to their opaque bounding boxes.
+- **Sidebar `미분류` count & `⋯` action menu** — display the note count on the `미분류` (`""`) row (matching other folders) and add a `⋯` menu with bulk actions (move all uncategorized notes to an existing/new folder, or hide `미분류` when count is 0).
+- **Hashtag extraction regex (`·` and `/` support)** — update the markdown body hashtag extractor (`#([A-Za-z0-9_\-가-힣]+)`) so middle-dot `·` and slash `/` (e.g. `#프로젝트·개발/etfrush`) are preserved as one tag instead of truncating at `·` or `/`.
 - **R2 bucket binding, then original avatar bytes** — a photo today lives inline as a 128×128
   data URI (a few KB, no bucket needed). Storing the original upload in R2 and serving a resized
   copy stays open until `r2_buckets` is bound on staging and the demo; `/api/v1/files` is still
