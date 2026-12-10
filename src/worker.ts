@@ -1,4 +1,5 @@
 import { createSupernoteApp, withSecurityHeaders } from "./app.js";
+import { aiAnswerText, normalizeInsightText } from "./lib/insight-text.js";
 import type { AiAdapter } from "./storage/adapter.js";
 import { R2BlobAdapter } from "./storage/blob-adapter.js";
 import { CloudflareVectorAdapter, D1StorageAdapter } from "./storage/d1-adapter.js";
@@ -35,41 +36,6 @@ export interface Env {
 const WORKERS_AI_MODEL = "@cf/google/gemma-4-26b-a4b-it";
 
 /**
- * The text of a Workers AI answer, whichever shape it arrives in.
- *
- * A chat model on the binding answers `{ response }`; the OpenAI-compatible route answers
- * `{ choices: [{ message: { content } }] }`, and a model with reasoning or vision can hand the
- * content back as parts. Reading all of them here keeps one shape from silently becoming "" — an
- * empty answer is not a summary, and the caller has to be able to tell the two apart.
- */
-function aiAnswerText(value: unknown): string {
-  if (typeof value === "string") return value;
-  if (!value || typeof value !== "object") return "";
-  const res = value as {
-    response?: unknown;
-    result?: { response?: unknown };
-    choices?: Array<{ message?: { content?: unknown } }>;
-  };
-  const direct = res.response ?? res.result?.response;
-  if (typeof direct === "string" && direct.trim()) return direct;
-  const content = res.choices?.[0]?.message?.content;
-  if (typeof content === "string") return content;
-  if (Array.isArray(content)) {
-    return content
-      .map((part) => (typeof part === "string" ? part : String((part as { text?: unknown })?.text ?? "")))
-      .join("");
-  }
-  return "";
-}
-
-/** A model answer that arrived wrapped in one fence (` ```markdown … ``` `) keeps only its body. */
-function unwrapFence(text: string): string {
-  const trimmed = text.trim();
-  const fenced = /^```[a-zA-Z]*\n([\s\S]*?)\n?```$/.exec(trimmed);
-  return (fenced ? fenced[1] : trimmed).trim();
-}
-
-/**
  * Runs one prompt on the model. A failure is logged with the model and the provider's own message
  * and then re-thrown: an insight that quietly fell back to the rule-based text looked identical
  * to a working model, which is what made the missing `ai` binding in staging hard to see.
@@ -88,7 +54,7 @@ async function runWorkersAi(
     console.error(`workers_ai_failed ${JSON.stringify({ model: WORKERS_AI_MODEL, purpose, detail })}`);
     throw new Error(`${purpose}: ${WORKERS_AI_MODEL} — ${detail}`);
   }
-  const text = unwrapFence(aiAnswerText(answer));
+  const text = normalizeInsightText(aiAnswerText(answer));
   if (!text) {
     const keys = answer && typeof answer === "object" ? Object.keys(answer as object).join(",") : typeof answer;
     console.error(`workers_ai_empty ${JSON.stringify({ model: WORKERS_AI_MODEL, purpose, keys })}`);
