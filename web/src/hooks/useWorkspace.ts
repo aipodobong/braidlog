@@ -26,6 +26,8 @@ import { runClipUploads } from "../lib/clip/upload-queue";
 import { animateDetailIn, animateFade, animateIn, animatePopover, EASE_PRIMARY, paneDuration } from "../lib/motion";
 import { actorKind } from "../lib/actor";
 import { getDraftText, setDraftText } from "../lib/draft-store";
+import { clearAvatarMap, loadAvatars } from "../lib/avatars";
+import { avatarActorList } from "../lib/avatar-actors";
 import { blobToDataUrl, headingsOf, previewSummary, readInviteToken, stripWikiMarks, tagsOf } from "../lib/note-utils";
 import { useNoteCache } from "./useNoteCache";
 import { listCacheKey, useListCache } from "./useListCache";
@@ -244,6 +246,8 @@ export function useWorkspace() {
   const [statsLoading, setStatsLoading] = useState(false);
   const [statsRows, setStatsRows] = useState<Array<{ agent_id: string; calls: number; res_bytes: number }>>([]);
   const [importOpen, setImportOpen] = useState(false);
+  // 아바타 설정: one face per person and agent (a modal, because it edits everyone's picture).
+  const [avatarsOpen, setAvatarsOpen] = useState(false);
 
   // Collaboration & admin surfaces: who am I, invites, trash, history, comments.
   const [myRole, setMyRole] = useState<Role | null>(null);
@@ -325,6 +329,7 @@ export function useWorkspace() {
     if (trashOpen) close.push(() => setTrashOpen(false));
     if (historyOpen) close.push(() => setHistoryOpen(false));
     if (importOpen) close.push(() => setImportOpen(false));
+    if (avatarsOpen) close.push(() => setAvatarsOpen(false));
     if (wikiPreview !== null) close.push(() => setWikiPreview(null));
     if (composerFull) close.push(() => setComposerFull(false));
     if (editorFull) close.push(() => setEditorFull(false));
@@ -412,7 +417,7 @@ export function useWorkspace() {
   // sheet that leaves the list scrolling under it feels broken on a phone.
   const dialogOpen =
     deleteOpen || wikiPreview !== null || shareOpen || pwOpen || inviteOpen || trashOpen ||
-    historyOpen || importOpen || lightbox !== null || drawerOpen || docPreview !== null;
+    historyOpen || importOpen || avatarsOpen || lightbox !== null || drawerOpen || docPreview !== null;
   useEffect(() => {
     if (!dialogOpen) return;
     const previousOverflow = document.body.style.overflow;
@@ -853,6 +858,7 @@ export function useWorkspace() {
   const resetSessionSurfaces = () => {
     cache.clear();
     listCache.clear();
+    clearAvatarMap();
     openNoteIdRef.current = null;
     detailReqRef.current += 1;
     listReqRef.current += 1;
@@ -1354,6 +1360,23 @@ export function useWorkspace() {
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [token]);
+
+  // Faces are read once per credential, beside the list: every surface draws them from the map.
+  useEffect(() => {
+    if (publicShareRoute) return;
+    if (!token) {
+      clearAvatarMap();
+      return;
+    }
+    let alive = true;
+    void loadAvatars(token).then((ok) => {
+      // A failed read leaves the deterministic faces in place — never a broken screen.
+      if (!alive || ok) return;
+    });
+    return () => {
+      alive = false;
+    };
+  }, [token, publicShareRoute]);
 
   // Comments follow the open note (by id, so a version reload does not refetch needlessly).
   const detailId = detail?.id ?? null;
@@ -2648,6 +2671,12 @@ export function useWorkspace() {
     [actorKinds],
   );
 
+  // Who the avatar modal offers: this person first, then everyone who has written here.
+  const avatarActors = useMemo(
+    () => avatarActorList(myName, myRole, actorOptions),
+    [myName, myRole, actorOptions],
+  );
+
   // What the shell reads: the screen's state, its handlers, and the derived values it draws.
   const readOnly = demoMode || myRole === "read";
   return { locale, setLocale, t, theme, setTheme, themeMenuOpen, setThemeMenuOpen, accountMenuOpen,
@@ -2667,7 +2696,7 @@ export function useWorkspace() {
     setOutlineWidth, mainRef, searchRef, insightMd, insightVersion, insightUpdatedAt, insightLoading, copied, setCopied, deleteOpen, setDeleteOpen,
     editing, setEditing, editSaving, editError, setEditError, editConflict,
     setEditConflict, wikiPreview, setWikiPreview, statsOpen, setStatsOpen, statsRows, statsLoading, importOpen, setImportOpen,
-    myRole, myName, inviteOpen, setInviteOpen, inviteKind, setInviteKind, inviteName, setInviteName, inviteRole, setInviteRole,
+    myRole, myName, avatarsOpen, setAvatarsOpen, avatarActors, inviteOpen, setInviteOpen, inviteKind, setInviteKind, inviteName, setInviteName, inviteRole, setInviteRole,
     inviteBusy, inviteMsg, setInviteMsg, inviteOutput, setInviteOutput, inviteShare, setInviteShare, tokens, tokensLoading, tokensError, trashOpen,
     setTrashOpen, trashRows, trashBusy, historyOpen, setHistoryOpen, historyRows, historyCurrent, historyPick,
     setHistoryPick, historyBusy, comments, commentsLoading, commentsError, commentDraft, setCommentDraft,

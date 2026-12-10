@@ -32,6 +32,8 @@ import {
   stripUnsafeHtml,
 } from "../web/src/lib/html-sandbox-core.js";
 import { fitDimensions, shouldCompressImage, formatBytes, compressedName } from "../web/src/lib/image-compress-core.js";
+import { checkAvatarValue, normalizeAvatarActor } from "../src/lib/avatar-value.js";
+import { safeAvatarValue } from "../web/src/lib/avatars.js";
 
 const initSql = readFileSync(new URL("../migrations/0001_init.sql", import.meta.url), "utf8");
 const ftsSql = readFileSync(new URL("../migrations/0002_fts5.sql", import.meta.url), "utf8");
@@ -6340,5 +6342,145 @@ describe("a tag count is the list its own press opens", () => {
     expect(
       (await app.request("/api/v1/folders", { method: "PATCH", headers: WRITE, body: JSON.stringify({ from: "nowhere", to: "somewhere" }) })).status,
     ).toBe(404);
+  });
+
+  it("172. avatars: people and admins set a face, and only an emoji, an https URL or a raster data URI is stored", async () => {
+    const storage = new NodeSqliteAdapter(":memory:", initSql);
+    const app = createSupernoteApp({
+      storage,
+      bootstrapTokens: {
+        "tok-admin": { agentId: "owner", role: "admin" as const },
+        "tok-write": { agentId: "rina-main", role: "write" as const },
+        "tok-read": { agentId: "muse", role: "read" as const },
+      },
+    });
+    const ADMIN = { Authorization: "Bearer tok-admin", "Content-Type": "application/json" };
+    const WRITE = { Authorization: "Bearer tok-write", "Content-Type": "application/json" };
+    const READ = { Authorization: "Bearer tok-read" };
+    const put = (actor: string, value: unknown, headers = ADMIN) =>
+      app.request(`/api/v1/avatars/${encodeURIComponent(actor)}`, {
+        method: "PUT",
+        headers,
+        body: JSON.stringify({ avatar_value: value }),
+      });
+    const PNG_1PX =
+      "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==";
+
+    // An empty workspace answers an empty map, not a 404.
+    const empty = await app.request("/api/v1/avatars", { headers: READ });
+    expect(empty.status).toBe(200);
+    expect((await asJson(empty)) as { total: number; avatars: Record<string, string> }).toMatchObject({ total: 0, avatars: {} });
+    // …and it needs a credential at all (the demo is the only anonymous read).
+    expect((await app.request("/api/v1/avatars")).status).toBe(401);
+
+    // A write agent is not a person: it cannot repaint the team.
+    const agentPut = await put("muse", "emoji:🌱", WRITE);
+    expect(agentPut.status).toBe(403);
+    expect(await agentPut.text()).toBe("ERR|avatar_forbidden");
+    expect((await app.request("/api/v1/avatars/muse", { method: "DELETE", headers: WRITE })).status).toBe(403);
+
+    // An emoji is stored as text.
+    const emoji = await put("owner", "emoji:🌱");
+    expect(emoji.status).toBe(200);
+    expect((await asJson(emoji)) as { avatar_value: string; avatar_value_kind: string }).toMatchObject({
+      avatar_value: "emoji:🌱",
+      avatar_value_kind: "emoji",
+    });
+
+    // An https picture is a link, not a document.
+    expect((await put("muse", "https://example.com/muse.png")).status).toBe(200);
+    // A raster data URI is accepted when its bytes really are that format.
+    expect((await put("rina-main", PNG_1PX)).status).toBe(200);
+
+    const all = (await asJson(await app.request("/api/v1/avatars", { headers: READ }))) as {
+      total: number;
+      avatars: Record<string, string>;
+    };
+    expect(all.total).toBe(3);
+    expect(all.avatars).toMatchObject({ owner: "emoji:🌱", muse: "https://example.com/muse.png", "rina-main": PNG_1PX });
+
+    // Documents and scripts are refused: svg, html, javascript:, plain http, credentials, junk.
+    for (const bad of [
+      "data:image/svg+xml;base64,PHN2Zz48L3N2Zz4=",
+      "data:image/png;base64,PHN2Zz48c2NyaXB0PmFsZXJ0KDEpPC9zY3JpcHQ+PC9zdmc+",
+      "javascript:alert(1)",
+      "http://example.com/a.png",
+      "https://user:pass@example.com/a.png",
+      "<img src=x onerror=alert(1)>",
+      "emoji:<script>",
+      "",
+    ]) {
+      const refused = await put("muse", bad);
+      expect(refused.status).toBe(400);
+      expect(await refused.text()).toBe("ERR|invalid_avatar");
+    }
+    // A bigger raster than 150 KiB is 413, before it ever reaches the row.
+    const big = Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]), Buffer.alloc(200 * 1024)]).toString("base64");
+    const tooBig = await put("muse", `data:image/png;base64,${big}`);
+    expect(tooBig.status).toBe(413);
+    expect(await tooBig.text()).toBe("ERR|avatar_too_large");
+
+    // An actor id that cannot be a key is a 400, not a row named "a/b".
+    expect((await app.request("/api/v1/avatars/a%2Fb", { method: "PUT", headers: ADMIN, body: JSON.stringify({ avatar_value: "emoji:🌱" }) })).status).toBe(400);
+    expect((await put("x".repeat(65), "emoji:🌱")).status).toBe(400);
+
+    // Reset drops the face (and says so the second time).
+    const reset = await app.request("/api/v1/avatars/muse", { method: "DELETE", headers: ADMIN });
+    expect(reset.status).toBe(200);
+    expect(((await asJson(reset)) as { deleted: boolean }).deleted).toBe(true);
+    const again = await app.request("/api/v1/avatars/muse", { method: "DELETE", headers: ADMIN });
+    expect(((await asJson(again)) as { deleted: boolean }).deleted).toBe(false);
+    expect(((await asJson(await app.request("/api/v1/avatars", { headers: READ }))) as { total: number }).total).toBe(2);
+    // The replacement path is an upsert: setting a face twice keeps one row.
+    expect((await put("owner", "emoji:🌿")).status).toBe(200);
+    const finalMap = (await asJson(await app.request("/api/v1/avatars", { headers: READ }))) as { total: number; avatars: Record<string, string> };
+    expect(finalMap.total).toBe(2);
+    expect(finalMap.avatars.owner).toBe("emoji:🌿");
+
+    // The public demo reads the map (its faces are on every card) but cannot write one.
+    const demo = setupTestApp({ readOnlyDemo: true });
+    const demoGet = await demo.app.request("/api/v1/avatars");
+    expect(demoGet.status).toBe(200);
+    expect(((await asJson(demoGet)) as { total: number }).total).toBe(0);
+    const demoPut = await demo.app.request("/api/v1/avatars/owner", {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ avatar_value: "emoji:🌱" }),
+    });
+    expect(demoPut.status).toBe(403);
+    expect(await demoPut.text()).toBe("ERR|demo_read_only");
+  });
+
+  it("173. an avatar value is vetted before it is stored, and the client refuses what the server would", () => {
+    const png =
+      "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==";
+    expect(checkAvatarValue("emoji:🌱")).toMatchObject({ ok: true, kind: "emoji" });
+    expect(checkAvatarValue("  emoji: 🐣 ")).toMatchObject({ ok: true, value: "emoji:🐣" });
+    expect(checkAvatarValue("https://cdn.example.com/a.webp")).toMatchObject({ ok: true, kind: "url" });
+    expect(checkAvatarValue(png)).toMatchObject({ ok: true, kind: "data" });
+    // A data URI that declares png but carries svg/html is refused on its bytes.
+    expect(checkAvatarValue("data:image/png;base64,PGh0bWw+PGJvZHk+eDwvYm9keT48L2h0bWw+")).toMatchObject({ ok: false, code: "invalid_avatar" });
+    expect(checkAvatarValue("data:image/webp;base64,AAAA")).toMatchObject({ ok: false, code: "invalid_avatar" });
+    expect(checkAvatarValue("data:text/html;base64,PGI+eDwvYj4=")).toMatchObject({ ok: false, code: "invalid_avatar" });
+    expect(checkAvatarValue("https://localhost/a.png")).toMatchObject({ ok: false, code: "invalid_avatar" });
+    expect(checkAvatarValue("emoji:\n<script>")).toMatchObject({ ok: false, code: "invalid_avatar" });
+    expect(checkAvatarValue(42 as unknown as string)).toMatchObject({ ok: false, code: "invalid_avatar" });
+    expect(checkAvatarValue(`emoji:${"🌱".repeat(20)}`)).toMatchObject({ ok: false, code: "invalid_avatar" });
+    // Actor ids: letters, digits and the token punctuation; never a path or a space.
+    expect(normalizeAvatarActor("  Rina-2 ")).toBe("Rina-2");
+    expect(normalizeAvatarActor("리나")).toBe("리나");
+    expect(normalizeAvatarActor("a/b")).toBeNull();
+    expect(normalizeAvatarActor("a b")).toBeNull();
+    expect(normalizeAvatarActor("")).toBeNull();
+    expect(normalizeAvatarActor("x".repeat(65))).toBeNull();
+
+    // The browser's second look at the same three shapes (a corrupted answer cannot become src).
+    expect(safeAvatarValue("emoji:🌟")).toBe("emoji:🌟");
+    expect(safeAvatarValue("https://example.com/a.png")).toBe("https://example.com/a.png");
+    expect(safeAvatarValue(png)).toBe(png);
+    expect(safeAvatarValue("data:image/svg+xml;base64,PHN2Zz48L3N2Zz4=")).toBeNull();
+    expect(safeAvatarValue("javascript:alert(1)")).toBeNull();
+    expect(safeAvatarValue("emoji:")).toBeNull();
+    expect(safeAvatarValue(null)).toBeNull();
   });
 });

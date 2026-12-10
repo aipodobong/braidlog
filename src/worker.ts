@@ -3,7 +3,7 @@ import { aiAnswerText, normalizeInsightText } from "./lib/insight-text.js";
 import type { AiAdapter } from "./storage/adapter.js";
 import { R2BlobAdapter } from "./storage/blob-adapter.js";
 import { CloudflareVectorAdapter, D1StorageAdapter } from "./storage/d1-adapter.js";
-import { GUARDRAIL_COLUMNS, FOLDER_DDL, HUMAN_AUTH_DDL, MENTIONS_DDL, SHARE_DDL } from "./storage/schema.js";
+import { AVATAR_DDL, GUARDRAIL_COLUMNS, FOLDER_DDL, HUMAN_AUTH_DDL, MENTIONS_DDL, SHARE_DDL } from "./storage/schema.js";
 
 export interface Env {
   DB: D1Database;
@@ -177,7 +177,7 @@ let extraSchemaReady: Promise<void> | null = null;
 function ensureHumanSchema(db: D1Database): Promise<void> {
   if (!extraSchemaReady) {
     extraSchemaReady = db
-      .batch([...HUMAN_AUTH_DDL, ...SHARE_DDL, ...FOLDER_DDL].map((sql) => db.prepare(sql)))
+      .batch([...HUMAN_AUTH_DDL, ...SHARE_DDL, ...FOLDER_DDL, ...AVATAR_DDL].map((sql) => db.prepare(sql)))
       .then(() => undefined)
       .catch((err) => {
         // Let the next request try again instead of caching a failure forever.

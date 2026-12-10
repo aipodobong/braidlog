@@ -1,5 +1,5 @@
 import type { SqlParam, StatementSpec, StorageAdapter } from "./adapter.js";
-import { GUARDRAIL_COLUMNS, MENTIONS_DDL } from "./schema.js";
+import { AVATAR_DDL, GUARDRAIL_COLUMNS, MENTIONS_DDL } from "./schema.js";
 
 /**
  * A third `StorageAdapter`: the same SQL runs on Turso/libsql (a hosted SQLite) instead of D1 or
@@ -194,4 +194,5 @@ export async function applyLibsqlSchema(adapter: LibsqlStorageAdapter, ...script
     }
   }
   for (const sql of MENTIONS_DDL) await adapter.execute(sql).catch(() => undefined);
+  for (const sql of AVATAR_DDL) await adapter.execute(sql).catch(() => undefined);
 }

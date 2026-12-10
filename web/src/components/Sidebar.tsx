@@ -30,6 +30,7 @@ import {
   Pencil,
   Pin,
   Plus,
+  Smile,
   Trash2,
   Upload,
   UserPlus,
@@ -82,6 +83,8 @@ export interface SidebarProps {
   setPwCurrent: (value: string) => void;
   setPwNext: (value: string) => void;
   setPwConfirm: (value: string) => void;
+  /** Opens 아바타 설정 — the faces of the people and agents here (hidden in a read-only demo). */
+  openAvatars?: () => void;
   openInvite: () => void;
   openTrash: () => void;
   exportObsidian: () => void;
@@ -167,6 +170,7 @@ export function Sidebar({
   setPwCurrent,
   setPwNext,
   setPwConfirm,
+  openAvatars,
   openInvite,
   openTrash,
   exportObsidian,
@@ -545,6 +549,23 @@ export function Sidebar({
                       {t("account.changePassword")}
                     </span>
                   </button>
+
+                  {openAvatars && !readOnly && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setAccountMenuOpen(false);
+                        setAccountSub("none");
+                        openAvatars();
+                      }}
+                      className="flex h-10 items-center justify-between rounded-xl px-3 hover:bg-white/5"
+                    >
+                      <span className="flex items-center gap-2.5">
+                        <Smile className="size-4 opacity-75" />
+                        {t("avatar.settings")}
+                      </span>
+                    </button>
+                  )}
 
                   <button
                     type="button"
@@ -988,7 +1009,7 @@ export function Sidebar({
           <div className="mb-1 px-1 text-xs font-semibold uppercase tracking-wider" style={{ color: "var(--muted)" }}>
             {t("sidebar.tagSection")}
           </div>
-          <div className="flex flex-col gap-0.5 md:gap-0">
+          <div className="flex flex-col gap-0">
             <button
               type="button"
               aria-pressed={tagFilter === null}
@@ -1001,7 +1022,7 @@ export function Sidebar({
                 void loadList(undefined, { tag: null });
                 onClose?.();
               }}
-              className={`flex min-h-11 items-center gap-2 rounded-lg px-2 py-1 text-left text-[12.5px] md:min-h-6 md:py-0 ${
+              className={`flex min-h-7 items-center gap-2 rounded-lg px-2 py-0.5 text-left text-[12px] md:min-h-5 md:h-5 md:py-0 md:text-[11.5px] md:leading-tight ${
                 tagFilter === null ? "stitch-accent-soft" : "hover:opacity-80"
               }`}
             >
@@ -1021,7 +1042,7 @@ export function Sidebar({
                   toggleTag(tag);
                   onClose?.();
                 }}
-                className={`flex min-h-11 items-center gap-2 rounded-lg py-1 pl-4 pr-2 text-left text-[12.5px] md:min-h-6 md:py-0 ${
+                className={`flex min-h-7 items-center gap-2 rounded-lg py-0.5 pl-4 pr-2 text-left text-[12px] md:min-h-5 md:h-5 md:py-0 md:text-[11.5px] md:leading-tight ${
                   tagFilter === tag ? "stitch-accent-soft" : "hover:opacity-80"
                 }`}
               >
@@ -1032,7 +1053,7 @@ export function Sidebar({
                 />
                 <span className="truncate">{tag}</span>
                 {(tagCounts.get(tag) ?? 0) > 0 && (
-                  <span className="stitch-tabular ml-auto shrink-0 text-[12px]" style={{ color: "var(--muted)" }}>
+                  <span className="stitch-tabular ml-auto shrink-0 text-[11px] md:text-[10.5px]" style={{ color: "var(--muted)" }}>
                     {tagCounts.get(tag)}
                   </span>
                 )}

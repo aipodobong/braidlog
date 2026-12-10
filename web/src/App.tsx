@@ -31,6 +31,10 @@ const GraphView = lazy(() => import("./lib/graph-view").then((m) => ({ default: 
 const LoginPanel = lazy(() => import("./components/LoginPanel").then((m) => ({ default: m.LoginPanel })));
 // Stats is a screen of its own (a lazy chunk), not a dialog: the sidebar stays live while it is open.
 const StatsView = lazy(() => import("./components/StatsView").then((m) => ({ default: m.StatsView })));
+// 아바타 설정 is its own chunk: a reader who never changes a face never downloads the crop UI.
+const AvatarSettingsModal = lazy(() =>
+  import("./components/AvatarSettingsModal").then((m) => ({ default: m.AvatarSettingsModal })),
+);
 
 function PaneSkeleton({ label }: { label: string }) {
   return (
@@ -86,7 +90,7 @@ export function App() {
     setOutlineWidth, mainRef, searchRef, insightMd, insightVersion, insightUpdatedAt, insightLoading, copied, setCopied, deleteOpen, setDeleteOpen,
     editing, setEditing, editSaving, editError, setEditError, editConflict,
     setEditConflict, wikiPreview, setWikiPreview, statsOpen, setStatsOpen, statsRows, statsLoading, importOpen, setImportOpen,
-    myRole, myName, inviteOpen, setInviteOpen, inviteKind, setInviteKind, inviteName, setInviteName, inviteRole, setInviteRole,
+    myRole, myName, avatarsOpen, setAvatarsOpen, avatarActors, inviteOpen, setInviteOpen, inviteKind, setInviteKind, inviteName, setInviteName, inviteRole, setInviteRole,
     inviteBusy, inviteMsg, setInviteMsg, inviteOutput, setInviteOutput, inviteShare, setInviteShare, tokens, tokensLoading, tokensError, trashOpen,
     setTrashOpen, trashRows, trashBusy, historyOpen, setHistoryOpen, historyRows, historyCurrent, historyPick,
     setHistoryPick, historyBusy, comments, commentsLoading, commentsError, commentDraft, setCommentDraft,
@@ -186,6 +190,7 @@ export function App() {
           setPwCurrent={setPwCurrent}
           setPwNext={setPwNext}
           setPwConfirm={setPwConfirm}
+          openAvatars={() => setAvatarsOpen(true)}
           openInvite={openInvite}
           openTrash={openTrash}
           exportObsidian={exportObsidian}
@@ -320,6 +325,7 @@ export function App() {
               setPwCurrent={setPwCurrent}
               setPwNext={setPwNext}
               setPwConfirm={setPwConfirm}
+              openAvatars={() => setAvatarsOpen(true)}
               openInvite={openInvite}
               openTrash={openTrash}
               exportObsidian={exportObsidian}
@@ -785,6 +791,19 @@ export function App() {
               retry: t("common.retry"),
             }}
             onClose={() => setDocPreview(null)}
+          />
+        </Suspense>
+      )}
+
+      {avatarsOpen && (
+        <Suspense fallback={null}>
+          <AvatarSettingsModal
+            open={avatarsOpen}
+            onClose={() => setAvatarsOpen(false)}
+            t={t}
+            locale={locale}
+            token={token}
+            actors={avatarActors}
           />
         </Suspense>
       )}

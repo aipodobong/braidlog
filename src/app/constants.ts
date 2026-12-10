@@ -50,6 +50,7 @@ const DEMO_PUBLIC_READ_PATHS: RegExp[] = [
   /^\/api(?:\/v1)?\/folders$/,
   /^\/api(?:\/v1)?\/tags$/,
   /^\/api(?:\/v1)?\/activity$/,
+  /^\/api(?:\/v1)?\/avatars$/,
   /^\/api(?:\/v1)?\/pages\/[^/]+$/,
   /^\/api(?:\/v1)?\/pages\/[^/]+\/history$/,
   /^\/api(?:\/v1)?\/pages\/[^/]+\/comments$/,

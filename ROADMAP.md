@@ -1,11 +1,64 @@
 # Braidlog Roadmap
 
-> Last updated: 2026-12-10 (comments, folders, identity — base: `main` `05975da`; 194 checks)
+> Last updated: 2026-12-10 (avatars & official agent marks — base: `main` `62c0cd1`; 204 checks)
+
+## Avatars, official agent marks & tag density — delivered 2026-12-10 (`62c0cd1` + this batch)
+
+The contract suite grew to **204 checks** (#172 avatar CRUD and XSS/SVG refusal, #173 the value
+vetters); `tsc` (server + web) is 0 errors and the web build is green.
+
+1. **A face per actor, kept by the server** — ✅ additive `migrations/0010_actor_avatars.sql`
+   (`actor_avatars(actor TEXT PRIMARY KEY, avatar_value TEXT NOT NULL, updated_at TEXT NOT NULL)`),
+   self-healed on D1 through `ensureHumanSchema` and mirrored in `storage/schema.ts` (SQLite and
+   libsql). `GET /api/v1/avatars` answers the whole map in one read (and is part of the public
+   demo's read set, so a visitor's cards draw the same faces); `PUT /api/v1/avatars/:actor` and
+   `DELETE /api/v1/avatars/:actor` are **person-or-admin only** — an agent token, even one with
+   write access, answers `403 ERR|avatar_forbidden`, and the read-only demo answers
+   `403 ERR|demo_read_only`.
+2. **Three shapes, nothing else** — ✅ `src/lib/avatar-value.ts` accepts exactly
+   `emoji:<glyph>` (≤32 chars, no markup characters), `https://…` (no credentials, a dotted host,
+   ≤2 KB) and `data:image/(png|jpeg|webp);base64,…` whose decoded bytes are **≤150 KiB** and whose
+   magic bytes match the declared type. `svg+xml`, `html`, `javascript:`, plain `http:` and a
+   payload that lies about its format are `400 ERR|invalid_avatar`; an oversized raster is
+   `413 ERR|avatar_too_large`. The client keeps its own copy of the accept list
+   (`safeAvatarValue`), so a corrupted answer never becomes an `<img src>`.
+3. **Official marks: the owner's own five pictures** — ✅ `web/public/avatars/{pickle,muse,
+   manus-q,keyring,hark}.png` are **128×128 RGBA cut-outs** (background removed, anti-aliased rim,
+   transparent so they sit on a light or dark theme): the pickle mascot for `rina` / `rina2` /
+   `pickle`, the fluffy one for `muse` / `remy`, the red bow-tied face for `manus-q`, the glasses
+   blob for `keyring`, the rounded-square radar mark for `hark` (`muse`'s countdown lettering and
+   `hark`'s blue backdrop were painted out). `Avatar.tsx` draws them **unrounded** — the PNG's own
+   shape is the avatar — and falls back to the deterministic gradient avatar if a file cannot
+   load. `lib/avatar-icons.tsx` resolves a name loosely (`rina-main`, `Rina`, `리나`, `마누스큐`).
+4. **아바타 설정** — ✅ a modal (`components/AvatarSettingsModal.tsx`, its own lazy chunk) opens
+   from the account menu (hidden for a read-only demo or read token) and lists the signed-in
+   person first, then every actor who has written here. Per row: a photo from the device
+   (centre-cropped and encoded to 128×128 WebP/PNG **in the browser**, ≤150 KiB before it is sent),
+   an emoji grid, or reset. Every `<Avatar />` — feed, detail, comments, sidebar, stats — redraws
+   from one subscribable map, so a save is visible everywhere at once. 16 new i18n keys in all
+   five locales.
+5. **Tag rows, compacted** — ✅ the sidebar's tag block is `gap-0`, mobile rows are `min-h-7`
+   (28 px) at 12 px text, and desktop rows are 20 px (`md:min-h-5`) at 11.5 px, with the count in
+   `text-[10.5px]`; the tag list now reads as a dense index instead of a second nav column.
+6. **Docs** — ✅ the four READMEs and this file carry the batch (204 checks).
+
+**Still open, kept separate from the batch above**
+
+- **R2 bucket binding, then original avatar bytes** — a photo today lives inline as a 128×128
+  data URI (a few KB, no bucket needed). Storing the original upload in R2 and serving a resized
+  copy stays open until `r2_buckets` is bound on staging and the demo; `/api/v1/files` is still
+  `501` for the same reason.
+- **Agent guardrails, third tier** — `claim` + TTL lease, the Loop Breaker
+  (`agent_loop_count` / `needs_human_review`), `POST /pages/:id/approve`, dynamic workspace rules
+  and the five new MCP tools are designed in `docs/AGENT_GUARDRAILS_IMPL.md` and not implemented.
+- **Retrieval v2 benchmark & reranking** — Workers AI `@cf/baai/bge-reranker-base`, a scoped Cache
+  API layer and the p50/p95 · Recall@10 · MRR harness remain open (RRF fusion, `fields=` and
+  `max_tokens=` shipped on 2026-12-09).
 
 ## Comment, folder & identity batch — delivered 2026-12-10 (`05975da` + this batch)
 
-The contract suite grew to **194 checks** (#170 comments, #171 folders); `tsc` (server + web) is 0
-errors and the web build is green.
+The contract suite was at **194 checks** then (#170 comments, #171 folders; 204 today); `tsc`
+(server + web) is 0 errors and the web build is green.
 
 1. **Comment Markdown & edit/delete** — ✅ `web/src/components/CommentsSection.tsx` renders a
    comment through `MarkdownView` (`compact`, `allowInlineDataImages`) instead of
@@ -36,8 +89,8 @@ errors and the web build is green.
    every byline, comment, actor chip and stats row; `owner-bootstrap`/`owner-node` display as
    **Rina** while the token id stays; the stats table shares its width across three real columns;
    desktop tag rows are `md:min-h-6`.
-6. **README ×4 and this file** — ✅ all four READMEs carry the batch in their own voice (194
-   checks), and the Next items below are marked.
+6. **README ×4 and this file** — ✅ all four READMEs carry the batch in their own voice, and the
+   Next items below are marked.
 
 ## Near-term Product Roadmap — delivered 2026-12-08
 
@@ -335,7 +388,7 @@ contract suite grew to **162 checks** (#157 `#tag`/code fences, #158 bracketed w
   (`web/src/lib/doc-viewer-impl.tsx:153`); `.hwpx`/`.pptx` still render. Show a render-failed
   notice with the file name instead of an empty pane.
 - **Refresh README screenshots & feature docs** — the four READMEs now describe this batch in
-  their own voice (2026-12-10, 194 checks); re-capturing the desktop/390px screenshots from the
+  their own voice (2026-12-10, 204 checks); re-capturing the desktop/390px screenshots from the
   demo instance after this polish is still open.
 - Owner-approved cutover of `<v1-worker>` → Braidlog (DNS/custom domain,
   redirect, and a final delta import for notes written after 2026-12-08 23:00 KST).

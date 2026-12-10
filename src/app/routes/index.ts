@@ -3,6 +3,7 @@
 import type { AppContext } from "../context.js";
 import type { App, ApiPrefix } from "../types.js";
 import { registerAgentGuideRoute, registerAgentStatsRoute, registerInsightRoute, registerMcpRoute } from "./agent.js";
+import { registerAvatarRoutes } from "./avatars.js";
 import { registerCommentShareRoutes } from "./comments.js";
 import { registerChangesRoute, registerEventStreamRoutes } from "./events.js";
 import { registerFileRoutes } from "./files.js";
@@ -21,6 +22,7 @@ export function registerApiRoutes(app: App, prefix: ApiPrefix, ctx: AppContext):
   registerHealthRoute(app, prefix, ctx);
   registerIdentityRoutes(app, prefix, ctx);
   registerTokenRoutes(app, prefix, ctx);
+  registerAvatarRoutes(app, prefix, ctx);
   registerLibraryRoutes(app, prefix, ctx);
   registerCommentShareRoutes(app, prefix, ctx);
   registerFileRoutes(app, prefix, ctx);

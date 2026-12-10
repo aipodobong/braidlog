@@ -50,6 +50,18 @@ export const FOLDER_DDL: string[] = [
 ];
 
 /**
+ * Faces for actors (`migrations/0010_actor_avatars.sql`).
+ *
+ * Same additive, self-healing shape as the folder table above: one row per actor, the value
+ * already vetted by `src/lib/avatar-value.ts`. A workspace that never set a face has no rows and
+ * every avatar stays the deterministic picture it always was.
+ */
+export const AVATAR_DDL: string[] = [
+  `CREATE TABLE IF NOT EXISTS actor_avatars (
+     actor TEXT PRIMARY KEY, avatar_value TEXT NOT NULL, updated_at TEXT NOT NULL)`,
+];
+
+/**
  * The @mention inbox from `migrations/0008_agent_guardrails.sql`. Every statement is
  * `IF NOT EXISTS` so the Worker can hand it to D1 on demand (see `ensureGuardrailSchema`)
  * and a database that already ran the migration pays nothing.
@@ -159,6 +171,8 @@ export function ensureCollabSchema(db: DatabaseSync): void {
       ...SHARE_DDL,
       // 0009 (folders that exist without a note).
       ...FOLDER_DDL,
+      // 0010 (actor faces).
+      ...AVATAR_DDL,
       // 0008 (agent guardrails: mentions inbox).
       ...MENTIONS_DDL,
     ].join(";\n") + ";",
