@@ -44,6 +44,11 @@ vetters); `tsc` (server + web) is 0 errors and the web build is green.
 
 **Still open, kept separate from the batch above**
 
+- **Sidebar actor chip alignment & borderless design** — remove the `rounded-full border` pill
+  outline on `Sidebar.tsx` actor filter chips (switch to borderless `rounded-lg` +
+  `stitch-accent-soft` / subtle hover matching folders and tags), fix `<Avatar />` + label
+  vertical/horizontal centering with `inline-flex items-center gap-1.5`, and tight-crop/center
+  the 5 official avatar PNGs to their opaque bounding boxes.
 - **R2 bucket binding, then original avatar bytes** — a photo today lives inline as a 128×128
   data URI (a few KB, no bucket needed). Storing the original upload in R2 and serving a resized
   copy stays open until `r2_buckets` is bound on staging and the demo; `/api/v1/files` is still
