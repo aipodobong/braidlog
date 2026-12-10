@@ -250,6 +250,10 @@ contract suite grew to **162 checks** (#157 `#tag`/code fences, #158 bracketed w
 
 ## Next
 
+- **Comment edit & delete (design-system aligned)** — add `PATCH /api/v1/comments/:id` and
+  `DELETE /api/v1/comments/:id` (with author/owner permission check and soft/audit handling), and
+  expose inline edit + delete actions in `CommentsSection` using Braidlog's theme tokens,
+  confirmation dialog, and 150ms popover/motion spec.
 - **Web drag·drop & paste rich clipping (`mixmark-io/turndown` MIT + R2 upload)** — dragging or
   pasting prose and photos into the browser turns the clipboard's `text/html` into Markdown, and
   every accompanying image/attachment is stored through the existing `/api/v1/files` route into
