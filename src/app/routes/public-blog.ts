@@ -39,8 +39,13 @@ export function registerPublicBlogRoutes(app: App, prefix: ApiPrefix, ctx: AppCo
     try {
       if (typeof (deps.storage as any)?.prepare === "function") {
         ensurePublicBlogSchema(deps.storage as any);
-      } else if (typeof ensureExtraTables === "function") {
-        await ensureExtraTables();
+      } else {
+        if (typeof ensureExtraTables === "function") {
+          await ensureExtraTables();
+        }
+        for (const stmt of BLOG_DDL) {
+          if (stmt.trim()) await deps.storage.execute(stmt);
+        }
       }
       return null;
     } catch {
