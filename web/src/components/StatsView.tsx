@@ -41,7 +41,7 @@ export function StatsView({ t, locale, rows, error, loading, onRefresh, onBack }
   const totalBytes = rows.reduce((sum, row) => sum + (Number(row.res_bytes) || 0), 0);
 
   return (
-    <section className="flex w-full flex-col gap-3" aria-label={t("stats.title")}>
+    <section className="mx-auto flex w-full max-w-2xl flex-col gap-3 px-3 sm:px-0" aria-label={t("stats.title")}>
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="flex min-w-0 items-center gap-2">
           <BarChart3 className="size-[18px] shrink-0 opacity-70" aria-hidden="true" />
@@ -78,7 +78,7 @@ export function StatsView({ t, locale, rows, error, loading, onRefresh, onBack }
         ].map((stat, index) => (
           <div
             key={stat.label}
-            className="flex flex-col items-center justify-center gap-0.5 px-2 py-2.5"
+            className="flex flex-col items-center justify-center gap-0.5 px-2 py-2.5 md:py-2"
             style={index > 0 ? { borderLeft: "1px solid var(--border)" } : undefined}
           >
             <span className="stitch-tabular text-[17px] font-bold leading-none">{stat.value}</span>
@@ -97,7 +97,7 @@ export function StatsView({ t, locale, rows, error, loading, onRefresh, onBack }
 
       <div className="w-full overflow-hidden rounded-xl border" style={{ borderColor: "var(--border)", backgroundColor: "var(--surface)" }}>
         <div
-          className="grid w-full grid-cols-[minmax(0,2fr)_minmax(5.5rem,1fr)_minmax(6.5rem,1fr)] gap-2 border-b px-3 py-2 text-[11px] font-semibold uppercase tracking-wider"
+          className="grid w-full grid-cols-[minmax(0,1fr)_5.5rem_6rem] gap-2 border-b px-3 py-2 text-[11px] font-semibold uppercase tracking-wider md:py-1.5"
           style={{ borderColor: "var(--border)", color: "var(--muted)" }}
         >
           <span className="truncate">{t("stats.agents")}</span>
@@ -111,7 +111,7 @@ export function StatsView({ t, locale, rows, error, loading, onRefresh, onBack }
         ) : (
           <ul className="divide-y" style={{ borderColor: "var(--border)" }}>
             {rows.map((row) => (
-              <li key={row.agent_id} className="grid w-full grid-cols-[minmax(0,2fr)_minmax(5.5rem,1fr)_minmax(6.5rem,1fr)] items-center gap-2 px-3 py-2 text-[12.5px]">
+              <li key={row.agent_id} className="grid w-full grid-cols-[minmax(0,1fr)_5.5rem_6rem] items-center gap-2 px-3 py-2 text-[12.5px] md:min-h-8 md:py-1 md:text-[12px]">
                 <span className="flex min-w-0 items-center gap-1.5">
                   <Avatar name={row.agent_id} kind="agent" size={16} />
                   <span className="truncate">{actorName(row.agent_id)}</span>

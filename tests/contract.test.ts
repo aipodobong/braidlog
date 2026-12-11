@@ -2731,10 +2731,10 @@ describe("Batch 2 organisation, activity and audit fixes", () => {
     expect(normalizeFolder("x".repeat(201))).toBeNull();
     expect(normalizeFolder("a/".repeat(120) + "b")).toBeNull();
 
-    expect(fitDimensions(4000, 3000)).toEqual({ width: 1280, height: 960 });
+    expect(fitDimensions(4000, 3000)).toEqual({ width: 2048, height: 1536 });
     expect(fitDimensions(800, 600)).toEqual({ width: 800, height: 600 });
     expect(fitDimensions(0, 0)).toEqual({ width: 0, height: 0 });
-    expect(fitDimensions(3000, 4000)).toEqual({ width: 960, height: 1280 });
+    expect(fitDimensions(3000, 4000)).toEqual({ width: 1536, height: 2048 });
 
     expect(shouldCompressImage({ type: "image/jpeg", size: 2_400_000 })).toBe(true);
     expect(shouldCompressImage({ type: "image/png", size: 2_400_000 })).toBe(true);
@@ -6127,11 +6127,11 @@ describe("a tag count is the list its own press opens", () => {
     // Korean, structured, and honest about its own shape: no English debugging footer.
     expect(out.summary).toContain("### 핵심 요약");
     expect(out.summary).toContain("### 주요 포인트");
-    expect(out.summary).toContain("### 다음 액션");
+    expect(out.summary).not.toContain("### 다음 액션");
     expect(out.summary).toContain("- 심각도 요약");
     expect(out.summary).not.toContain("local rule-based");
-    // The note names no next action, and the section says so instead of guessing one.
-    expect(out.summary).toContain("- 적혀 있는 다음 작업이 없습니다.");
+    // The note names no next action, so the section is omitted instead of printing placeholder text.
+    expect(out.summary).not.toContain("적혀 있는 다음 작업이 없습니다.");
 
     // An unticked checkbox is the one honest "next action" signal, and a ticked one is not.
     const todo = await ask("# 배포\n\n본문입니다.\n\n- [ ] 내일 스테이징에 올리기\n- [x] 이미 끝낸 일");

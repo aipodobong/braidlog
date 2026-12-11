@@ -114,6 +114,7 @@ export interface SidebarProps {
   ) => void;
   applyScope: (next: ViewScope) => void;
   openStats: () => void;
+  goHome: () => void;
   /** Opens the viewer-test page in the shell (a route, but reached without a page reload). */
   openViewerTest?: () => void;
   /** Leaving the stats screen when another list is chosen (it is a screen, not a modal). */
@@ -139,7 +140,10 @@ export interface SidebarProps {
     create: (folder: string) => Promise<boolean>;
     rename: (from: string, to: string) => Promise<boolean>;
     remove: (path: string, mode: "parent" | "root") => Promise<boolean>;
+    moveUncategorized: (to: string) => Promise<boolean>;
   };
+  hideEmptyUncategorized?: boolean;
+  onToggleHideEmptyUncategorized?: () => void;
 
   actorOptions: Array<{ name: string; kind: "human" | "agent" }>;
   actorFilter: string | null;
@@ -196,6 +200,7 @@ export function Sidebar({
   loadList,
   applyScope,
   openStats,
+  goHome,
   statsOpen,
   openViewerTest,
   setStatsOpen,
@@ -211,6 +216,8 @@ export function Sidebar({
   dragMemoId,
   readOnly,
   folderActions,
+  hideEmptyUncategorized,
+  onToggleHideEmptyUncategorized,
   actorOptions,
   actorFilter,
   selectActor,
@@ -247,6 +254,9 @@ export function Sidebar({
   const [renamingPath, setRenamingPath] = useState<string | null>(null);
   const [renameDraft, setRenameDraft] = useState("");
   const [deletingPath, setDeletingPath] = useState<string | null>(null);
+  const [uncatMenuOpen, setUncatMenuOpen] = useState(false);
+  const [uncatMoveOpen, setUncatMoveOpen] = useState(false);
+  const [uncatTarget, setUncatTarget] = useState("");
   const [folderBusy, setFolderBusy] = useState(false);
 
   const submitAdd = async () => {
@@ -281,6 +291,23 @@ export function Sidebar({
     setFolderBusy(false);
     if (ok) setDeletingPath(null);
   };
+
+  const submitMoveUncategorized = async () => {
+    if (!folderActions || folderBusy) return;
+    const target = uncatTarget.trim();
+    if (!target) return;
+    setFolderBusy(true);
+    const ok = await folderActions.moveUncategorized(target);
+    setFolderBusy(false);
+    if (ok) {
+      setUncatMoveOpen(false);
+      setUncatTarget("");
+    }
+  };
+
+  const uncategorizedCount = folderChildren.counts.get("")?.count ?? 0;
+  const showUncategorized = !(hideEmptyUncategorized && foldersLoaded && uncategorizedCount === 0);
+  const realFolders = folderPaths.filter(Boolean);
 
   const renderFolderNodes = (parent: string, depth: number, onClose?: () => void): ReactNode =>
     (folderChildren.children.get(parent) ?? []).map((path) => {
@@ -463,46 +490,74 @@ export function Sidebar({
   return (
     <div className="flex h-full min-h-0 flex-col">
       <div className="shrink-0">
-        <div className="mb-2 flex items-center gap-2 px-2">
-          <img src="/logo.png" alt="" width={24} height={24} className="size-6 shrink-0 rounded-md" />
-          <span className="text-[13px] font-bold tracking-wide">{t("app.title")}</span>
-        </div>
-        <div className="relative mb-2.5 flex items-center justify-between gap-2 px-1">
-          <button
-            type="button"
-            aria-expanded={accountMenuOpen}
-            onClick={() => {
-              setAccountMenuOpen((v) => !v);
-              setAccountSub("none");
-            }}
-            className="flex min-w-0 items-center gap-2.5 rounded-xl px-1.5 py-1 text-left transition-colors hover:bg-white/5"
-          >
-            <span
-              className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full text-[12px] font-bold"
-              aria-hidden="true"
+        <div className="relative mb-2.5 md:mb-2">
+          <div className="flex items-center justify-between gap-1.5 px-1">
+            <a
+              href="/"
+              onClick={(e) => {
+                if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
+                e.preventDefault();
+                goHome();
+                onClose?.();
+              }}
+              className="flex min-w-0 items-center gap-2 rounded-lg px-1 py-1 text-left transition-colors hover:bg-[var(--surface-2)]"
             >
-              <Avatar name={myActorId ?? myName ?? t("sidebar.owner")} kind="human" size={32} />
-            </span>
-            <span className="flex min-w-0 flex-col leading-tight">
-              <span className="flex items-center gap-1 text-[13px] font-bold tracking-wide">
-                {myName ? actorName(myName) : t("sidebar.owner")}
-                <ChevronDown className={`size-3.5 opacity-60 transition-transform ${accountMenuOpen ? "rotate-180" : ""}`} />
-              </span>
-              <span className="truncate text-xs" style={{ color: "var(--muted)" }}>
-                {myRole ? roleLabel(myRole, t) : t("app.subtitle")}
-              </span>
-            </span>
-          </button>
-          {onClose && (
+              <img src="/logo.png" alt="" width={24} height={24} className="size-6 shrink-0 object-contain" />
+              <span className="truncate text-[13px] font-bold tracking-wide">{t("app.title")}</span>
+            </a>
             <button
               type="button"
-              aria-label={t("menu.close")}
-              onClick={onClose}
-              className="stitch-btn h-9 w-9 hover:opacity-80"
+              aria-expanded={accountMenuOpen}
+              onClick={() => {
+                setAccountMenuOpen((v) => !v);
+                setAccountSub("none");
+              }}
+              className="hidden min-w-0 max-w-[54%] shrink items-center gap-1.5 rounded-lg px-1.5 py-1 text-left transition-colors hover:bg-[var(--surface-2)] md:inline-flex"
             >
-              <X className="size-5" />
+              <Avatar name={myActorId ?? myName ?? t("sidebar.owner")} kind="human" size={20} />
+              <span className="truncate text-[12px] font-semibold">
+                {myName ? actorName(myName) : myActorId ? actorName(myActorId) : t("sidebar.owner")}
+              </span>
+              <ChevronDown className={`size-3.5 shrink-0 opacity-60 transition-transform ${accountMenuOpen ? "rotate-180" : ""}`} />
             </button>
-          )}
+            {onClose && (
+              <button
+                type="button"
+                aria-label={t("menu.close")}
+                onClick={onClose}
+                className="stitch-btn h-9 w-9 shrink-0 hover:opacity-80 md:hidden"
+              >
+                <X className="size-5" />
+              </button>
+            )}
+          </div>
+          <div className="mt-1.5 flex items-center justify-between gap-2 px-1 md:hidden">
+            <button
+              type="button"
+              aria-expanded={accountMenuOpen}
+              onClick={() => {
+                setAccountMenuOpen((v) => !v);
+                setAccountSub("none");
+              }}
+              className="flex min-w-0 flex-1 items-center gap-2.5 rounded-xl px-1.5 py-1 text-left transition-colors hover:bg-white/5"
+            >
+              <span
+                className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full text-[12px] font-bold"
+                aria-hidden="true"
+              >
+                <Avatar name={myActorId ?? myName ?? t("sidebar.owner")} kind="human" size={32} />
+              </span>
+              <span className="flex min-w-0 flex-col leading-tight">
+                <span className="flex items-center gap-1 text-[13px] font-bold tracking-wide">
+                  {myName ? actorName(myName) : myActorId ? actorName(myActorId) : t("sidebar.owner")}
+                  <ChevronDown className={`size-3.5 opacity-60 transition-transform ${accountMenuOpen ? "rotate-180" : ""}`} />
+                </span>
+                <span className="truncate text-xs" style={{ color: "var(--muted)" }}>
+                  {myRole ? roleLabel(myRole, t) : t("app.subtitle")}
+                </span>
+              </span>
+            </button>
+          </div>
 
           {accountMenuOpen && (
             <>
@@ -526,7 +581,7 @@ export function Sidebar({
                     <Avatar name={myActorId ?? myName ?? t("sidebar.owner")} kind="human" size={40} />
                   </span>
                   <div className="min-w-0">
-                    <div className="truncate text-sm font-bold">{myName ? actorName(myName) : t("sidebar.owner")}</div>
+                    <div className="truncate text-sm font-bold">{myName ? actorName(myName) : myActorId ? actorName(myActorId) : t("sidebar.owner")}</div>
                     <div className="truncate text-xs" style={{ color: "var(--muted)" }}>
                       {myRole ? roleLabel(myRole, t) : t("app.subtitle")}
                     </div>
@@ -840,6 +895,17 @@ export function Sidebar({
             <span>{t("sidebar.folders")}</span>
             <span className="flex items-center gap-1">
               <span className="stitch-tabular text-[12px]">{folderPaths.filter(Boolean).length}</span>
+              {hideEmptyUncategorized && foldersLoaded && uncategorizedCount === 0 && onToggleHideEmptyUncategorized && (
+                <button
+                  type="button"
+                  aria-label={t("folder.showUncategorized")}
+                  title={t("folder.showUncategorized")}
+                  onClick={onToggleHideEmptyUncategorized}
+                  className="grid size-7 place-items-center rounded-md hover:bg-white/10"
+                >
+                  <Eye className="size-3.5" />
+                </button>
+              )}
               {folderActions && !readOnly && (
                 <button
                   type="button"
@@ -937,32 +1003,156 @@ export function Sidebar({
             )}
             {/* Notes that sit in no folder are their own list: a sibling row under a hairline,
                 the same icon column as the folders, so it never reads as their parent. */}
-            <div className="my-0.5 ml-[13px] border-t" style={{ borderColor: "var(--border)" }} aria-hidden="true" />
-            <button
-              type="button"
-              aria-pressed={folderFilter === ""}
-              {...dropTargetProps("")}
-              data-drop-folder=""
-              onClick={() => {
-                selectFolder("");
-                onClose?.();
-              }}
-              className={`flex min-h-11 items-center gap-1 rounded-lg pr-1 text-left text-[12.5px] transition-colors md:min-h-8 md:py-0.5 ${
-                dropFolder === "" && dragMemoId ? "ring-1 ring-[var(--accent)]" : ""
-              } ${folderFilter === "" ? "stitch-accent-soft" : "hover:bg-white/5"}`}
-              style={{ paddingLeft: 4 }}
-            >
-              <span className="size-5 shrink-0" aria-hidden="true" />
-              <span className="flex min-w-0 flex-1 items-center gap-1.5 py-1 md:py-0.5">
-                <Folder className="size-3.5 shrink-0 opacity-70" />
-                <span className="truncate">{t("folder.uncategorized")}</span>
-                {(folderChildren.counts.get("")?.count ?? 0) > 0 && (
-                  <span className="stitch-tabular ml-auto shrink-0 pr-1 text-[12px]" style={{ color: "var(--muted)" }}>
-                    {folderChildren.counts.get("")?.count}
-                  </span>
-                )}
-              </span>
-            </button>
+            {showUncategorized && (
+              <>
+                <div className="my-0.5 ml-[13px] border-t" style={{ borderColor: "var(--border)" }} aria-hidden="true" />
+                <div className="flex flex-col">
+                  <div
+                    {...dropTargetProps("")}
+                    data-drop-folder=""
+                    className={`flex min-h-11 items-center gap-1 rounded-lg pr-1 transition-colors md:min-h-8 ${
+                      dropFolder === "" && dragMemoId ? "ring-1 ring-[var(--accent)]" : ""
+                    } ${folderFilter === "" ? "stitch-accent-soft" : "hover:bg-white/5"}`}
+                    style={{ paddingLeft: 4 }}
+                  >
+                    <span className="size-5 shrink-0" aria-hidden="true" />
+                    <button
+                      type="button"
+                      aria-pressed={folderFilter === ""}
+                      onClick={() => {
+                        selectFolder("");
+                        onClose?.();
+                      }}
+                      className="flex min-w-0 flex-1 items-center gap-1.5 py-1 text-left text-[12.5px] md:py-0.5"
+                    >
+                      <Folder className="size-3.5 shrink-0 opacity-70" />
+                      <span className="truncate">{t("folder.uncategorized")}</span>
+                      <span className="stitch-tabular ml-auto shrink-0 text-[12px]" style={{ color: "var(--muted)" }}>
+                        {uncategorizedCount}
+                      </span>
+                    </button>
+                    {(folderActions && !readOnly || onToggleHideEmptyUncategorized) && (
+                      <button
+                        type="button"
+                        aria-label={t("folder.more")}
+                        aria-expanded={uncatMenuOpen || uncatMoveOpen}
+                        title={t("folder.more")}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          setUncatMenuOpen((v) => !v);
+                          setUncatMoveOpen(false);
+                          setMenuPath(null);
+                          setRenamingPath(null);
+                          setDeletingPath(null);
+                        }}
+                        className="grid size-7 shrink-0 place-items-center rounded-md hover:bg-white/10 md:size-6"
+                        style={{ color: "var(--muted)" }}
+                      >
+                        <MoreHorizontal className="size-4 md:size-3.5" />
+                      </button>
+                    )}
+                  </div>
+                  {(uncatMenuOpen || uncatMoveOpen) && (
+                    <div
+                      ref={(el) => {
+                        if (el) animateFade(el, 150);
+                      }}
+                      className="mb-1 ml-1 flex flex-col gap-1 rounded-lg border p-1.5"
+                      style={{ borderColor: "var(--border)", backgroundColor: "var(--surface)" }}
+                    >
+                      {uncatMenuOpen && (
+                        <>
+                          {folderActions && !readOnly && (
+                            <button
+                              type="button"
+                              disabled={uncategorizedCount === 0}
+                              onClick={() => {
+                                setUncatMoveOpen(true);
+                                setUncatTarget("");
+                                setUncatMenuOpen(false);
+                              }}
+                              className="flex min-h-8 items-center gap-2 rounded-md px-2 text-left text-[12px] hover:bg-white/5 disabled:opacity-40"
+                            >
+                              <Folder className="size-3.5 shrink-0 opacity-70" />
+                              {t("folder.moveAllTo")}
+                            </button>
+                          )}
+                          {onToggleHideEmptyUncategorized && (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                onToggleHideEmptyUncategorized();
+                                setUncatMenuOpen(false);
+                              }}
+                              className="flex min-h-8 items-center justify-between gap-2 rounded-md px-2 text-left text-[12px] hover:bg-white/5"
+                            >
+                              <span>{t("folder.hideWhenEmpty")}</span>
+                              {hideEmptyUncategorized && <Check className="size-3.5 shrink-0" />}
+                            </button>
+                          )}
+                        </>
+                      )}
+                      {uncatMoveOpen && (
+                        <form
+                          className="flex flex-col gap-1.5"
+                          onSubmit={(e) => {
+                            e.preventDefault();
+                            void submitMoveUncategorized();
+                          }}
+                        >
+                          <input
+                            autoFocus
+                            value={uncatTarget}
+                            onChange={(e) => setUncatTarget(e.target.value)}
+                            list={realFolders.length > 0 ? "sn2-folder-suggestions" : undefined}
+                            aria-label={t("folder.moveAllTo")}
+                            placeholder={t("folder.addPlaceholder")}
+                            className="h-8 min-w-0 rounded-md border bg-transparent px-2 text-[12px] outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)]"
+                            style={{ borderColor: "var(--border)" }}
+                            onKeyDown={(e) => {
+                              if (e.key === "Escape") setUncatMoveOpen(false);
+                            }}
+                          />
+                          {realFolders.length > 0 && (
+                            <div className="flex flex-wrap gap-1">
+                              {realFolders.slice(0, 8).map((path) => (
+                                <button
+                                  key={path}
+                                  type="button"
+                                  onClick={() => setUncatTarget(path)}
+                                  className="rounded-md px-1.5 py-0.5 text-[11px] hover:bg-[var(--surface-2)]"
+                                  style={{ color: "var(--muted)" }}
+                                >
+                                  {path}
+                                </button>
+                              ))}
+                            </div>
+                          )}
+                          <div className="flex items-center justify-end gap-1">
+                            <button
+                              type="button"
+                              onClick={() => setUncatMoveOpen(false)}
+                              className="h-7 rounded-md px-2 text-[11px] hover:bg-white/5"
+                              style={{ color: "var(--muted)" }}
+                            >
+                              {t("common.cancel")}
+                            </button>
+                            <button
+                              type="submit"
+                              disabled={folderBusy || !uncatTarget.trim()}
+                              className="stitch-btn h-7 px-2.5 text-[11px] text-white disabled:opacity-40"
+                              style={{ backgroundColor: "var(--accent)" }}
+                            >
+                              {t("folder.move")}
+                            </button>
+                          </div>
+                        </form>
+                      )}
+                    </div>
+                  )}
+                </div>
+              </>
+            )}
           </div>
         </div>
 
@@ -972,7 +1162,7 @@ export function Sidebar({
             <div className="mb-1 px-1 text-xs font-semibold uppercase tracking-wider" style={{ color: "var(--muted)" }}>
               {t("sidebar.actors")}
             </div>
-            <div className="flex flex-wrap gap-1.5">
+            <div className="flex flex-wrap gap-1">
               <button
                 type="button"
                 aria-pressed={actorFilter === null}
@@ -980,8 +1170,9 @@ export function Sidebar({
                   selectActor(null);
                   onClose?.();
                 }}
-                className={`h-9 rounded-full border px-3 text-[12px] ${actorFilter === null ? "stitch-accent-soft" : ""}`}
-                style={{ borderColor: "var(--border)" }}
+                className={`inline-flex h-8 items-center justify-center gap-1.5 rounded-lg px-2.5 text-[12px] transition-colors md:h-7 ${
+                  actorFilter === null ? "stitch-accent-soft !border-0 font-medium" : "hover:bg-[var(--surface-2)]"
+                }`}
               >
                 {t("actor.all")}
               </button>
@@ -995,12 +1186,12 @@ export function Sidebar({
                     selectActor(next);
                     onClose?.();
                   }}
-                  className={`h-9 max-w-full truncate rounded-full border px-3 text-[12px] ${
-                    actorFilter === actor.name ? "stitch-accent-soft" : ""
+                  className={`inline-flex h-8 max-w-full items-center justify-center gap-1.5 rounded-lg px-2.5 text-[12px] transition-colors md:h-7 ${
+                    actorFilter === actor.name ? "stitch-accent-soft !border-0 font-medium" : "hover:bg-[var(--surface-2)]"
                   }`}
-                  style={{ borderColor: "var(--border)" }}
                 >
-                  <Avatar name={actor.name} kind={actor.kind} size={14} /> {actorName(actor.name)}
+                  <Avatar name={actor.name} kind={actor.kind} size={14} />
+                  <span className="truncate leading-none">{actorName(actor.name)}</span>
                 </button>
               ))}
             </div>

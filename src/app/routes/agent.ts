@@ -140,6 +140,33 @@ export function registerInsightRoute(app: App, prefix: ApiPrefix, ctx: AppContex
       });
     });
 
+    app.delete(`${prefix}/pages/:id/insight`, async (c) => {
+      const authErr = await authenticate(c, true);
+      if (authErr) return authErr;
+      const id = c.req.param("id");
+      const row = await deps.storage.first<{ id: string; status: string }>(
+        "SELECT id, status FROM memos WHERE id = ?",
+        [id],
+      );
+      if (!row || row.status === "trashed") return c.text(errText("page_not_found", 404).body, 404);
+      const clear = () =>
+        deps.storage.execute(
+          "UPDATE memos SET insight_md = NULL, insight_version = NULL, insight_updated_at = NULL WHERE id = ?",
+          [id],
+        );
+      try {
+        await clear();
+      } catch {
+        try {
+          await ensureInsightColumns();
+          await clear();
+        } catch {
+          // pre-0007 schema with no insight columns has nothing stored
+        }
+      }
+      return c.json({ ok: true, id, deleted: true });
+    });
+
 }
 
 export function registerMcpRoute(app: App, prefix: ApiPrefix, ctx: AppContext): void {

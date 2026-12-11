@@ -90,6 +90,8 @@ export async function compressImage(file: File, options: CompressOptions = {}): 
     canvas.height = target.height;
     const ctx = canvas.getContext("2d");
     if (!ctx) return fallback();
+    ctx.imageSmoothingEnabled = true;
+    ctx.imageSmoothingQuality = "high";
     ctx.drawImage(img, 0, 0, target.width, target.height);
     const blob = await canvasToWebp(canvas, quality);
     // A WebP that is not actually smaller keeps the original (and its exact quality).

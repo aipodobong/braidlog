@@ -70,9 +70,9 @@ export function extractSummaryL0(md: string, maxChars = 200): string {
  * Korean screen. It now answers in the same shape an AI insight does — 핵심 요약 / 주요 포인트 /
  * 다음 액션 — using only what the note says: whole sentences for the summary, its headings (or
  * bullets) for the points, and its unticked checkboxes for the next actions. Nothing is
- * invented: when the note names no next action, the section says so. Nothing ever cuts inside a
- * word, and a single sentence longer than the budget falls back to the last word boundary with
- * an ellipsis.
+ * invented: when the note names no next action, the section is omitted rather than printing a
+ * placeholder line. Nothing ever cuts inside a word, and a single sentence longer than the budget
+ * falls back to the last word boundary with an ellipsis.
  */
 export function buildLocalInsight(md: string, maxChars = 560): string {
   const source = stripFrontmatter(md);
@@ -136,7 +136,7 @@ export function buildLocalInsight(md: string, maxChars = 560): string {
 
   // 다음 액션: only lines the author actually marked as open work (`- [ ] …`). A heuristic that
   // guessed at imperatives would put words in the note's mouth, so an unticked box is the one
-  // honest signal; with none, the section says the note names no next action.
+  // honest signal; with none, omit the section completely.
   const actions: string[] = [];
   for (const line of source.split(/\r?\n/)) {
     const m = /^\s*[-*+]\s+\[\s\]\s+(.+)$/.exec(line);
@@ -148,11 +148,7 @@ export function buildLocalInsight(md: string, maxChars = 560): string {
 
   const lines = ["### 핵심 요약", "", body];
   if (points.length > 0) lines.push("", "### 주요 포인트", ...points.map((point) => `- ${point}`));
-  lines.push(
-    "",
-    "### 다음 액션",
-    ...(actions.length > 0 ? actions.map((action) => `- ${action}`) : ["- 적혀 있는 다음 작업이 없습니다."]),
-  );
+  if (actions.length > 0) lines.push("", "### 다음 액션", ...actions.map((action) => `- ${action}`));
   return lines.join("\n");
 }
 
@@ -234,7 +230,8 @@ function stripCodeFromMarkdown(md: string): string {
 
 export function extractTags(md: string): string[] {
   const tags = new Set<string>();
-  const re = /(?:^|\s)#([A-Za-z0-9_\-가-힣]+)/g;
+  // Preserve middle-dot (`·`) and slash (`/`) inside hierarchical/compound tags (e.g. `#프로젝트·개발/etfrush`).
+  const re = /(?:^|\s)#([A-Za-z0-9_\-가-힣]+(?:[·/][A-Za-z0-9_\-가-힣]+)*)/g;
   for (const m of stripCodeFromMarkdown(md).matchAll(re)) {
     const tag = m[1];
     if (!tag) continue;

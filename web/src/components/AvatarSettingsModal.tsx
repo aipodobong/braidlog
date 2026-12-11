@@ -7,14 +7,14 @@
  * stored face is the server's, not this tab's, and every open screen redraws from the same map.
  */
 
-import { useEffect, useRef, useState } from "react";
-import { ImagePlus, RotateCcw, Smile, X } from "lucide-react";
+import { useEffect, useMemo, useRef, useState } from "react";
+import { ImagePlus, RotateCcw, Smile, Upload, X } from "lucide-react";
 import type { createTranslator, Locale } from "../i18n";
 import { actorName } from "../lib/actor";
 import type { AvatarActor } from "../lib/avatar-actors";
-import { officialAvatarId, officialAvatarLabel } from "../lib/avatar-icons";
-import { avatarValueFor, resetAvatar, saveAvatar } from "../lib/avatars";
-import { makeAvatarDataUrl } from "../lib/avatar-image";
+import { OFFICIAL_AVATARS, officialAvatarId, officialAvatarLabel } from "../lib/avatar-icons";
+import { avatarSourceType, avatarValueFor, resetAvatar, saveAvatar, useAvatars } from "../lib/avatars";
+import { makeAvatarDataUrl, presetAvatarDataUrl } from "../lib/avatar-image";
 import { Avatar } from "./Avatar";
 
 export interface AvatarSettingsModalProps {
@@ -35,18 +35,33 @@ const EMOJI_CHOICES = [
 ];
 
 export function AvatarSettingsModal({ open, onClose, t, locale, token, actors }: AvatarSettingsModalProps) {
+  const avatarMap = useAvatars();
   const [busyActor, setBusyActor] = useState<string | null>(null);
+  const [photoFor, setPhotoFor] = useState<string | null>(null);
   const [emojiFor, setEmojiFor] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [savedAt, setSavedAt] = useState<string | null>(null);
   const fileRefs = useRef<Record<string, HTMLInputElement | null>>({});
   const panelRef = useRef<HTMLDivElement | null>(null);
 
+  // Deduplicated custom photos already saved in the workspace, so they can be picked across rows.
+  const uploadedPhotos = useMemo(() => {
+    const seen = new Set<string>();
+    const out: string[] = [];
+    for (const val of Object.values(avatarMap)) {
+      if (avatarSourceType(val) !== "image" || seen.has(val)) continue;
+      seen.add(val);
+      out.push(val);
+    }
+    return out;
+  }, [avatarMap]);
+
   // Every open starts from a clean slate: an error from the last visit is not news.
   useEffect(() => {
     if (open) {
       setError(null);
       setSavedAt(null);
+      setPhotoFor(null);
       setEmojiFor(null);
       setBusyActor(null);
     }
@@ -74,6 +89,30 @@ export function AvatarSettingsModal({ open, onClose, t, locale, token, actors }:
       return;
     }
     setSavedAt(actor);
+    setPhotoFor(null);
+    setEmojiFor(null);
+  };
+
+  const applyPreset = async (actor: string, imageUrl: string): Promise<void> => {
+    if (busyActor) return;
+    setBusyActor(actor);
+    setError(null);
+    let dataUrl: string;
+    try {
+      dataUrl = await presetAvatarDataUrl(imageUrl);
+    } catch (err) {
+      setBusyActor(null);
+      setError(errorText(err instanceof Error ? err.message : "avatar_failed", 0));
+      return;
+    }
+    const result = await saveAvatar(token, actor, dataUrl);
+    setBusyActor(null);
+    if (!result.ok) {
+      setError(errorText(result.code, result.status));
+      return;
+    }
+    setSavedAt(actor);
+    setPhotoFor(null);
     setEmojiFor(null);
   };
 
@@ -88,6 +127,7 @@ export function AvatarSettingsModal({ open, onClose, t, locale, token, actors }:
       return;
     }
     setSavedAt(actor);
+    setPhotoFor(null);
     setEmojiFor(null);
   };
 
@@ -114,6 +154,7 @@ export function AvatarSettingsModal({ open, onClose, t, locale, token, actors }:
       return;
     }
     setSavedAt(actor);
+    setPhotoFor(null);
     setEmojiFor(null);
   };
 
@@ -164,8 +205,9 @@ export function AvatarSettingsModal({ open, onClose, t, locale, token, actors }:
           {actors.map((actor) => {
             const current = avatarValueFor(actor.id) ?? avatarValueFor(actorName(actor.id));
             const busy = busyActor === actor.id;
+            const photoOpen = photoFor === actor.id;
             const emojiOpen = emojiFor === actor.id;
-            const official = officialAvatarId(actorName(actor.id));
+            const official = officialAvatarId(actor.id) ?? officialAvatarId(actorName(actor.id));
             return (
               <div key={actor.id} className="rounded-xl px-2 py-2">
                 <div className="flex items-center gap-3">
@@ -209,17 +251,24 @@ export function AvatarSettingsModal({ open, onClose, t, locale, token, actors }:
                     <button
                       type="button"
                       disabled={busy}
-                      onClick={() => fileRefs.current[actor.id]?.click()}
+                      onClick={() => {
+                        setEmojiFor(null);
+                        setPhotoFor(photoOpen ? null : actor.id);
+                      }}
                       aria-label={t("avatar.photo")}
+                      aria-expanded={photoOpen}
                       title={t("avatar.photo")}
-                      className="stitch-btn grid size-9 place-items-center hover:opacity-80 disabled:opacity-40"
+                      className={`stitch-btn grid size-9 place-items-center hover:opacity-80 disabled:opacity-40 ${photoOpen ? "stitch-accent-soft" : ""}`}
                     >
                       <ImagePlus className="size-4" />
                     </button>
                     <button
                       type="button"
                       disabled={busy}
-                      onClick={() => setEmojiFor(emojiOpen ? null : actor.id)}
+                      onClick={() => {
+                        setPhotoFor(null);
+                        setEmojiFor(emojiOpen ? null : actor.id);
+                      }}
                       aria-label={t("avatar.emoji")}
                       aria-expanded={emojiOpen}
                       title={t("avatar.emoji")}
@@ -239,6 +288,73 @@ export function AvatarSettingsModal({ open, onClose, t, locale, token, actors }:
                     </button>
                   </div>
                 </div>
+
+                {photoOpen && (
+                  <div
+                    className="mt-2 flex flex-col gap-2.5 rounded-xl border p-2.5"
+                    style={{ borderColor: "var(--border)", backgroundColor: "var(--bg)" }}
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-[11px] font-semibold" style={{ color: "var(--muted)" }}>
+                        {t("avatar.presets")}
+                      </span>
+                      <button
+                        type="button"
+                        disabled={busy}
+                        onClick={() => fileRefs.current[actor.id]?.click()}
+                        className="stitch-btn h-8 gap-1.5 px-2.5 text-[12px] font-medium hover:opacity-90 disabled:opacity-40"
+                        style={{ backgroundColor: "var(--surface-2)" }}
+                      >
+                        <Upload className="size-3.5" />
+                        {t("avatar.chooseFile")}
+                      </button>
+                    </div>
+                    <div className="grid grid-cols-6 gap-1.5">
+                      {OFFICIAL_AVATARS.filter((item) => Boolean(item.image)).map((preset) => {
+                        const label = locale === "ko" ? preset.ko : preset.label;
+                        return (
+                          <button
+                            key={preset.id}
+                            type="button"
+                            disabled={busy}
+                            onClick={() => void applyPreset(actor.id, preset.image!)}
+                            title={label}
+                            aria-label={label}
+                            className="flex flex-col items-center gap-1 rounded-lg p-1.5 transition-colors hover:bg-[var(--surface-2)] disabled:opacity-40"
+                          >
+                            <img src={preset.image} alt="" width={36} height={36} className="size-9 object-contain" />
+                            <span className="w-full truncate text-center text-[10px]" style={{ color: "var(--muted)" }}>
+                              {label}
+                            </span>
+                          </button>
+                        );
+                      })}
+                    </div>
+                    {uploadedPhotos.length > 0 && (
+                      <div className="flex flex-col gap-1.5 border-t pt-2" style={{ borderColor: "var(--border)" }}>
+                        <span className="text-[11px] font-semibold" style={{ color: "var(--muted)" }}>
+                          {t("avatar.uploaded")}
+                        </span>
+                        <div className="flex flex-wrap gap-1.5">
+                          {uploadedPhotos.map((src, idx) => (
+                            <button
+                              key={`${idx}-${src.slice(0, 32)}`}
+                              type="button"
+                              disabled={busy}
+                              onClick={() => void apply(actor.id, src)}
+                              aria-label={`${t("avatar.photo")} ${idx + 1}`}
+                              className={`grid size-10 place-items-center rounded-lg p-1 transition-colors hover:bg-[var(--surface-2)] disabled:opacity-40 ${
+                                current === src ? "ring-2 ring-[var(--accent)]" : ""
+                              }`}
+                            >
+                              <img src={src} alt="" width={32} height={32} className="size-8 rounded-full object-cover" />
+                            </button>
+                          ))}
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                )}
 
                 {emojiOpen && (
                   <div

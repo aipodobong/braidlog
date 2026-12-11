@@ -16,7 +16,7 @@
  * mark — because an actor id is a token, not a name.
  */
 
-export type OfficialAvatarId = "pickle" | "muse" | "manus" | "keyring" | "hark";
+export type OfficialAvatarId = "owner" | "pickle" | "muse" | "manus" | "keyring" | "hark";
 
 export interface OfficialAvatar {
   id: OfficialAvatarId;
@@ -33,6 +33,13 @@ export interface OfficialAvatar {
  * they are the same household's assistants, and the pickle is the app's own symbol.
  */
 export const OFFICIAL_AVATARS: OfficialAvatar[] = [
+  {
+    id: "owner",
+    names: ["podobong", "포도봉", "owner-bootstrap", "owner-node", "owner"],
+    label: "Podobong",
+    ko: "포도봉",
+    image: "/avatars/owner-pomeranian.png",
+  },
   {
     id: "pickle",
     names: ["rina", "rina2", "lina", "pickle", "리나", "피클"],
@@ -81,8 +88,11 @@ export function officialAvatarId(label: string | null | undefined): OfficialAvat
   const text = String(label ?? "").trim().toLowerCase();
   if (!text) return null;
   if (BY_NAME.has(text)) return BY_NAME.get(text) ?? null;
-  const first = text.split(/[-_.:@+\s/]+/).filter(Boolean)[0] ?? "";
-  return BY_NAME.get(first) ?? null;
+  for (const token of text.split(/[-_.:@+\s/]+/).filter(Boolean)) {
+    const hit = BY_NAME.get(token);
+    if (hit) return hit;
+  }
+  return null;
 }
 
 /** The static picture for a mark, if it has one (`pickle.png`, `muse.png`). */

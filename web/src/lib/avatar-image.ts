@@ -52,6 +52,7 @@ function drawSquare(img: HTMLImageElement): HTMLCanvasElement {
   canvas.height = AVATAR_EDGE;
   const ctx = canvas.getContext("2d");
   if (ctx) {
+    ctx.clearRect(0, 0, AVATAR_EDGE, AVATAR_EDGE);
     const { sx, sy, side } = squareCrop(img.naturalWidth || img.width, img.naturalHeight || img.height);
     ctx.imageSmoothingEnabled = true;
     ctx.imageSmoothingQuality = "high";
@@ -60,19 +61,43 @@ function drawSquare(img: HTMLImageElement): HTMLCanvasElement {
   return canvas;
 }
 
+function blobToDataUrl(blob: Blob): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => (typeof reader.result === "string" ? resolve(reader.result) : reject(new Error("avatar_decode_failed")));
+    reader.onerror = () => reject(new Error("avatar_decode_failed"));
+    reader.readAsDataURL(blob);
+  });
+}
+
 /**
  * `file` → `data:image/webp;base64,…` (or PNG) at 128×128, at most 150 KiB.
- * Throws `avatar_too_large` only if even a heavily compressed encode exceeds the ceiling, and
- * `avatar_decode_failed` when the browser cannot read the file.
+ * PNG uploads try PNG first so transparent cut-outs stay lossless RGBA when under the ceiling,
+ * falling back to WebP (which also carries alpha) when a photo exceeds 150 KiB.
  */
 export async function makeAvatarDataUrl(file: Blob): Promise<string> {
   if (file.size > AVATAR_MAX_INPUT_BYTES) throw new Error("avatar_too_large");
   const img = await loadImage(file);
   const canvas = drawSquare(img);
-  for (const [type, quality] of [["image/webp", 0.9], ["image/webp", 0.7], ["image/png", 1]] as const) {
+  const attempts: ReadonlyArray<readonly [string, number]> =
+    file.type === "image/png"
+      ? [["image/png", 1], ["image/webp", 0.92], ["image/webp", 0.72]]
+      : [["image/webp", 0.92], ["image/webp", 0.72], ["image/png", 1]];
+  for (const [type, quality] of attempts) {
     const dataUrl = canvas.toDataURL(type, quality);
     if (!dataUrl.startsWith(`data:${type}`)) continue; // the browser fell back to PNG
     if (dataUrlBytes(dataUrl) <= AVATAR_MAX_BYTES) return dataUrl;
   }
   throw new Error("avatar_too_large");
+}
+
+/** Read a built-in preset PNG (already 128×128 RGBA) as a data URI for storage in `actor_avatars`. */
+export async function presetAvatarDataUrl(imageUrl: string): Promise<string> {
+  const res = await fetch(imageUrl);
+  if (!res.ok) throw new Error("avatar_decode_failed");
+  const blob = await res.blob();
+  if (blob.type === "image/png" && blob.size <= AVATAR_MAX_BYTES) {
+    return blobToDataUrl(blob);
+  }
+  return makeAvatarDataUrl(blob);
 }

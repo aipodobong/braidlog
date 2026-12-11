@@ -89,7 +89,7 @@ export function Avatar({
           width={size}
           height={size}
           className="block rounded-full object-cover"
-          style={{ width: size, height: size, backgroundColor: "var(--surface-2, var(--surface))" }}
+          style={{ width: size, height: size }}
           referrerPolicy="no-referrer"
           loading="lazy"
           decoding="async"
@@ -99,7 +99,7 @@ export function Avatar({
     );
   }
 
-  const official = officialAvatarId(label);
+  const official = officialAvatarId(raw) ?? officialAvatarId(label);
   const officialPicture = official ? officialAvatarImage(official) : null;
   // A picture that failed to load falls through to the same mark drawn inline, then to the
   // deterministic avatar — a missing file never leaves an empty hole beside a name.

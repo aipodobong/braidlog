@@ -248,6 +248,13 @@ export function useWorkspace() {
   const [importOpen, setImportOpen] = useState(false);
   // 아바타 설정: one face per person and agent (a modal, because it edits everyone's picture).
   const [avatarsOpen, setAvatarsOpen] = useState(false);
+  const [hideEmptyUncategorized, setHideEmptyUncategorized] = useState<boolean>(() => {
+    try {
+      return localStorage.getItem("sn2.hideEmptyUncategorized") === "1";
+    } catch {
+      return false;
+    }
+  });
 
   // Collaboration & admin surfaces: who am I, invites, trash, history, comments.
   const [myRole, setMyRole] = useState<Role | null>(null);
@@ -1121,6 +1128,48 @@ export function useWorkspace() {
     }
   };
 
+  const moveUncategorizedToFolder = async (to: string): Promise<boolean> => {
+    const target = to.trim();
+    if (!target) return false;
+    try {
+      const res = await fetch("/api/v1/folders", {
+        method: "PATCH",
+        headers: authHeaders(),
+        body: JSON.stringify({ from: "", to: target }),
+      });
+      if (!res.ok) {
+        showToast(t("folder.failed"));
+        return false;
+      }
+      showToast(t("folder.movedUncategorized"));
+      await loadList(search);
+      void loadFolders();
+      if (folderFilter === "") {
+        selectFolder(target);
+      }
+      return true;
+    } catch {
+      showToast(t("folder.failed"));
+      return false;
+    }
+  };
+
+  const toggleHideEmptyUncategorized = () => {
+    setHideEmptyUncategorized((prev) => {
+      const next = !prev;
+      try {
+        localStorage.setItem("sn2.hideEmptyUncategorized", next ? "1" : "0");
+      } catch {
+        // ignore storage failures
+      }
+      if (next && folderFilter === "") {
+        const uncatCount = folders.find((f) => f.folder === "")?.count ?? 0;
+        if (uncatCount === 0) selectFolder(null);
+      }
+      return next;
+    });
+  };
+
   // --- Organising by drag: a card dropped on a folder moves there, dropped on the trash goes ---
   const moveMemoToFolder = async (id: string, folder: string) => {
     try {
@@ -1276,7 +1325,10 @@ export function useWorkspace() {
     const targetNoteId = openNoteIdRef.current;
     setCommentAttachBusy(true);
     try {
-      const compressed = await compressImage(image, { maxEdge: 1400, quality: 0.7 });
+      let compressed = await compressImage(image, { maxEdge: 2048, quality: 0.9 });
+      if (compressed.bytes > 280_000) {
+        compressed = await compressImage(image, { maxEdge: 1400, quality: 0.8 });
+      }
       if (compressed.bytes > 280_000) {
         showToast(t("comments.imageTooLarge"));
         return;
@@ -1780,6 +1832,7 @@ export function useWorkspace() {
 
   // Home: the whole list, no filter, no open note — one press from anywhere in a note.
   const goHome = () => {
+    leaveViewerTest();
     setStatsOpen(false);
     setSearch("");
     setSearchText("");
@@ -2403,6 +2456,41 @@ export function useWorkspace() {
     }
   };
 
+  const handleDeleteInsight = async () => {
+    if (!detail || insightLoading || detailBodyPending) return;
+    const targetId = detail.id;
+    setInsightLoading(true);
+    try {
+      const res = await fetch(`/api/v1/pages/${encodeURIComponent(targetId)}/insight`, {
+        method: "DELETE",
+        headers: authHeaders(),
+      });
+      if (!res.ok) {
+        showToast(t("error.actionFailed"));
+        return;
+      }
+      if (openNoteIdRef.current !== targetId) return;
+      setInsightMd("");
+      setInsightVersion(null);
+      setInsightUpdatedAt(null);
+      setDetail((cur) =>
+        cur && cur.id === targetId
+          ? { ...cur, insight_md: null, insight_version: null, insight_updated_at: null }
+          : cur,
+      );
+      cache.patchDetail(targetId, (prev) => ({
+        ...prev,
+        insight_md: null,
+        insight_version: null,
+        insight_updated_at: null,
+      }));
+    } catch {
+      showToast(t("error.actionFailed"));
+    } finally {
+      setInsightLoading(false);
+    }
+  };
+
   const handleWikiClick = async (title: string) => {
     const res = await fetch(`/api/v1/query?q=${encodeURIComponent(title)}&limit=1`, { headers: authHeaders() });
     if (!res.ok) return;
@@ -2679,8 +2767,8 @@ export function useWorkspace() {
 
   // Who the avatar modal offers: this person first, then everyone who has written here.
   const avatarActors = useMemo(
-    () => avatarActorList(myName, myRole, actorOptions),
-    [myName, myRole, actorOptions],
+    () => avatarActorList(myName ?? myActorId, myRole, actorOptions),
+    [myName, myActorId, myRole, actorOptions],
   );
 
   // What the shell reads: the screen's state, its handlers, and the derived values it draws.
@@ -2708,11 +2796,11 @@ export function useWorkspace() {
     setHistoryPick, historyBusy, comments, commentsLoading, commentsError, commentDraft, setCommentDraft,
     commentBusy, commentFileRef, commentImages, setCommentImages, toast, draftRef, editRef, toolbarFileRef, composerFull, setComposerFull,
     editorFull, setEditorFull, showToast, loadList, loadActivity, loadMore, signIn, signOut, changePassword,
-    dropTargetProps, trashDropProps, folderActions: { create: createFolder, rename: renameFolder, remove: deleteFolder }, moveMemoToFolder, trashMemoById, openShare, setShareEnabled, shareUrl, attachCommentFiles, detailId,
+    dropTargetProps, trashDropProps, folderActions: { create: createFolder, rename: renameFolder, remove: deleteFolder, moveUncategorized: moveUncategorizedToFolder }, hideEmptyUncategorized, toggleHideEmptyUncategorized, moveMemoToFolder, trashMemoById, openShare, setShareEnabled, shareUrl, attachCommentFiles, detailId,
     loadComments, drawerPanelRef, editAfterLoadRef, openDetailForEdit, openDetail, goHome, closeDetail,
     handleSaveEdit, reloadLatestEdit, applySearch, clearSearch, toggleSearch, toggleTag, applyScope, selectFolder,
     selectActor, toggleFolderCollapse, setMemoFlag, toggleTaskAt, handleEditorPaste, handleEditorDrop,
-    handleCreate, handleDelete, handleInsight, handleWikiClick, handleImportFiles, exportObsidian, openStats,
+    handleCreate, handleDelete, handleInsight, handleDeleteInsight, handleWikiClick, handleImportFiles, exportObsidian, openStats,
     copyText, loadTokens, openInvite, createInvite, shareInvite, changeTokenRole, revokeToken, openTrash,
     restoreTrashed, purgeTrashed, openHistory, restoreVersion, postComment, updateComment, deleteComment, runToolbarAction, pickEditorFile,
     handleEditorFile, historyPreview, headings, allTags, tagCounts, agentCount: agentTotal, humanCount: humanTotal, visibleItems, actorOptions };

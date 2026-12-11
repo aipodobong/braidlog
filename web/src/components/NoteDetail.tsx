@@ -16,7 +16,7 @@ import type {
   SetStateAction,
 } from "react";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
-import { Archive, Check, Code2, Copy, Folder, History, Pencil, Pin, Share2, Sparkles, Trash2 } from "lucide-react";
+import { Archive, Check, ChevronDown, Code2, Copy, Folder, History, Pencil, Pin, Share2, Sparkles, Trash2 } from "lucide-react";
 import { createTranslator } from "../i18n";
 import type { Locale } from "../i18n";
 import { actorKind, actorName } from "../lib/actor";
@@ -66,6 +66,7 @@ export interface NoteDetailProps {
   openShare: () => void;
   openHistory: () => void;
   handleInsight: () => void;
+  onDeleteInsight?: () => void;
   insightLoading: boolean;
   insightMd: string;
   /** The version the shown insight describes; older than `detail.version` means it is stale. */
@@ -164,6 +165,7 @@ export function NoteDetail({
   openShare,
   openHistory,
   handleInsight,
+  onDeleteInsight,
   insightLoading,
   insightMd,
   insightVersion,
@@ -233,6 +235,10 @@ export function NoteDetail({
 }: NoteDetailProps) {
   // Only this editor (and its preview / save button) follows the text being typed.
   const [editDraft, setEditDraft] = useDraftText("edit");
+  const [insightExpanded, setInsightExpanded] = useState(true);
+  useEffect(() => {
+    setInsightExpanded(true);
+  }, [detail.id, insightUpdatedAt]);
   // The inline editor is exactly as tall as the note it holds: a 31 KB note opened into a
   // fixed 280 px window with its own scrollbar, and a two-line note got the same box. The
   // height follows `scrollHeight` (measured after `height:auto`, so shrinking works too)
@@ -480,42 +486,73 @@ export function NoteDetail({
                       borderColor: insightVersion !== null && detail.version > insightVersion ? "var(--accent)" : "var(--border)",
                     }}
                   >
-                    <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
-                      <span className="text-xs font-bold" style={{ color: "var(--accent)" }}>
-                        ✨ {t("note.insight")}
-                        {insightVersion !== null && (
-                          <span className="ml-1.5 font-normal" style={{ color: "var(--muted)" }}>
-                            v{insightVersion}
+                    <div className={`flex items-center justify-between gap-2 ${insightExpanded ? "mb-2" : ""}`}>
+                      <div className="flex min-w-0 flex-wrap items-center gap-2">
+                        <span className="text-xs font-bold" style={{ color: "var(--accent)" }}>
+                          ✨ {t("note.insight")}
+                          {insightVersion !== null && (
+                            <span className="ml-1.5 font-normal" style={{ color: "var(--muted)" }}>
+                              v{insightVersion}
+                            </span>
+                          )}
+                        </span>
+                        {/* An insight describes the body it was generated from. A later edit does
+                            not delete it — the panel says so and offers one press to refresh. */}
+                        {insightVersion !== null && detail.version > insightVersion && (
+                          <span className="flex items-center gap-1.5 text-[11px]" style={{ color: "var(--muted)" }}>
+                            {t("note.insightStale")}
+                            <button
+                              type="button"
+                              onClick={() => void handleInsight()}
+                              disabled={writeLocked || insightLoading}
+                              className="stitch-btn h-7 px-2 text-[11px] font-semibold disabled:opacity-45"
+                              style={{ backgroundColor: "var(--surface)", color: "var(--accent-soft-text)" }}
+                            >
+                              {insightLoading ? t("common.loadingMore") : t("note.insightRegenerate")}
+                            </button>
                           </span>
                         )}
-                      </span>
-                      {/* An insight describes the body it was generated from. A later edit does
-                          not delete it — the panel says so and offers one press to refresh. */}
-                      {insightVersion !== null && detail.version > insightVersion && (
-                        <span className="flex items-center gap-1.5 text-[11px]" style={{ color: "var(--muted)" }}>
-                          {t("note.insightStale")}
+                      </div>
+                      <div className="ml-auto flex shrink-0 items-center gap-1">
+                        {!writeLocked && onDeleteInsight && (
                           <button
                             type="button"
-                            onClick={() => void handleInsight()}
-                            disabled={writeLocked || insightLoading}
-                            className="stitch-btn h-7 px-2 text-[11px] font-semibold disabled:opacity-45"
-                            style={{ backgroundColor: "var(--surface)", color: "var(--accent-soft-text)" }}
+                            onClick={() => void onDeleteInsight()}
+                            disabled={insightLoading}
+                            aria-label={t("note.insightDelete")}
+                            title={t("note.insightDelete")}
+                            className="stitch-btn grid size-7 place-items-center text-[var(--error-text)] hover:bg-white/10 disabled:opacity-40"
                           >
-                            {insightLoading ? t("common.loadingMore") : t("note.insightRegenerate")}
+                            <Trash2 className="size-3.5" />
                           </button>
-                        </span>
-                      )}
+                        )}
+                        <button
+                          type="button"
+                          onClick={() => setInsightExpanded((v) => !v)}
+                          aria-expanded={insightExpanded}
+                          aria-label={insightExpanded ? t("note.insightCollapse") : t("note.insightExpand")}
+                          title={insightExpanded ? t("note.insightCollapse") : t("note.insightExpand")}
+                          className="stitch-btn grid size-7 place-items-center hover:bg-white/10"
+                          style={{ color: "var(--muted)" }}
+                        >
+                          <ChevronDown className={`size-4 transition-transform ${insightExpanded ? "rotate-180" : ""}`} />
+                        </button>
+                      </div>
                     </div>
-                    <MarkdownView
-                      content={insightMd}
-                      onWikiClick={handleWikiClick}
-                      externalImageLabel={t("image.loadExternal")}
-                      htmlLabels={HTML_LABELS(t)}
-                    />
-                    {insightUpdatedAt && (
-                      <p className="mt-1 text-[11px]" style={{ color: "var(--muted)" }}>
-                        {formatStamp(insightUpdatedAt, locale)}
-                      </p>
+                    {insightExpanded && (
+                      <>
+                        <MarkdownView
+                          content={insightMd}
+                          onWikiClick={handleWikiClick}
+                          externalImageLabel={t("image.loadExternal")}
+                          htmlLabels={HTML_LABELS(t)}
+                        />
+                        {insightUpdatedAt && (
+                          <p className="mt-1 text-[11px]" style={{ color: "var(--muted)" }}>
+                            {formatStamp(insightUpdatedAt, locale)}
+                          </p>
+                        )}
+                      </>
                     )}
                   </div>
                 )}
@@ -911,7 +948,7 @@ export function PublicNotePage({ token, t }: { token: string; t: ReturnType<type
   return (
     <div className="min-h-dvh w-full" style={{ backgroundColor: "var(--bg)", color: "var(--text)" }}>
       <header className="sticky top-0 z-10 flex items-center gap-2 border-b px-4 py-3" style={{ backgroundColor: "var(--bg)", borderColor: "var(--border)" }}>
-        <img src="/logo.png" alt="" width={22} height={22} className="size-5.5 rounded-md" />
+        <img src="/logo.png" alt="" width={22} height={22} className="size-5.5 object-contain" />
         <span className="text-[13px] font-bold tracking-wide">{t("app.title")}</span>
         <span className="ml-auto text-[12px]" style={{ color: "var(--muted)" }}>
           {t("share.publicBadge")}

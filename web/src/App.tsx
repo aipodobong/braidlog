@@ -96,11 +96,11 @@ export function App() {
     setHistoryPick, historyBusy, comments, commentsLoading, commentsError, commentDraft, setCommentDraft,
     commentBusy, commentFileRef, toast, draftRef, editRef, toolbarFileRef, composerFull, setComposerFull,
     editorFull, setEditorFull, showToast, loadList, loadActivity, loadMore, signIn, signOut, changePassword,
-    dropTargetProps, trashDropProps, folderActions, moveMemoToFolder, trashMemoById, openShare, setShareEnabled, shareUrl, attachCommentFiles, detailId,
+    dropTargetProps, trashDropProps, folderActions, hideEmptyUncategorized, toggleHideEmptyUncategorized, moveMemoToFolder, trashMemoById, openShare, setShareEnabled, shareUrl, attachCommentFiles, detailId,
     loadComments, drawerPanelRef, editAfterLoadRef, openDetailForEdit, openDetail, goHome, closeDetail,
     handleSaveEdit, reloadLatestEdit, applySearch, clearSearch, toggleSearch, toggleTag, applyScope, selectFolder,
     selectActor, toggleFolderCollapse, setMemoFlag, toggleTaskAt, handleEditorPaste, handleEditorDrop,
-    handleCreate, handleDelete, handleInsight, handleWikiClick, handleImportFiles, exportObsidian, openStats,
+    handleCreate, handleDelete, handleInsight, handleDeleteInsight, handleWikiClick, handleImportFiles, exportObsidian, openStats,
     copyText, loadTokens, openInvite, createInvite, shareInvite, changeTokenRole, revokeToken, openTrash,
     restoreTrashed, purgeTrashed, openHistory, restoreVersion, postComment, updateComment, deleteComment, runToolbarAction, pickEditorFile,
     handleEditorFile, historyPreview, headings, allTags, tagCounts, agentCount, humanCount, visibleItems, actorOptions,
@@ -214,6 +214,7 @@ export function App() {
           loadList={loadList}
           applyScope={applyScope}
           openStats={openStats}
+          goHome={goHome}
           openViewerTest={openViewerTest}
           setStatsOpen={setStatsOpen}
           statsOpen={statsOpen}
@@ -229,6 +230,8 @@ export function App() {
           dragMemoId={dragMemoId}
           readOnly={readOnly}
           folderActions={readOnly ? undefined : folderActions}
+          hideEmptyUncategorized={hideEmptyUncategorized}
+          onToggleHideEmptyUncategorized={toggleHideEmptyUncategorized}
           actorOptions={actorOptions}
           actorFilter={actorFilter}
           selectActor={selectActor}
@@ -350,6 +353,7 @@ export function App() {
               loadList={loadList}
               applyScope={applyScope}
               openStats={openStats}
+              goHome={goHome}
               openViewerTest={openViewerTest}
           setStatsOpen={setStatsOpen}
               statsOpen={statsOpen}
@@ -365,6 +369,8 @@ export function App() {
               dragMemoId={dragMemoId}
               readOnly={readOnly}
               folderActions={readOnly ? undefined : folderActions}
+              hideEmptyUncategorized={hideEmptyUncategorized}
+              onToggleHideEmptyUncategorized={toggleHideEmptyUncategorized}
               actorOptions={actorOptions}
               actorFilter={actorFilter}
               selectActor={selectActor}
@@ -674,6 +680,7 @@ export function App() {
                 openShare={openShare}
                 openHistory={openHistory}
                 handleInsight={handleInsight}
+                onDeleteInsight={handleDeleteInsight}
                 insightLoading={insightLoading}
                 insightMd={insightMd}
                 insightVersion={insightVersion}

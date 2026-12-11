@@ -134,7 +134,29 @@ export function registerLibraryRoutes(app: App, prefix: ApiPrefix, ctx: AppConte
       const from = normalizeFolder(typeof body?.from === "string" ? body.from : "");
       const to = normalizeFolder(typeof body?.to === "string" ? body.to : "");
       if (from === null || to === null) return c.text(errText("invalid_folder", 400).body, 400);
-      if (from === "" || to === "") return c.text(errText("invalid_folder", 400).body, 400);
+      if (to === "") return c.text(errText("invalid_folder", 400).body, 400);
+      // Bulk-moving uncategorized (`""`) notes into a target folder.
+      if (from === "") {
+        const auth = c.get("auth");
+        if (auth.allowedFolders && !auth.allowedFolders.some((f) => to === f || to.startsWith(`${f}/`))) {
+          return c.text(errText("folder_forbidden", 403).body, 403);
+        }
+        const target = await deps.storage.first<{ count: number }>(
+          "SELECT (SELECT COUNT(*) FROM memos WHERE folder = ?) + (SELECT COUNT(*) FROM folder_defs WHERE path = ?) AS count",
+          [to, to],
+        );
+        const merged = Number(target?.count ?? 0) > 0;
+        const now = new Date().toISOString();
+        const moved = await deps.storage.execute(
+          "UPDATE memos SET folder = ?, updated_at = ? WHERE folder = '' AND status != 'trashed'",
+          [to, now],
+        );
+        await deps.storage.execute(
+          "INSERT OR IGNORE INTO folder_defs (path, created_at, updated_at) VALUES (?, ?, ?)",
+          [to, now, now],
+        );
+        return c.json({ ok: true, from: "", to, moved: moved.changes ?? 0, merged });
+      }
       // A folder cannot be moved inside itself: `a` → `a/b` would leave `a/b/b` behind forever.
       if (to === from || to.startsWith(`${from}/`)) {
         return c.json({ ok: true, from, to: from, moved: 0, merged: false, unchanged: true });

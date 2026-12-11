@@ -3,8 +3,8 @@
  * tests can import them under Node). `image-compress.ts` adds the canvas work.
  */
 
-export const MAX_EDGE = 1280;
-export const QUALITY = 0.82;
+export const MAX_EDGE = 2048;
+export const QUALITY = 0.92;
 /** Below this size a canvas round trip costs more quality than it saves bytes. */
 export const SKIP_UNDER_BYTES = 100 * 1024;
 const SKIP_TYPES = new Set(["image/gif", "image/svg+xml", "image/webp", "image/avif"]);

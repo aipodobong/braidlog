@@ -48,7 +48,23 @@ export function liftFencesOutOfBullets(text: string): string {
     .join("\n");
 }
 
+const EMPTY_ACTION_LINE_RE = /^(?:[-*+]\s*)?(?:적혀 있는 다음 작업이 없습니다\.?|다음 작업이 없습니다\.?|없음\.?|\(없음\)|none\.?|no next actions?\.?|n\/a)$/i;
+
+/** Drop `### 다음 액션` completely when it holds only a "no actions" placeholder or nothing at all. */
+export function stripEmptyNextActions(text: string): string {
+  return text.replace(/\n{1,2}#{2,4}\s*다음\s*액션\s*\n([\s\S]*?)(?=\n#{1,4}\s|\s*$)/g, (full, body: string) => {
+    const lines = body
+      .split("\n")
+      .map((line) => line.trim())
+      .filter(Boolean);
+    if (lines.length === 0 || lines.every((line) => EMPTY_ACTION_LINE_RE.test(line))) {
+      return "";
+    }
+    return full;
+  });
+}
+
 /** Everything the panel needs from one raw answer: no wrapping fence, no fence inside a bullet. */
 export function normalizeInsightText(text: string): string {
-  return liftFencesOutOfBullets(unwrapFence(text)).trim();
+  return stripEmptyNextActions(liftFencesOutOfBullets(unwrapFence(text))).trim();
 }
