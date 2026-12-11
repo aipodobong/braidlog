@@ -65,6 +65,10 @@ vetters); `tsc` (server + web) is 0 errors and the web build is green.
      - **Email newsletter & RSS**: lightweight 1-line email subscribe form on public blog posts (D1 subscribers table + Resend free tier) and auto-generated `/rss.xml` feed so readers return when new posts go live.
      - **Interactive HTML tool embeds**: safely embed interactive calculators/charts (e.g. BNF backtest HTML reports) inside public blog posts via sandboxed iframe/route to boost dwell time and repeat visits.
      - **Long-note → SEO 1~N series auto-splitter**: one-click action on long workspace notes (e.g. 15k–25k char PRDs/research logs) that uses AI to split them into readable **Part 1–N series drafts** (each 2,000–3,500 chars with SEO title, meta description, H2/H3 structure, readable slug, and prev/next series links) into a review queue—leaving the original private note untouched and publishing to `public_posts` only after human review + PII check.
+  6. **Monetization, traffic analytics & multilingual expansion**:
+     - **Affiliate / sponsor CTA card block**: clean card component inside public blog posts (automatically tagged `rel="sponsored nofollow"` to stay compliant with Google Search spam policies) for higher-RPM product/tool/brokerage links alongside AdSense.
+     - **Public blog traffic & referrer analytics**: lightweight privacy-friendly view/referrer tracking (Google, Naver, Threads, X, top-performing posts) surfaced inside the workspace stats tab so the owner and agents can double down on winning topics.
+     - **Multilingual global publishing (`/en/p/...` + `hreflang`)**: optional native-quality English edition for high-value technical/backtest posts with proper `hreflang` and canonical linking to capture global search traffic and higher English-tier AdSense CPC.
 - **R2 bucket binding, then original avatar bytes** — a photo today lives inline as a 128×128
   data URI (a few KB, no bucket needed). Storing the original upload in R2 and serving a resized
   copy stays open until `r2_buckets` is bound on staging and the demo; `/api/v1/files` is still
