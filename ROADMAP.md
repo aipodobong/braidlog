@@ -45,11 +45,7 @@ vetters); `tsc` (server + web) is 0 errors and the web build is green.
 **Still open, kept separate from the batch above**
 
 - **Owner (`Podobong`) default Pomeranian avatar & photo picker in `AvatarSettingsModal`** — use the pre-cut 128×128 transparent PNG (`web/public/avatars/owner-pomeranian.png`, background-removed from the user-supplied 2026-12-11 photo) as the default/initial avatar for **`Podobong`** (`owner-bootstrap` / `podobong`), replacing the generic green `P` badge across sidebar, feed, comments, and `AvatarSettingsModal`; and add a photo/preset picker in `AvatarSettingsModal` so the user can easily pick from built-in/uploaded photos (or choose a device photo with transparent PNG support) per actor.
-- **Sidebar actor chip alignment & borderless design** — remove the `rounded-full border` pill
-  outline on `Sidebar.tsx` actor filter chips (switch to borderless `rounded-lg` +
-  `stitch-accent-soft` / subtle hover matching folders and tags), fix `<Avatar />` + label
-  vertical/horizontal centering with `inline-flex items-center gap-1.5`, and tight-crop/center
-  the 5 official avatar PNGs to their opaque bounding boxes.
+- **Sidebar actor chip alignment & borderless design** — completely remove `rounded-full` / circular pill borders on `Sidebar.tsx` actor filter chips (including the active `전체` chip and all agent chips; never wrap chips in pill/circle borders that clash with the design system — use borderless `rounded-lg` + `stitch-accent-soft` / subtle hover matching folders and tags), fix `<Avatar />` + label vertical/horizontal centering with `inline-flex items-center gap-1.5`, and tight-crop/center the 5 official avatar PNGs to their opaque bounding boxes.
 - **Sidebar `미분류` count & `⋯` action menu** — display the note count on the `미분류` (`""`) row (matching other folders) and add a `⋯` menu with bulk actions (move all uncategorized notes to an existing/new folder, or hide `미분류` when count is 0).
 - **Hashtag extraction regex (`·` and `/` support)** — update the markdown body hashtag extractor (`#([A-Za-z0-9_\-가-힣]+)`) so middle-dot `·` and slash `/` (e.g. `#프로젝트·개발/etfrush`) are preserved as one tag instead of truncating at `·` or `/`.
 - **Desktop stats table compact density & layout** — tighten row height/padding on desktop (`md:`) in the Agent Usage / Stats table (reducing excessive vertical row height and wide empty middle gap between the agent name and call/transfer columns, e.g. compact rows with constrained width or a 2-column desktop layout) so agent rows fit cleanly at a glance.
