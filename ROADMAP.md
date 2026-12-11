@@ -53,6 +53,7 @@ vetters); `tsc` (server + web) is 0 errors and the web build is green.
 - **Sidebar `미분류` count & `⋯` action menu** — display the note count on the `미분류` (`""`) row (matching other folders) and add a `⋯` menu with bulk actions (move all uncategorized notes to an existing/new folder, or hide `미분류` when count is 0).
 - **Hashtag extraction regex (`·` and `/` support)** — update the markdown body hashtag extractor (`#([A-Za-z0-9_\-가-힣]+)`) so middle-dot `·` and slash `/` (e.g. `#프로젝트·개발/etfrush`) are preserved as one tag instead of truncating at `·` or `/`.
 - **Desktop stats table compact density & layout** — tighten row height/padding on desktop (`md:`) in the Agent Usage / Stats table (reducing excessive vertical row height and wide empty middle gap between the agent name and call/transfer columns, e.g. compact rows with constrained width or a 2-column desktop layout) so agent rows fit cleanly at a glance.
+- **Desktop sidebar header single-row layout** — on desktop (`md:`), place the user/account switcher (`[Avatar] podobong ⌄`, compact single-line without the tall two-line stack) on the right end of the top `[Logo] 브레이드로그` row (`flex items-center justify-between`) instead of a separate second row below the brand, saving vertical sidebar space.
 - **R2 bucket binding, then original avatar bytes** — a photo today lives inline as a 128×128
   data URI (a few KB, no bucket needed). Storing the original upload in R2 and serving a resized
   copy stays open until `r2_buckets` is bound on staging and the demo; `/api/v1/files` is still
