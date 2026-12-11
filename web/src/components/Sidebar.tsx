@@ -512,7 +512,7 @@ export function Sidebar({
                 setAccountMenuOpen((v) => !v);
                 setAccountSub("none");
               }}
-              className="hidden min-w-0 flex-1 items-center justify-end gap-1.5 rounded-lg px-1.5 py-1 text-left transition-colors hover:bg-[var(--surface-2)] md:inline-flex"
+              className="inline-flex min-w-0 flex-1 items-center justify-end gap-1.5 rounded-lg px-1.5 py-1 text-left transition-colors hover:bg-[var(--surface-2)]"
             >
               <Avatar name={myActorId ?? myName ?? t("sidebar.owner")} kind="human" size={20} />
               <span className="truncate text-[12px] font-semibold">
@@ -525,38 +525,11 @@ export function Sidebar({
                 type="button"
                 aria-label={t("menu.close")}
                 onClick={onClose}
-                className="stitch-btn h-9 w-9 shrink-0 hover:opacity-80 md:hidden"
+                className="stitch-btn h-8 w-8 shrink-0 hover:opacity-80 md:hidden"
               >
-                <X className="size-5" />
+                <X className="size-4" />
               </button>
             )}
-          </div>
-          <div className="mt-1.5 flex items-center justify-between gap-2 px-1 md:hidden">
-            <button
-              type="button"
-              aria-expanded={accountMenuOpen}
-              onClick={() => {
-                setAccountMenuOpen((v) => !v);
-                setAccountSub("none");
-              }}
-              className="flex min-w-0 flex-1 items-center gap-2.5 rounded-xl px-1.5 py-1 text-left transition-colors hover:bg-white/5"
-            >
-              <span
-                className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full text-[12px] font-bold"
-                aria-hidden="true"
-              >
-                <Avatar name={myActorId ?? myName ?? t("sidebar.owner")} kind="human" size={32} />
-              </span>
-              <span className="flex min-w-0 flex-col leading-tight">
-                <span className="flex items-center gap-1 text-[13px] font-bold tracking-wide">
-                  {myName ? actorName(myName) : myActorId ? actorName(myActorId) : t("sidebar.owner")}
-                  <ChevronDown className={`size-3.5 opacity-60 transition-transform ${accountMenuOpen ? "rotate-180" : ""}`} />
-                </span>
-                <span className="truncate text-xs" style={{ color: "var(--muted)" }}>
-                  {myRole ? roleLabel(myRole, t) : t("app.subtitle")}
-                </span>
-              </span>
-            </button>
           </div>
 
           {accountMenuOpen && (

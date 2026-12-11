@@ -202,3 +202,18 @@ export function markdownToHtml(markdown: string): string {
   flushAll();
   return out.join("\n");
 }
+
+/**
+ * Wrap raw HTML (e.g., from a dropped `.html` file) in a fenced `html` code block
+ * so the note renders it inside the sandboxed preview without colliding with inner backticks.
+ */
+export function wrapHtmlAsSandboxBlock(rawHtml: string): string {
+  const cleaned = rawHtml.replace(/^\uFEFF/, "").replace(/\r\n?/g, "\n").trim();
+  if (!cleaned) return "";
+  let longest = 2;
+  for (const m of cleaned.matchAll(/`+/g)) {
+    if (m[0].length > longest) longest = m[0].length;
+  }
+  const fence = "`".repeat(longest + 1);
+  return `${fence}html\n${cleaned}\n${fence}`;
+}

@@ -3,6 +3,7 @@
 // instead of the Node environment the rest of the suite uses.
 import { describe, expect, it } from "vitest";
 import { convertHtmlToMarkdown } from "../web/src/lib/clip/html-to-markdown.js";
+import { wrapHtmlAsSandboxBlock } from "../web/src/lib/html-sandbox-core.js";
 
 describe("html-to-markdown", () => {
   it("turns a copied article into Markdown and keeps image sources in order", async () => {
@@ -31,5 +32,13 @@ describe("html-to-markdown", () => {
     );
     expect(markdown).toContain("safe");
     expect(markdown).not.toContain("javascript:");
+  });
+
+  it("wraps dropped HTML files in a fenced html sandbox block without backtick collisions", () => {
+    expect(wrapHtmlAsSandboxBlock("<div>Hello</div>")).toBe("```html\n<div>Hello</div>\n```");
+    expect(wrapHtmlAsSandboxBlock("\uFEFF<pre>```js\n1\n```</pre>")).toBe(
+      "````html\n<pre>```js\n1\n```</pre>\n````",
+    );
+    expect(wrapHtmlAsSandboxBlock("   ")).toBe("");
   });
 });

@@ -12,6 +12,7 @@ import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { ClipboardEvent as ReactClipboardEvent, DragEvent as ReactDragEvent } from "react";
 import { createTranslator, type Locale } from "../i18n";
 import { insertText, type EditorKind } from "../lib/editor";
+import { wrapHtmlAsSandboxBlock } from "../lib/html-sandbox-core";
 import { compressImage, formatBytes } from "../lib/image-compress";
 import { convertHtmlToMarkdown } from "../lib/clip/html-to-markdown";
 import {
@@ -2327,9 +2328,34 @@ export function useWorkspace() {
     const html = data?.getData("text/html") ?? "";
     const plain = data?.getData("text/plain") ?? "";
     const files = Array.from(data?.files ?? []);
+    const htmlFiles = files.filter((file) => file.type === "text/html" || /\.(html?|xhtml)$/i.test(file.name));
     const imageFiles = files.filter((file) => file.type.startsWith("image/"));
-    if (!html.trim() && imageFiles.length === 0) return;
+    if (htmlFiles.length === 0 && !html.trim() && imageFiles.length === 0) return;
     event.preventDefault();
+    if (htmlFiles.length > 0) {
+      for (const file of htmlFiles) {
+        if (file.size > 512 * 1024) {
+          showToast(t("attach.failed"));
+          continue;
+        }
+        try {
+          const raw = await file.text();
+          const block = wrapHtmlAsSandboxBlock(raw);
+          if (!block) continue;
+          const el = editorEl(kind);
+          const value = getDraftText(kind);
+          const start = el?.selectionStart ?? value.length;
+          const end = el?.selectionEnd ?? value.length;
+          const prefix = start > 0 && value[start - 1] !== "\n" ? "\n\n" : "";
+          const suffix = end < value.length && value[end] !== "\n" ? "\n\n" : "\n";
+          applyEditorResult(kind, insertText(value, start, end, `${prefix}${block}${suffix}`));
+        } catch {
+          showToast(t("attach.failed"));
+        }
+      }
+      for (const file of imageFiles) await uploadImageFile(kind, file);
+      return;
+    }
     if (html.trim()) {
       await insertRichClip(kind, html, plain);
       return;

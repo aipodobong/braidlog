@@ -83,9 +83,9 @@ curl -s -X POST 'https://braidlog-demo.aipodobong.workers.dev/api/v1/ingest' -H 
 ## 2026-12-12 更新
 
 - **公开博客模式与物理隔离**：仅将明确公开的笔记快照写入独立的 `public_posts` 表并渲染为 `/blog`、`/p/:slug`、`/en/p/:slug`，与私有笔记彻底隔离（Agent Token 禁止发布并返回 `403 ERR|public_blog_forbidden`，发布前自动执行 PII/密钥扫描 `ERR|pii_detected`）。支持**视频优先、图片其次**的 Open Graph 预览、3 套可切换访客皮肤（**Modern Magazine** / **Tech / Docs** / **Minimal Editorial**）、Workers SSR + JSON-LD + `/sitemap.xml` + `/robots.txt` + `/rss.xml` + `IndexNow` 自动推送、`/ads.txt` 与 AdSense（仅限公开页面，工作区保持无广告）、邮件订阅及流量统计。
-- **UI/UX、Podobong 头像与编辑器稳定性**：为 `Podobong` 接入默认博美犬头像与预设选择器，移除侧边栏角色筛选芯片的圆形边框；补齐`未分类`计数与 `⋯` 菜单、Markdown 标签对 `·` 与 `/` 的识别、桌面端统计表与单行侧边栏头部、透明抠图品牌 Logo 首页跳转、图片/代理 `2048px` 高清规格、`✨ AI 洞察` 删除/折叠与空行动项隐藏，以及新建笔记输入框高度防抖。
+- **UI/UX、Podobong 头像与编辑器稳定性**：为 `Podobong` 接入默认博美犬头像与预设选择器，移除侧边栏角色筛选芯片圆形边框，**统一移动端与桌面端单行侧边栏头部（Logo + 账号）**，补齐`未分类`计数与 `⋯` 菜单、Markdown 标签 `·`/`/` 识别、桌面端统计表、透明抠图品牌 Logo 首页跳转、图片/代理 `2048px` 高清规格、`✨ AI 洞察` 删除/折叠与空行动项隐藏、分享弹窗内**公开发布（博客）**开关、**拖放 `.html`/`.htm` 文件自动包装为沙盒预览块**，以及新建笔记输入框**平时单行（40px）→ 聚焦展开（180px）**。
 
-`main`（2026-12-12）基准：测试 **208/208** 全部通过（契约 204 + 公开博客 4），`tsc`（服务端 + Web）0 错误，Web 构建通过。
+`main`（2026-12-12）基准：测试 **210/210** 全部通过，`tsc`（服务端 + Web）0 错误，Web 构建通过。
 
 ## 2026-12-10 第三批更新
 
