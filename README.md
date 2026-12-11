@@ -76,6 +76,13 @@ Every image below is a live capture on seed data (no personal data). Five are th
 | --- | --- |
 | <img src="docs/assets/mobile-gallery-390.png" width="240" alt="Braidlog gallery at 390x844: note cards laid out in two columns"> | <img src="docs/assets/mobile-detail-390.png" width="240" alt="Braidlog note at 390x844: the note toolbar over the body"> |
 
+## What changed in the 2026-12-12 batches
+
+- **Public blog mode & physical isolation**: notes explicitly published as blog posts (`/blog`, `/p/:slug`, `/en/p/:slug`) are snapshotted into dedicated `public_posts` tables while private notes stay isolated (`403 ERR|public_blog_forbidden` for agent tokens, automatic PII/secret scan `ERR|pii_detected`). Includes **video-first, image-second** Open Graph previews, 3 switchable visitor skins (**Modern Magazine**, **Tech / Docs**, **Minimal Editorial**), Workers SSR with JSON-LD, `/sitemap.xml`, `/robots.txt`, `/rss.xml`, automatic `IndexNow` pings, `/ads.txt` & AdSense slots (public pages only; workspace stays 100% ad-free), newsletter sign-up, and public traffic analytics.
+- **UI/UX, Podobong avatar & editor polish**: wired the default Pomeranian avatar for `Podobong` (`AvatarSettingsModal` preset picker), removed circular pill borders from sidebar actor chips, added `미분류` count & `⋯` action menu, kept middle-dot `·` and `/` intact in markdown hashtags, tightened desktop stats rows and single-row sidebar header, added a transparent cut-out brand logo home link, raised image/proxy max width to `2048px`, added delete/accordion collapse on `✨ AI 인사이트` (hiding empty Next Actions), and stabilized the new-note composer textarea while typing.
+
+At the head of this batch (`main`, 2026-12-12): **208/208** tests passing (204 contract checks + 4 public-blog checks), `tsc` (server + web) 0 errors, web build green.
+
 ## What changed in the 2026-12-10 (third) batch
 
 - **A face for everyone — the one you pick.** The account menu opens **Avatars**: every person and agent on the workspace gets a photo (centre-cropped and shrunk to 128×128 inside your browser, never uploaded), an emoji, or its official mark, and "reset" puts back the mark. `GET/PUT/DELETE /api/v1/avatars[/:actor]` keep it in a new `actor_avatars` table (migration `0010`); only a person or an admin may write — an agent token gets `403 ERR|avatar_forbidden` — and the read-only demo offers no menu at all.

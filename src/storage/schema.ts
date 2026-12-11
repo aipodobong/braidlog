@@ -1,4 +1,4 @@
-import type { DatabaseSync } from "node:sqlite";
+﻿import type { DatabaseSync } from "node:sqlite";
 
 /**
  * The human sign-in tables from `migrations/0005_human_auth.sql`, as plain statements.
@@ -76,6 +76,96 @@ export const MENTIONS_DDL: string[] = [
   "CREATE INDEX IF NOT EXISTS idx_mentions_inbox ON mentions(target_actor, read_at, created_at DESC)",
   "CREATE INDEX IF NOT EXISTS idx_mentions_memo ON mentions(memo_id)",
 ];
+
+/**
+ * Public Blog Mode tables (`migrations/0011_public_blog.sql`).
+ * Created on-demand the same way as human auth and mentions tables.
+ */
+export const BLOG_DDL: string[] = [
+  // public_posts: published blog posts (snapshot of a note at publish time)
+  `CREATE TABLE IF NOT EXISTS public_posts (
+     id TEXT PRIMARY KEY,
+     memo_id TEXT NOT NULL UNIQUE,
+     slug TEXT NOT NULL UNIQUE,
+     title TEXT NOT NULL,
+     content_md TEXT NOT NULL,
+     excerpt_md TEXT,
+     og_video_url TEXT,
+     og_image_url TEXT,
+     series_id TEXT,
+     series_part INTEGER,
+     series_total INTEGER,
+     status TEXT NOT NULL DEFAULT 'normal' CHECK (status IN ('normal', 'archived', 'deleted')),
+     published_at TEXT NOT NULL,
+     published_by TEXT NOT NULL,
+     last_synced_at TEXT NOT NULL,
+     canonical_url TEXT,
+     hreflang_en_url TEXT
+   )`,
+  "CREATE INDEX IF NOT EXISTS idx_public_posts_status ON public_posts(status)",
+  "CREATE INDEX IF NOT EXISTS idx_public_posts_series ON public_posts(series_id)",
+
+  // blog_settings: singleton row for blog configuration
+  `CREATE TABLE IF NOT EXISTS blog_settings (
+     id INTEGER PRIMARY KEY CHECK (id = 1),
+     skin TEXT NOT NULL DEFAULT 'magazine' CHECK (skin IN ('magazine', 'docs', 'minimal')),
+     custom_domain TEXT,
+     adsense_pub_id TEXT,
+     adsense_slot_id TEXT,
+     adsense_auto_ads INTEGER NOT NULL DEFAULT 0,
+     indexnow_key TEXT,
+     newsletter_enabled INTEGER NOT NULL DEFAULT 1,
+     site_title TEXT NOT NULL DEFAULT 'Braidlog Blog',
+     site_description TEXT NOT NULL DEFAULT '',
+     author_name TEXT,
+     author_bio TEXT,
+     author_avatar_url TEXT,
+     social_twitter TEXT,
+     social_github TEXT,
+     social_linkedin TEXT,
+     updated_at TEXT NOT NULL
+   )`,
+
+  // blog_subscribers: email newsletter subscribers
+  `CREATE TABLE IF NOT EXISTS blog_subscribers (
+     email TEXT PRIMARY KEY,
+     confirmed INTEGER NOT NULL DEFAULT 0,
+     confirm_token TEXT UNIQUE,
+     created_at TEXT NOT NULL,
+     confirmed_at TEXT,
+     source_url TEXT
+   )`,
+  "CREATE INDEX IF NOT EXISTS idx_blog_subscribers_token ON blog_subscribers(confirm_token)",
+
+  // blog_views: lightweight view counter (incremented on public page load)
+  `CREATE TABLE IF NOT EXISTS blog_views (
+     post_id TEXT NOT NULL,
+     date TEXT NOT NULL,
+     count INTEGER NOT NULL DEFAULT 1,
+     PRIMARY KEY (post_id, date)
+   )`,
+
+  // blog_series_drafts: human-reviewable series parts before publish
+  `CREATE TABLE IF NOT EXISTS blog_series_drafts (
+     id TEXT PRIMARY KEY,
+     series_id TEXT NOT NULL,
+     part_number INTEGER NOT NULL,
+     title TEXT NOT NULL,
+     content_md TEXT NOT NULL,
+     excerpt_md TEXT,
+     og_video_url TEXT,
+     og_image_url TEXT,
+     status TEXT NOT NULL DEFAULT 'draft' CHECK (status IN ('draft', 'published', 'archived')),
+     created_at TEXT NOT NULL,
+     updated_at TEXT NOT NULL,
+     published_at TEXT,
+     UNIQUE (series_id, part_number)
+   )`,
+  "CREATE INDEX IF NOT EXISTS idx_blog_series_drafts_series ON blog_series_drafts(series_id)",
+];
+
+/** One string for D1's multi-statement `exec()`. */
+export const BLOG_SQL = BLOG_DDL.join(";\n") + ";";
 
 /**
  * Columns added by `migrations/0008_agent_guardrails.sql`, as `[table, column, DDL]`.
@@ -175,6 +265,116 @@ export function ensureCollabSchema(db: DatabaseSync): void {
       ...AVATAR_DDL,
       // 0008 (agent guardrails: mentions inbox).
       ...MENTIONS_DDL,
+      // 0011 (public blog mode).
+      ...BLOG_DDL,
     ].join(";\n") + ";",
   );
+}
+
+/** Ensure the public blog tables exist (idempotent, safe to call every isolate). */
+export function ensurePublicBlogSchema(db: DatabaseSync): void {
+  const tableColumns = (table: string): string[] => {
+    try {
+      return (db.prepare(`PRAGMA table_info(${table})`).all() as Array<{ name?: string }>)
+        .map((row) => String(row.name ?? ""))
+        .filter(Boolean);
+    } catch {
+      return [];
+    }
+  };
+
+  const pubColumns = tableColumns("public_posts");
+  if (!pubColumns.includes("id")) {
+    db.exec(`CREATE TABLE IF NOT EXISTS public_posts (
+      id TEXT PRIMARY KEY,
+      memo_id TEXT NOT NULL UNIQUE,
+      slug TEXT NOT NULL UNIQUE,
+      title TEXT NOT NULL,
+      content_md TEXT NOT NULL,
+      excerpt_md TEXT,
+      og_video_url TEXT,
+      og_image_url TEXT,
+      series_id TEXT,
+      series_part INTEGER,
+      series_total INTEGER,
+      status TEXT NOT NULL DEFAULT 'normal' CHECK (status IN ('normal', 'archived', 'deleted')),
+      published_at TEXT NOT NULL,
+      published_by TEXT NOT NULL,
+      last_synced_at TEXT NOT NULL,
+      canonical_url TEXT,
+      hreflang_en_url TEXT
+      INDEX idx_public_posts_status ON status,
+      INDEX idx_public_posts_series ON series_id
+    )`);
+  }
+
+  const settingsColumns = tableColumns("blog_settings");
+  if (!settingsColumns.includes("id")) {
+    db.exec(`CREATE TABLE IF NOT EXISTS blog_settings (
+      id INTEGER PRIMARY KEY CHECK (id = 1),
+      skin TEXT NOT NULL DEFAULT 'magazine' CHECK (skin IN ('magazine', 'docs', 'minimal')),
+      custom_domain TEXT,
+      adsense_pub_id TEXT,
+      adsense_slot_id TEXT,
+      adsense_auto_ads INTEGER NOT NULL DEFAULT 0,
+      indexnow_key TEXT,
+      newsletter_enabled INTEGER NOT NULL DEFAULT 1,
+      site_title TEXT NOT NULL DEFAULT 'Braidlog Blog',
+      site_description TEXT NOT NULL DEFAULT '',
+      author_name TEXT,
+      author_bio TEXT,
+      author_avatar_url TEXT,
+      social_twitter TEXT,
+      social_github TEXT,
+      social_linkedin TEXT,
+      updated_at TEXT NOT NULL
+    )`);
+  }
+
+  const subColumns = tableColumns("blog_subscribers");
+  if (!subColumns.includes("email")) {
+    db.exec([
+      `CREATE TABLE IF NOT EXISTS blog_subscribers (
+         email TEXT PRIMARY KEY,
+         confirmed INTEGER NOT NULL DEFAULT 0,
+         confirm_token TEXT UNIQUE,
+         created_at TEXT NOT NULL,
+         confirmed_at TEXT,
+         source_url TEXT
+       )`,
+      "CREATE INDEX IF NOT EXISTS idx_blog_subscribers_token ON blog_subscribers(confirm_token)",
+    ].join(";\n") + ";");
+  }
+
+  const viewsColumns = tableColumns("blog_views");
+  if (!viewsColumns.includes("post_id")) {
+    db.exec(`CREATE TABLE IF NOT EXISTS blog_views (
+      post_id TEXT NOT NULL,
+      date TEXT NOT NULL,
+      count INTEGER NOT NULL DEFAULT 1,
+      PRIMARY KEY (post_id, date)
+    )`);
+  }
+
+  const draftsColumns = tableColumns("blog_series_drafts");
+  if (!draftsColumns.includes("id")) {
+    db.exec([
+      `CREATE TABLE IF NOT EXISTS blog_series_drafts (
+         id TEXT PRIMARY KEY,
+         series_id TEXT NOT NULL,
+         part_number INTEGER NOT NULL,
+         title TEXT NOT NULL,
+         content_md TEXT NOT NULL,
+         excerpt_md TEXT,
+         og_video_url TEXT,
+         og_image_url TEXT,
+         status TEXT NOT NULL DEFAULT 'draft' CHECK (status IN ('draft', 'published', 'archived')),
+         created_at TEXT NOT NULL,
+         updated_at TEXT NOT NULL,
+         published_at TEXT,
+         UNIQUE (series_id, part_number)
+       )`,
+      "CREATE INDEX IF NOT EXISTS idx_blog_series_drafts_series ON blog_series_drafts(series_id)",
+    ].join(";\n") + ";");
+  }
 }

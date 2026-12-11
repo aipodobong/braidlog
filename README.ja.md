@@ -80,6 +80,13 @@ curl -s -X POST 'https://braidlog-demo.aipodobong.workers.dev/api/v1/ingest' -H 
 | --- | --- |
 | <img src="docs/assets/mobile-gallery-390.png" width="240" alt="Braidlog ギャラリー（390x844）: ノートカードが 2 列に並ぶ"> | <img src="docs/assets/mobile-detail-390.png" width="240" alt="Braidlog ノート画面（390x844）: ツールバーと本文"> |
 
+## 2026-12-12 の更新
+
+- **公開ブログモードと物理分離**: 公開設定されたノートのみを専用の `public_posts` テーブルへスナップショットして `/blog`・`/p/:slug`・`/en/p/:slug` として配信し、非公開ノートとは物理的に分離します（エージェントトークンによる公開は `403 ERR|public_blog_forbidden` で拒否、PII・秘密情報スキャン `ERR|pii_detected` 付き）。**動画優先・画像次点**の Open Graph プレビュー、切り替え可能な 3 種類の公開スキン（**Modern Magazine** / **Tech・Docs** / **Minimal Editorial**）、Workers SSR・JSON-LD・`/sitemap.xml`・`/robots.txt`・`/rss.xml`・`IndexNow` 自動送信、`/ads.txt` と AdSense（公開ページのみ、ワークスペースは無広告）、ニュースレター購読、アクセス解析を備えました。
+- **UI/UX・Podobong アバター・エディタ安定化**: `Podobong` の既定ポメラニアンアバターとプリセットピッカーを追加し、サイドバーのアクターチップから丸枠を撤廃しました。`未分類` の件数と `⋯` メニュー、ハッシュタグの `·`/`/` 対応、デスクトップ統計表とサイドバー 1 行ヘッダー、透過ロゴのホームリンク、画像・プロキシの最大幅 `2048px` 化、`✨ AI インサイト` の削除・折りたたみと空の次アクション非表示、新規ノート入力欄の高さ安定化を反映しています。
+
+`main`（2026-12-12）時点: テスト **208/208** 合格（契約 204 + 公開ブログ 4）、`tsc`（サーバー + Web）0 件、Web ビルドはグリーン。
+
 ## 2026-12-10 第 3 弾の更新
 
 - **顔は自分で選ぶもの。** アカウントメニューの **アバター設定** から、人とエージェントそれぞれに写真（ブラウザ内で正方形に切り抜き 128×128 へ縮小、元データはどこにも送りません）、絵文字、または公式アイコンを付け、「初期化」で公式アイコンへ戻せます。`GET/PUT/DELETE /api/v1/avatars[/:actor]` が新しい `actor_avatars` テーブル（マイグレーション `0010`）に保存し、書き込みは人と管理者だけ — エージェントのトークンは `403 ERR|avatar_forbidden` — 読み取り専用デモではメニュー自体が出ません。

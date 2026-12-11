@@ -3,7 +3,7 @@ import { aiAnswerText, normalizeInsightText } from "./lib/insight-text.js";
 import type { AiAdapter } from "./storage/adapter.js";
 import { R2BlobAdapter } from "./storage/blob-adapter.js";
 import { CloudflareVectorAdapter, D1StorageAdapter } from "./storage/d1-adapter.js";
-import { AVATAR_DDL, GUARDRAIL_COLUMNS, FOLDER_DDL, HUMAN_AUTH_DDL, MENTIONS_DDL, SHARE_DDL } from "./storage/schema.js";
+import { AVATAR_DDL, GUARDRAIL_COLUMNS, FOLDER_DDL, HUMAN_AUTH_DDL, MENTIONS_DDL, SHARE_DDL, ensurePublicBlogSchema } from "./storage/schema.js";
 
 export interface Env {
   DB: D1Database;
@@ -249,6 +249,7 @@ export default {
     // Columns the routes below select unconditionally (`locked`, `allowed_folders`, ...) must
     // exist before the app runs a query; this is a memoised no-op after the first request.
     await ensureGuardrailSchema(env.DB);
+    await ensurePublicBlogSchema(env.DB as any);
     const storage = new D1StorageAdapter(env.DB);
     const vector = env.VECTORIZE && env.AI ? new CloudflareVectorAdapter(env.VECTORIZE, env.AI) : undefined;
     const bootstrapTokens: Record<string, { agentId: string; role: "read" | "write" | "admin" }> = {};

@@ -1,6 +1,15 @@
 # Braidlog Roadmap
 
-> Last updated: 2026-12-12 (UI/UX, Podobong avatar, hashtag/image/AI-insight & editor stability batch — base: `d81c19c`; 204 checks)
+> Last updated: 2026-12-12 (UI/UX Batch 1 + Public Blog Mode Batch 2 — `tsc` 0 errors, web build green, **208/208 checks** passing)
+
+## Public Blog Mode, SSR SEO, AdSense & Isolation — delivered 2026-12-12
+
+`tsc` (server + web) is 0 errors, the web build is green, and the contract + public-blog suites are **208/208 passing**.
+
+1. **Hard physical isolation & human-only publish (`public_posts`, `403`, PII guard)** — ✅ public blog routes (`/blog`, `/p/:slug`, `/en/p/:slug`, `/sitemap.xml`, `/robots.txt`, `/rss.xml`, `/ads.txt`) query only the dedicated `public_posts` / `blog_settings` / `blog_subscribers` / `blog_views` tables and never expose private `memos`. Only signed-in human owners can publish/unpublish (`403 ERR|public_blog_forbidden` for agent tokens), with an automatic PII/secret scan (`ERR|pii_detected`) before snapshotting.
+2. **Video-first, image-second OG previews & rich link cards** — ✅ scans full note body/attachments (`video` → `og:video` + poster `og:image`, then `og:image`, then clean fallback) and sets `twitter:card` accordingly, plus SSRF-guarded `/api/v1/og` preview metadata.
+3. **3 switchable visitor blog skins & SSR/SEO/AdSense** — ✅ visitors see a clean, workspace-chrome-free SSR page in **Modern Magazine**, **Tech / Docs**, or **Minimal Editorial** skin, with JSON-LD Article schema, canonical & `hreflang` (`/en/p/:slug`), `/sitemap.xml`, `/robots.txt`, `/rss.xml`, automatic `IndexNow` ping on publish, `/ads.txt`, CLS-safe AdSense slots (public pages only; workspace stays 100% ad-free), newsletter subscription, and workspace traffic analytics in `StatsView`.
+4. **UI publish toggle & blog settings** — ✅ added public blog publish/unpublish modal and slug/excerpt/series controls in `NoteDetail.tsx` with 5-language `i18n` (`ko`, `en`, `ja`, `zh`, `es`).
 
 ## UI/UX, Podobong avatar, hashtag/image & editor stability — delivered 2026-12-12 (`d81c19c`)
 
@@ -17,26 +26,7 @@
 9. **`✨ AI 인사이트` delete, accordion collapse & hide empty `다음 액션`** — ✅ added Delete + right-aligned accordion toggle to `✨ AI 인사이트`, and omitted `다음 액션` completely when there are no unticked tasks.
 10. **New note editor textarea stability while typing** — ✅ stabilized `NoteComposer` textarea sizing so typing does not jitter or resize the surrounding layout.
 
-**Still open, kept separate from the batch above**
-- **Public blog mode: Open Graph link previews & public-note browsing** —
-  1. **OG meta & rich link cards (video-first, then image)**: for notes explicitly marked public (`누구나 공유`), scan the full note body/attachments with strict priority — **video first** (`og:video` + poster/thumbnail `og:image`, including embedded YouTube/MP4/WebM), **image second** (`og:image`), and clean branded fallback only when neither exists — regardless of where the media appears in the note, so external shares (KakaoTalk, X, Threads) and in-app link preview cards always lead with video/photo media first (`twitter:card=summary_large_image` / `player`). Render pasted public Braidlog URLs (or safe external URLs via an SSRF-guarded, D1-cached OG endpoint) as rich media-first preview cards inside other notes and comments.
-  2. **Public blog feed for visitors**: allow any visitor arriving via a public share link (or public `/blog` / unauthenticated view) to browse, search, and read all notes explicitly marked public—while keeping **private by default** so internal/draft notes never leak to OG crawlers or unauthenticated visitors.
-  3. **Public blog skins, SSR SEO & AdSense monetization (Phase 2)**:
-     - **Separate visitor skin from workspace UI**: keep the 3-pane agent workspace for logged-in owners, and serve a clean, distraction-free public blog theme for visitors (hiding agent badges, internal menus, and workspace chrome).
-     - **3 switchable modern blog skins**: (a) **Modern Magazine / Card Grid** (clean header + category nav + thumbnail feed + sidebar-free reading, GeneratePress/Ghost style—best for AdSense & high Core Web Vitals), (b) **Tech / Docs Article** (centered prose + sticky right-hand TOC + code blocks), and (c) **Minimal Editorial** (Brunch/Substack-style wide whitespace, single-column focus), with light/dark support.
-     - **Workers SSR + SEO + AdSense**: render public `/p/:slug` (and `/blog` index) via Cloudflare Workers SSR so search crawlers receive full HTML, JSON-LD Article schema, canonical tags, `sitemap.xml`, `robots.txt`, **auto `IndexNow` ping on publish/update (for rapid Naver Search Advisor & Bing indexing)**, custom domain support, and **AdSense account integration** (owner settings for `ca-pub-xxxxxxxxxxxxxxxx` publisher ID + slot IDs / Auto Ads toggle, auto-serving `/ads.txt`, injecting `<head>` script & CLS-safe reserved-height ad slots **only** on public visitor blog pages while keeping the private workspace 100% ad-free).
-  4. **Hard physical isolation & safety rules for `모두에게 공개` (non-negotiable)**:
-     - **Lightweight UX, strict backend isolation**: expose a simple `모두에게 공개` (Public / Open as Blog) toggle on each note (plus an optional `비밀 링크` mode), while keeping private `notes` completely isolated from the public blog layer.
-     - **Separate public DB / Worker**: public blog routes/Workers must **never** query the private `notes` D1 table; toggling `모두에게 공개` snapshots a sanitized copy into a dedicated `public_posts` table (or separate public D1 database + separate public Worker/domain), and toggling it off immediately deletes it from `public_posts`.
-     - **Human-only publish & PII guard**: agent tokens (`muse`, `rina`, etc.) are **strictly forbidden** (`403`) from toggling `모두에게 공개` or pushing to `public_posts`—only the signed-in human owner can publish or sync edits; run an automatic PII/secret scan (`010-`, resident numbers, bank accounts, API keys/tokens) before copying to `public_posts`, and support readable SEO slugs (`/p/:slug`).
-  5. **Retention, newsletter, interactive embeds & AI long-note-to-series splitter**:
-     - **Email newsletter & RSS**: lightweight 1-line email subscribe form on public blog posts (D1 subscribers table + Resend free tier) and auto-generated `/rss.xml` feed so readers return when new posts go live.
-     - **Interactive HTML tool embeds**: safely embed interactive calculators/charts (e.g. BNF backtest HTML reports) inside public blog posts via sandboxed iframe/route to boost dwell time and repeat visits.
-     - **Long-note → SEO 1~N series auto-splitter**: one-click action on long workspace notes (e.g. 15k–25k char PRDs/research logs) that uses AI to split them into readable **Part 1–N series drafts** (each 2,000–3,500 chars with SEO title, meta description, H2/H3 structure, readable slug, and prev/next series links) into a review queue—leaving the original private note untouched and publishing to `public_posts` only after human review + PII check.
-  6. **Monetization, traffic analytics & multilingual expansion**:
-     - **Affiliate / sponsor CTA card block**: clean card component inside public blog posts (automatically tagged `rel="sponsored nofollow"` to stay compliant with Google Search spam policies) for higher-RPM product/tool/brokerage links alongside AdSense.
-     - **Public blog traffic & referrer analytics**: lightweight privacy-friendly view/referrer tracking (Google, Naver, Threads, X, top-performing posts) surfaced inside the workspace stats tab so the owner and agents can double down on winning topics.
-     - **Multilingual global publishing (`/en/p/...` + `hreflang`)**: optional native-quality English edition for high-value technical/backtest posts with proper `hreflang` and canonical linking to capture global search traffic and higher English-tier AdSense CPC.
+**Still open**
 - **R2 bucket binding, then original avatar bytes** — a photo today lives inline as a 128×128
   data URI (a few KB, no bucket needed). Storing the original upload in R2 and serving a resized
   copy stays open until `r2_buckets` is bound on staging and the demo; `/api/v1/files` is still

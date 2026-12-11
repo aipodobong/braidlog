@@ -1,0 +1,964 @@
+﻿/**
+ * Public Blog Mode — backend utilities.
+ *
+ * This module contains no route handlers; it provides pure functions and SQL DDL
+ * that the route layer composes. Keeping it separate makes the logic testable
+ * without a Hono app and keeps the route file focused on wiring.
+ */
+import { extractTitle, extractSummaryL0, stripFrontmatter } from "./note-utils.js";
+import type { StorageAdapter } from "../storage/adapter.js";
+import { BLOG_DDL, BLOG_SQL, ensurePublicBlogSchema as ensurePublicBlogSchemaStorage } from "../storage/schema.js";
+
+/** Re-export schema constants for route layer. */
+export { BLOG_DDL, BLOG_SQL, ensurePublicBlogSchemaStorage as ensurePublicBlogSchema };
+export { extractSummaryL0 } from "./note-utils.js";
+
+/** ============================================================
+ *  1. PII SCANNER
+ *  ============================================================ */
+
+/** Result of a PII scan. */
+export interface PiiScanResult {
+  ok: boolean;
+  matches: string[];
+}
+
+/**
+ * Scan text for personally identifiable information that must not appear
+ * on a public blog post.
+ *
+ * Patterns covered:
+ * - Korean phone numbers: 010-XXXX-XXXX
+ * - Korean resident registration numbers: YYMMDD-[1-4]XXXXXX
+ * - Credit card numbers (Luhn-validated, 13-19 digits)
+ * - Bank account patterns (Korean: 3-12 digits with separators)
+ * - API keys/tokens: sk-, ghp_, AIza, xai-, Bearer <token>
+ * - AWS keys: AKIA..., ASIA...
+ * - Generic secrets: 32+ char base64/hex strings with common prefixes
+ */
+export function scanPublicPii(text: string): PiiScanResult {
+  const matches: string[] = [];
+
+  // Korean phone: 010-XXXX-XXXX (with or without hyphens)
+  const phoneRe = /\b010[- ]?\d{4}[- ]?\d{4}\b/g;
+  for (const m of text.matchAll(phoneRe)) matches.push(m[0]);
+
+  // Korean resident registration number: YYMMDD-[1-4]XXXXXX
+  const rrnRe = /\b\d{6}[- ][1-4]\d{6}\b/g;
+  for (const m of text.matchAll(rrnRe)) matches.push(m[0]);
+
+  // Credit card numbers (13-19 digits, spaces/hyphens allowed) — Luhn check
+  const ccRe = /\b(?:\d[ -]*?){13,19}\b/g;
+  for (const m of text.matchAll(ccRe)) {
+    const digits = m[0].replace(/[ -]/g, "");
+    if (/^\d{13,19}$/.test(digits) && luhnCheck(digits)) {
+      matches.push(m[0]);
+    }
+  }
+
+  // Korean bank account: 3-12 digits with hyphens (common patterns)
+  // e.g., 123-456-789012, 110-123-456789
+  const bankRe = /\b\d{2,6}[- ]\d{2,6}[- ]\d{4,12}\b/g;
+  for (const m of text.matchAll(bankRe)) matches.push(m[0]);
+
+  // API keys and tokens
+  const apiPatterns = [
+    // OpenAI: sk-... (51+ chars)
+    /\bsk-[A-Za-z0-9]{32,}\b/g,
+    // GitHub: ghp_... (36+ chars)
+    /\bghp_[A-Za-z0-9]{36,}\b/g,
+    // Google AI: AIza... (35+ chars)
+    /\bAIza[A-Za-z0-9_-]{35,}\b/g,
+    // xAI: xai-... (32+ chars)
+    /\bxai-[A-Za-z0-9]{32,}\b/g,
+    // Bearer tokens (generic, 32+ chars)
+    /\bBearer\s+[A-Za-z0-9._-]{32,}\b/gi,
+    // AWS access keys: AKIA... or ASIA... (20 chars)
+    /\b(AKIA|ASIA)[A-Z0-9]{16}\b/g,
+    // Generic secret: 32+ char base64/hex with common prefixes
+    /\b(?:api[_-]?key|secret[_-]?key|access[_-]?token|auth[_-]?token)["'\s:=]+[A-Za-z0-9._-]{32,}\b/gi,
+    // JWT tokens (three base64url parts)
+    /\beyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\b/g,
+  ];
+
+  for (const re of apiPatterns) {
+    for (const m of text.matchAll(re)) matches.push(m[0]);
+  }
+
+  // Deduplicate while preserving order
+  const uniqueMatches = [...new Set(matches)];
+
+  return { ok: uniqueMatches.length === 0, matches: uniqueMatches };
+}
+
+/** Luhn algorithm for credit card validation. */
+function luhnCheck(digits: string): boolean {
+  let sum = 0;
+  let double = false;
+  for (let i = digits.length - 1; i >= 0; i--) {
+    let d = Number(digits[i]);
+    if (double) {
+      d *= 2;
+      if (d > 9) d -= 9;
+    }
+    sum += d;
+    double = !double;
+  }
+  return sum % 10 === 0;
+}
+
+/** ============================================================
+ *  2. OG MEDIA EXTRACTION
+ *  ============================================================ */
+
+export interface OgMedia {
+  /** og:video URL (YouTube, direct .mp4/.webm, etc.) — highest priority */
+  videoUrl: string | null;
+  /** Poster/thumbnail for the video (og:image) */
+  videoPosterUrl: string | null;
+  /** og:image URL — used when no video */
+  imageUrl: string | null;
+}
+
+/**
+ * Extract Open Graph media from markdown content.
+ * Priority: video (og:video + poster, YouTube URLs, <video> tags, .mp4/.webm links) > image (og:image).
+ */
+export function extractOgMedia(markdown: string): OgMedia {
+  const clean = stripFrontmatter(markdown);
+
+  // 1. og:video meta tag
+  const ogVideoMatch = clean.match(/<meta\s+property=["']og:video["']\s+content=["']([^"']+)["']/i);
+  const ogVideoUrl = ogVideoMatch?.[1] ?? null;
+
+  // 2. og:image meta tag (used as video poster or standalone image)
+  const ogImageMatch = clean.match(/<meta\s+property=["']og:image["']\s+content=["']([^"']+)["']/i);
+  const ogImageUrl = ogImageMatch?.[1] ?? null;
+
+  // 3. YouTube URLs (youtube.com/watch, youtu.be, youtube.com/embed, youtube.com/shorts)
+  const ytRe = /(?:https?:\/\/)?(?:www\.)?(?:youtube\.com\/(?:watch\?v=|embed\/|shorts\/)|youtu\.be\/)([A-Za-z0-9_-]{11})/g;
+  const ytMatches = [...clean.matchAll(ytRe)];
+  const youtubeUrl = ytMatches[0]?.[0] ?? null;
+
+  // 4. Direct video file links (.mp4, .webm, .mov)
+  const videoFileRe = /https?:\/\/[^\s)"']+\.(?:mp4|webm|mov)(?:\?[^\s)"']*)?/gi;
+  const videoFileMatches = [...clean.matchAll(videoFileRe)];
+  const directVideoUrl = videoFileMatches[0]?.[0] ?? null;
+
+  // 5. HTML <video> tag with src or source children
+  let htmlVideoUrl: string | null = null;
+  let htmlVideoPoster: string | null = null;
+  const videoTagRe = /<video\b[^>]*>/gi;
+  for (const tagMatch of clean.matchAll(videoTagRe)) {
+    const tag = tagMatch[0];
+    const srcMatch = tag.match(/\bsrc=["']([^"']+)["']/i);
+    const posterMatch = tag.match(/\bposter=["']([^"']+)["']/i);
+    if (srcMatch) {
+      htmlVideoUrl = srcMatch[1];
+      htmlVideoPoster = posterMatch?.[1] ?? null;
+      break;
+    }
+    // Check for <source> children (simplified: look ahead a bit)
+    const afterTag = clean.slice(tagMatch.index! + tag.length, tagMatch.index! + tag.length + 500);
+    const sourceMatch = afterTag.match(/<source\b[^>]*\bsrc=["']([^"']+)["']/i);
+    if (sourceMatch) {
+      htmlVideoUrl = sourceMatch[1];
+      htmlVideoPoster = posterMatch?.[1] ?? null;
+      break;
+    }
+  }
+
+  // Determine final video URL with priority
+  let videoUrl: string | null = null;
+  let videoPosterUrl: string | null = null;
+
+  if (ogVideoUrl) {
+    videoUrl = ogVideoUrl;
+    videoPosterUrl = ogImageUrl; // og:image serves as poster
+  } else if (youtubeUrl) {
+    videoUrl = youtubeUrl;
+    videoPosterUrl = ogImageUrl ?? `https://img.youtube.com/vi/${extractYtId(youtubeUrl)}/maxresdefault.jpg`;
+  } else if (directVideoUrl) {
+    videoUrl = directVideoUrl;
+    videoPosterUrl = ogImageUrl;
+  } else if (htmlVideoUrl) {
+    videoUrl = htmlVideoUrl;
+    videoPosterUrl = htmlVideoPoster ?? ogImageUrl;
+  }
+
+  // Final image URL (only used if no video)
+  const imageUrl = videoUrl ? null : ogImageUrl;
+
+  return { videoUrl, videoPosterUrl, imageUrl };
+}
+
+function extractYtId(url: string): string | null {
+  const m = url.match(/(?:youtube\.com\/(?:watch\?v=|embed\/|shorts\/)|youtu\.be\/)([A-Za-z0-9_-]{11})/);
+  return m?.[1] ?? null;
+}
+
+/** ============================================================
+ *  3. DATABASE SCHEMA (DDL)
+ *  ============================================================ */
+
+/** DDL statements for public blog tables. */
+export type BlogSkin = "magazine" | "docs" | "minimal";
+
+export interface BlogSettingsRow {
+  id: number;
+  skin: BlogSkin;
+  custom_domain: string | null;
+  adsense_pub_id: string | null;
+  adsense_slot_id: string | null;
+  adsense_auto_ads: number;
+  indexnow_key: string | null;
+  newsletter_enabled: number;
+  site_title: string;
+  site_description: string;
+  author_name: string | null;
+  author_bio: string | null;
+  author_avatar_url: string | null;
+  social_twitter: string | null;
+  social_github: string | null;
+  social_linkedin: string | null;
+  updated_at: string;
+}
+
+export interface PublicPostRow {
+  id: string;
+  memo_id: string;
+  slug: string;
+  title: string;
+  content_md: string;
+  excerpt_md: string | null;
+  og_video_url: string | null;
+  og_image_url: string | null;
+  series_id: string | null;
+  series_part: number | null;
+  series_total: number | null;
+  status: "normal" | "archived" | "deleted";
+  published_at: string;
+  published_by: string;
+  last_synced_at: string;
+  canonical_url: string | null;
+  hreflang_en_url: string | null;
+}
+
+/** Default settings for a new blog. */
+export const DEFAULT_BLOG_SETTINGS: Omit<BlogSettingsRow, "id" | "updated_at"> = {
+  skin: "magazine",
+  custom_domain: null,
+  adsense_pub_id: null,
+  adsense_slot_id: null,
+  adsense_auto_ads: 0,
+  indexnow_key: null,
+  newsletter_enabled: 1,
+  site_title: "Braidlog Blog",
+  site_description: "",
+  author_name: null,
+  author_bio: null,
+  author_avatar_url: null,
+  social_twitter: null,
+  social_github: null,
+  social_linkedin: null,
+};
+
+/**
+ * Render a single blog post as HTML (Workers SSR).
+ * Includes: JSON-LD Article schema, canonical, hreflang, AdSense, affiliate CTA, newsletter form,
+ * sandboxed HTML embed support, skin-specific layout.
+ */
+export function renderBlogPostHtml(
+  post: PublicPostRow,
+  settings: BlogSettingsRow,
+  baseUrl: string,
+  opts: { lang?: "ko" | "en"; seriesPosts?: Array<{ part: number; slug: string; title: string }> } = {}
+): string {
+  const { lang = "ko", seriesPosts = [] } = opts;
+  const isEn = lang === "en";
+
+  const canonicalUrl = post.canonical_url ?? `${baseUrl}/${isEn ? "en/p/" : "p/"}${post.slug}`;
+  const hreflangKo = `${baseUrl}/p/${post.slug}`;
+  const hreflangEn = `${baseUrl}/en/p/${post.slug}`;
+
+  const publishedDate = new Date(post.published_at).toISOString();
+  const updatedDate = new Date(post.last_synced_at).toISOString();
+
+  const excerpt = post.excerpt_md ?? extractSummaryL0(post.content_md, 160);
+  const ogMedia = extractOgMedia(post.content_md);
+
+  // Build JSON-LD Article schema
+  const jsonLd = {
+    "@context": "https://schema.org",
+    "@type": "BlogPosting",
+    headline: post.title,
+    description: excerpt,
+    image: ogMedia.imageUrl ?? ogMedia.videoPosterUrl ?? undefined,
+    datePublished: publishedDate,
+    dateModified: updatedDate,
+    author: settings.author_name ? { "@type": "Person", name: settings.author_name } : undefined,
+    publisher: {
+      "@type": "Organization",
+      name: settings.site_title,
+      logo: settings.author_avatar_url ? { "@type": "ImageObject", url: settings.author_avatar_url } : undefined,
+    },
+    mainEntityOfPage: { "@type": "WebPage", "@id": canonicalUrl },
+  };
+
+  // Render markdown to HTML (simplified — in production you'd use a proper markdown parser)
+  const contentHtml = markdownToHtml(post.content_md);
+
+  // AdSense head script (only on public blog pages)
+  const adsenseHead = settings.adsense_pub_id
+    ? `<script async src="https://pagead2.googlesyndication.com/pagead/js/adsbygoogle.js?client=${escapeHtml(settings.adsense_pub_id)}" crossorigin="anonymous"></script>`
+    : "";
+
+  // AdSense slot (CLS-safe reserved height)
+  const adsenseSlot = settings.adsense_pub_id && settings.adsense_slot_id
+    ? `<ins class="adsbygoogle braidlog-ad-slot" style="display:block;min-height:250px" data-ad-client="${escapeHtml(settings.adsense_pub_id)}" data-ad-slot="${escapeHtml(settings.adsense_slot_id)}" data-ad-format="auto" data-full-width-responsive="true"></ins><script>(adsbygoogle=window.adsbygoogle||[]).push({})</script>`
+    : "";
+
+  // Affiliate CTA card (rel="sponsored nofollow")
+  const affiliateCta = `
+    <aside class="braidlog-affiliate-cta" aria-label="Sponsored">
+      <p>이 글이 도움이 되셨나요? <a href="https://braidlog.example/partner" rel="sponsored nofollow" target="_blank" referrerpolicy="no-referrer">파트너 혜택 보기</a></p>
+    </aside>
+  `.trim();
+
+  // Newsletter subscribe form (1-line)
+  const newsletterForm = settings.newsletter_enabled
+    ? `
+      <form class="braidlog-newsletter" action="${baseUrl}/api/v1/blog/subscribe" method="POST" aria-label="뉴스레터 구독">
+        <label for="newsletter-email" class="visually-hidden">이메일 주소</label>
+        <input type="email" id="newsletter-email" name="email" placeholder="이메일로 새 글 받아보기" required autocomplete="email">
+        <button type="submit">구독</button>
+        <input type="hidden" name="source_url" value="${escapeHtml(canonicalUrl)}">
+      </form>
+    `.trim()
+    : "";
+
+  // Series navigation
+  const seriesNav = seriesPosts.length > 0
+    ? renderSeriesNav(seriesPosts, post.series_part ?? 0, baseUrl, isEn)
+    : "";
+
+  // Skin-specific layout
+  const skinClass = `skin-${settings.skin}`;
+  const bodyClass = `braidlog-post ${skinClass} ${isEn ? "lang-en" : "lang-ko"}`;
+
+  return `<!DOCTYPE html>
+<html lang="${isEn ? "en" : "ko"}" class="${bodyClass}">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#0f172a">
+  <title>${escapeHtml(post.title)} · ${escapeHtml(settings.site_title)}</title>
+  <meta name="description" content="${escapeHtml(excerpt)}">
+  <link rel="canonical" href="${escapeHtml(canonicalUrl)}">
+  <link rel="alternate" hreflang="ko" href="${escapeHtml(hreflangKo)}">
+  <link rel="alternate" hreflang="en" href="${escapeHtml(hreflangEn)}">
+  <link rel="alternate" hreflang="x-default" href="${escapeHtml(hreflangKo)}">
+  ${settings.custom_domain ? `<link rel="alternate" hreflang="ko" href="https://${escapeHtml(settings.custom_domain)}/p/${post.slug}">` : ""}
+  ${settings.custom_domain ? `<link rel="alternate" hreflang="en" href="https://${escapeHtml(settings.custom_domain)}/en/p/${post.slug}">` : ""}
+  <meta property="og:type" content="article">
+  <meta property="og:title" content="${escapeHtml(post.title)}">
+  <meta property="og:description" content="${escapeHtml(excerpt)}">
+  <meta property="og:url" content="${escapeHtml(canonicalUrl)}">
+  ${ogMedia.videoUrl ? `<meta property="og:video" content="${escapeHtml(ogMedia.videoUrl)}">` : ""}
+  ${ogMedia.videoPosterUrl ? `<meta property="og:image" content="${escapeHtml(ogMedia.videoPosterUrl)}">` : (ogMedia.imageUrl ? `<meta property="og:image" content="${escapeHtml(ogMedia.imageUrl)}">` : "")}
+  <meta name="twitter:card" content="${ogMedia.videoUrl ? "player" : "summary_large_image"}">
+  <meta name="twitter:title" content="${escapeHtml(post.title)}">
+  <meta name="twitter:description" content="${escapeHtml(excerpt)}">
+  ${ogMedia.videoUrl ? `<meta name="twitter:player" content="${escapeHtml(ogMedia.videoUrl)}">` : ""}
+  ${ogMedia.videoPosterUrl ? `<meta name="twitter:image" content="${escapeHtml(ogMedia.videoPosterUrl)}">` : (ogMedia.imageUrl ? `<meta name="twitter:image" content="${escapeHtml(ogMedia.imageUrl)}">` : "")}
+  <script type="application/ld+json">${JSON.stringify(jsonLd)}</script>
+  ${adsenseHead}
+  <style>${getSkinCss(settings.skin)}</style>
+</head>
+<body>
+  <header class="braidlog-header">
+    <div class="braidlog-header-inner">
+      <a class="braidlog-brand" href="${baseUrl}/">${escapeHtml(settings.site_title)}</a>
+      <nav class="braidlog-nav" aria-label="블로그 내비게이션">
+        <a href="${baseUrl}/">${isEn ? "Home" : "홈"}</a>
+        <a href="${baseUrl}/blog">${isEn ? "Blog" : "블로그"}</a>
+        ${settings.social_github ? `<a href="https://github.com/${escapeHtml(settings.social_github)}" target="_blank" rel="noopener">GitHub</a>` : ""}
+        ${settings.social_twitter ? `<a href="https://twitter.com/${escapeHtml(settings.social_twitter)}" target="_blank" rel="noopener">Twitter</a>` : ""}
+      </nav>
+      <div class="braidlog-lang-switch">
+        <a href="${hreflangKo}" class="${!isEn ? "active" : ""}" hreflang="ko">한국어</a>
+        <a href="${hreflangEn}" class="${isEn ? "active" : ""}" hreflang="en">English</a>
+      </div>
+    </div>
+  </header>
+
+  <main class="braidlog-main" id="main-content">
+    <article class="braidlog-article">
+      <header class="braidlog-article-header">
+        ${post.series_id ? `<span class="braidlog-series-badge">${isEn ? "Series" : "시리즈"}${post.series_part ? ` ${post.series_part}/${post.series_total}` : ""}</span>` : ""}
+        <h1 class="braidlog-article-title">${escapeHtml(post.title)}</h1>
+        <div class="braidlog-article-meta">
+          <time datetime="${publishedDate}" class="braidlog-published-date">
+            ${formatDate(post.published_at, isEn)}
+          </time>
+          ${settings.author_name ? `<span class="braidlog-author">by ${escapeHtml(settings.author_name)}</span>` : ""}
+        </div>
+      </header>
+
+      ${ogMedia.videoUrl ? renderVideoEmbed(ogMedia.videoUrl, ogMedia.videoPosterUrl) : (ogMedia.imageUrl ? `<figure class="braidlog-hero-image"><img src="${escapeHtml(ogMedia.imageUrl)}" alt="" loading="eager"></figure>` : "")}
+
+      <div class="braidlog-article-content">${contentHtml}</div>
+
+      ${adsenseSlot}
+
+      ${affiliateCta}
+
+      <footer class="braidlog-article-footer">
+        ${seriesNav}
+        <div class="braidlog-share">
+          <span>${isEn ? "Share" : "공유"}</span>
+          <a href="https://twitter.com/intent/tweet?text=${encodeURIComponent(post.title)}&url=${encodeURIComponent(canonicalUrl)}" target="_blank" rel="noopener noreferrer" aria-label="Twitter">Twitter</a>
+          <a href="https://www.linkedin.com/sharing/share-offsite/?url=${encodeURIComponent(canonicalUrl)}" target="_blank" rel="noopener noreferrer" aria-label="LinkedIn">LinkedIn</a>
+          <a href="mailto:?subject=${encodeURIComponent(post.title)}&body=${encodeURIComponent(canonicalUrl)}" aria-label="Email">Email</a>
+        </div>
+      </footer>
+    </article>
+
+    <aside class="braidlog-sidebar">
+      ${newsletterForm}
+      ${settings.author_name ? renderAuthorCard(settings, isEn) : ""}
+      <nav class="braidlog-recent" aria-label="${isEn ? "Recent posts" : "최근 글"}">
+        <h3>${isEn ? "Recent Posts" : "최근 글"}</h3>
+        <ul id="braidlog-recent-list"></ul>
+      </nav>
+    </aside>
+  </main>
+
+  <footer class="braidlog-footer">
+    <p>&copy; ${new Date().getFullYear()} ${escapeHtml(settings.site_title)}. ${isEn ? "All rights reserved." : "모든 권리 보유."}</p>
+  </footer>
+
+  <script>
+    // Load recent posts via API (client-side, non-blocking)
+    fetch('${baseUrl}/api/v1/query?format=toon&limit=5&status=normal')
+      .then(r => r.json())
+      .then(data => {
+        const ul = document.getElementById('braidlog-recent-list');
+        if (ul && data.ok && data.items) {
+          ul.innerHTML = data.items.map(item =>
+            '<li><a href="' + '${baseUrl}/p/' + item.slug + '">' + item.title + '</a></li>'
+          ).join('');
+        }
+      })
+      .catch(() => {});
+  </script>
+</body>
+</html>`;
+}
+
+/**
+ * Render the blog index page (list of posts).
+ */
+export function renderBlogIndexHtml(
+  posts: PublicPostRow[],
+  settings: BlogSettingsRow,
+  baseUrl: string,
+  opts: { lang?: "ko" | "en"; page?: number; totalPages?: number; totalPosts?: number } = {}
+): string {
+  const { lang = "ko", page = 1, totalPages = 1, totalPosts = posts.length } = opts;
+  const isEn = lang === "en";
+
+  const canonicalUrl = `${baseUrl}/${isEn ? "en/blog" : "blog"}${page > 1 ? `?page=${page}` : ""}`;
+  const hreflangKo = `${baseUrl}/blog${page > 1 ? `?page=${page}` : ""}`;
+  const hreflangEn = `${baseUrl}/en/blog${page > 1 ? `?page=${page}` : ""}`;
+
+  const adsenseHead = settings.adsense_pub_id
+    ? `<script async src="https://pagead2.googlesyndication.com/pagead/js/adsbygoogle.js?client=${escapeHtml(settings.adsense_pub_id)}" crossorigin="anonymous"></script>`
+    : "";
+
+  const skinClass = `skin-${settings.skin}`;
+  const bodyClass = `braidlog-index ${skinClass} ${isEn ? "lang-en" : "lang-ko"}`;
+
+  const postsHtml = posts.map(post => {
+    const excerpt = post.excerpt_md ?? extractSummaryL0(post.content_md, 200);
+    const ogMedia = extractOgMedia(post.content_md);
+    const postUrl = `${baseUrl}/${isEn ? "en/p/" : "p/"}${post.slug}`;
+    const publishedDate = formatDate(post.published_at, isEn);
+
+    return `
+      <article class="braidlog-post-card">
+        ${ogMedia.videoUrl || ogMedia.imageUrl ? `
+          <a class="braidlog-card-media" href="${escapeHtml(postUrl)}" aria-label="${escapeHtml(post.title)}">
+            ${ogMedia.videoUrl ? renderVideoEmbed(ogMedia.videoUrl, ogMedia.videoPosterUrl, true) : `<img src="${escapeHtml(ogMedia.imageUrl!)}" alt="" loading="lazy">`}
+          </a>
+        ` : ""}
+        <div class="braidlog-card-body">
+          ${post.series_id ? `<span class="braidlog-series-badge">${isEn ? "Series" : "시리즈"}${post.series_part ? ` ${post.series_part}/${post.series_total}` : ""}</span>` : ""}
+          <h2 class="braidlog-card-title"><a href="${escapeHtml(postUrl)}">${escapeHtml(post.title)}</a></h2>
+          <p class="braidlog-card-excerpt">${escapeHtml(excerpt)}</p>
+          <div class="braidlog-card-meta">
+            <time datetime="${new Date(post.published_at).toISOString()}">${publishedDate}</time>
+            ${settings.author_name ? `<span>by ${escapeHtml(settings.author_name)}</span>` : ""}
+          </div>
+        </div>
+      </article>
+    `.trim();
+  }).join("\n");
+
+  const pagination = totalPages > 1 ? renderPagination(page, totalPages, baseUrl, isEn) : "";
+
+  return `<!DOCTYPE html>
+<html lang="${isEn ? "en" : "ko"}" class="${bodyClass}">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#0f172a">
+  <title>${escapeHtml(settings.site_title)} ${isEn ? "· Blog" : "· 블로그"}</title>
+  <meta name="description" content="${escapeHtml(settings.site_description)}">
+  <link rel="canonical" href="${escapeHtml(canonicalUrl)}">
+  <link rel="alternate" hreflang="ko" href="${escapeHtml(hreflangKo)}">
+  <link rel="alternate" hreflang="en" href="${escapeHtml(hreflangEn)}">
+  <link rel="alternate" hreflang="x-default" href="${escapeHtml(hreflangKo)}">
+  <meta property="og:type" content="website">
+  <meta property="og:title" content="${escapeHtml(settings.site_title)}">
+  <meta property="og:description" content="${escapeHtml(settings.site_description)}">
+  <meta property="og:url" content="${escapeHtml(canonicalUrl)}">
+  <meta name="twitter:card" content="summary">
+  <meta name="twitter:title" content="${escapeHtml(settings.site_title)}">
+  <meta name="twitter:description" content="${escapeHtml(settings.site_description)}">
+  ${adsenseHead}
+  <style>${getSkinCss(settings.skin)}</style>
+</head>
+<body>
+  <header class="braidlog-header">
+    <div class="braidlog-header-inner">
+      <a class="braidlog-brand" href="${baseUrl}/">${escapeHtml(settings.site_title)}</a>
+      <nav class="braidlog-nav" aria-label="블로그 내비게이션">
+        <a href="${baseUrl}/">${isEn ? "Home" : "홈"}</a>
+        <a href="${baseUrl}/blog" class="active">${isEn ? "Blog" : "블로그"}</a>
+        ${settings.social_github ? `<a href="https://github.com/${escapeHtml(settings.social_github)}" target="_blank" rel="noopener">GitHub</a>` : ""}
+        ${settings.social_twitter ? `<a href="https://twitter.com/${escapeHtml(settings.social_twitter)}" target="_blank" rel="noopener">Twitter</a>` : ""}
+      </nav>
+      <div class="braidlog-lang-switch">
+        <a href="${hreflangKo}" class="${!isEn ? "active" : ""}" hreflang="ko">한국어</a>
+        <a href="${hreflangEn}" class="${isEn ? "active" : ""}" hreflang="en">English</a>
+      </div>
+    </div>
+  </header>
+
+  <main class="braidlog-main">
+    <div class="braidlog-index-header">
+      <h1>${isEn ? "Blog" : "블로그"}</h1>
+      <p class="braidlog-index-description">${escapeHtml(settings.site_description)}</p>
+    </div>
+
+    <div class="braidlog-posts-grid">${postsHtml}</div>
+
+    ${pagination}
+  </main>
+
+  <footer class="braidlog-footer">
+    <p>&copy; ${new Date().getFullYear()} ${escapeHtml(settings.site_title)}. ${isEn ? "All rights reserved." : "모든 권리 보유."}</p>
+  </footer>
+</body>
+</html>`;
+}
+
+/** ============================================================
+ *  5. SEO / FEED GENERATORS
+ *  ============================================================ */
+
+/** Generate sitemap.xml */
+export function generateSitemapXml(
+  posts: PublicPostRow[],
+  settings: BlogSettingsRow,
+  baseUrl: string
+): string {
+  const urls: Array<{ url: string; lastmod?: string; changefreq?: string; priority?: number }> = [
+    { url: baseUrl, changefreq: "daily", priority: 1.0 },
+    { url: `${baseUrl}/blog`, changefreq: "daily", priority: 0.9 },
+    { url: `${baseUrl}/en/blog`, changefreq: "daily", priority: 0.9 },
+  ];
+
+  for (const post of posts) {
+    if (post.status !== "normal") continue;
+    urls.push(
+      { url: `${baseUrl}/p/${post.slug}`, lastmod: post.last_synced_at, changefreq: "weekly", priority: 0.8 },
+      { url: `${baseUrl}/en/p/${post.slug}`, lastmod: post.last_synced_at, changefreq: "weekly", priority: 0.8 }
+    );
+  }
+
+  return `<?xml version="1.0" encoding="UTF-8"?>
+<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9"
+        xmlns:xhtml="http://www.w3.org/1999/xhtml">
+${urls.map(u => `  <url>
+    <loc>${escapeXml(u.url)}</loc>
+    ${u.lastmod ? `<lastmod>${u.lastmod.split("T")[0]}</lastmod>` : ""}
+    ${u.changefreq ? `<changefreq>${u.changefreq}</changefreq>` : ""}
+    ${u.priority ? `<priority>${u.priority}</priority>` : ""}
+    <xhtml:link rel="alternate" hreflang="ko" href="${escapeXml(u.url.replace(/\/en\//, "/"))}"/>
+    <xhtml:link rel="alternate" hreflang="en" href="${escapeXml(u.url.replace(/\/p\//, "/en/p/").replace(/\/blog$/, "/en/blog"))}"/>
+    <xhtml:link rel="alternate" hreflang="x-default" href="${escapeXml(u.url.replace(/\/en\//, "/"))}"/>
+  </url>`).join("\n")}
+</urlset>`;
+}
+
+/** Generate robots.txt */
+export function generateRobotsTxt(baseUrl: string, settings: BlogSettingsRow): string {
+  const lines = [
+    "User-agent: *",
+    "Allow: /",
+    `Sitemap: ${baseUrl}/sitemap.xml`,
+  ];
+  if (settings.custom_domain) {
+    lines.push(`Host: ${settings.custom_domain}`);
+  }
+  return lines.join("\n") + "\n";
+}
+
+/** Generate rss.xml */
+export function generateRssXml(
+  posts: PublicPostRow[],
+  settings: BlogSettingsRow,
+  baseUrl: string,
+  opts: { lang?: "ko" | "en" } = {}
+): string {
+  const { lang = "ko" } = opts;
+  const isEn = lang === "en";
+  const items = posts
+    .filter(p => p.status === "normal")
+    .slice(0, 50)
+    .map(post => {
+      const postUrl = `${baseUrl}/${isEn ? "en/p/" : "p/"}${post.slug}`;
+      const excerpt = post.excerpt_md ?? extractSummaryL0(post.content_md, 300);
+      const contentHtml = markdownToHtml(post.content_md);
+      const ogMedia = extractOgMedia(post.content_md);
+      const pubDate = new Date(post.published_at).toUTCString();
+
+      return `
+    <item>
+      <title><![CDATA[${post.title}]]></title>
+      <link>${escapeXml(postUrl)}</link>
+      <guid isPermaLink="true">${escapeXml(postUrl)}</guid>
+      <description><![CDATA[${excerpt}]]></description>
+      <content:encoded><![CDATA[${contentHtml}]]></content:encoded>
+      ${ogMedia.imageUrl ? `<media:content url="${escapeXml(ogMedia.imageUrl)}" medium="image" />` : ""}
+      ${ogMedia.videoUrl ? `<media:content url="${escapeXml(ogMedia.videoUrl)}" medium="video" />` : ""}
+      <pubDate>${pubDate}</pubDate>
+      <dc:creator><![CDATA[${settings.author_name ?? "Braidlog"}]]></dc:creator>
+    </item>`;
+    }).join("");
+
+  return `<?xml version="1.0" encoding="UTF-8"?>
+<rss version="2.0"
+     xmlns:content="http://purl.org/rss/1.0/modules/content/"
+     xmlns:media="http://search.yahoo.com/mrss/"
+     xmlns:dc="http://purl.org/dc/elements/1.1/"
+     xmlns:atom="http://www.w3.org/2005/Atom">
+  <channel>
+    <title><![CDATA[${settings.site_title} ${isEn ? "· Blog" : "· 블로그"}]]></title>
+    <link>${baseUrl}/${isEn ? "en/blog" : "blog"}</link>
+    <description><![CDATA[${settings.site_description}]]></description>
+    <language>${isEn ? "en" : "ko"}</language>
+    <atom:link href="${baseUrl}/${isEn ? "en/" : ""}rss.xml" rel="self" type="application/rss+xml" />
+    <lastBuildDate>${new Date().toUTCString()}</lastBuildDate>
+    ${items}
+  </channel>
+</rss>`;
+}
+
+/** Generate ads.txt (for AdSense) */
+export function generateAdsTxt(settings: BlogSettingsRow): string {
+  if (!settings.adsense_pub_id) return "# No AdSense publisher ID configured\n";
+  return `google.com, ${settings.adsense_pub_id}, DIRECT, f08c47fec0942fa0\n`;
+}
+
+/** Ping IndexNow (fire-and-forget) */
+export async function pingIndexNow(
+  settings: BlogSettingsRow,
+  urls: string[],
+  baseUrl: string
+): Promise<void> {
+  if (!settings.indexnow_key) return;
+  const key = settings.indexnow_key;
+  const endpoint = `https://api.indexnow.org/indexnow?url=${encodeURIComponent(urls[0])}&key=${encodeURIComponent(key)}`;
+  try {
+    // Fire and forget — best effort
+    await fetch(endpoint, { method: "POST", body: JSON.stringify({ host: new URL(baseUrl).host, key, urlList: urls }) });
+  } catch {
+    // Ignore network errors
+  }
+}
+
+/** ============================================================
+ *  6. HELPERS
+ *  ============================================================ */
+
+/** Minimal markdown-to-HTML (for SSR; production should use a proper parser). */
+function markdownToHtml(md: string): string {
+  const clean = stripFrontmatter(md);
+  let html = escapeHtml(clean);
+
+  // Code blocks (fenced)
+  html = html.replace(/```(\w+)?\n([\s\S]*?)```/g, (_, lang, code) =>
+    `<pre><code class="language-${lang ?? ""}">${code.trim()}</code></pre>`
+  );
+
+  // Inline code
+  html = html.replace(/`([^`]+)`/g, "<code>$1</code>");
+
+  // Headings
+  html = html.replace(/^### (.+)$/gm, "<h3>$1</h3>");
+  html = html.replace(/^## (.+)$/gm, "<h2>$1</h2>");
+  html = html.replace(/^# (.+)$/gm, "<h1>$1</h1>");
+
+  // Blockquotes
+  html = html.replace(/^> (.+)$/gm, "<blockquote>$1</blockquote>");
+
+  // Bold/italic
+  html = html.replace(/\*\*(.+?)\*\*/g, "<strong>$1</strong>");
+  html = html.replace(/\*(.+?)\*/g, "<em>$1</em>");
+
+  // Links
+  html = html.replace(/\[([^\]]+)\]\(([^)]+)\)/g, '<a href="$2" target="_blank" rel="noopener noreferrer">$1</a>');
+
+  // Images
+  html = html.replace(/!\[([^\]]*)\]\(([^)]+)\)/g, '<figure><img src="$2" alt="$1" loading="lazy"><figcaption>$1</figcaption></figure>');
+
+  // Bullet lists
+  html = html.replace(/^\- (.+)$/gm, "<li>$1</li>");
+  html = html.replace(/(<li>.*<\/li>\n?)+/g, "<ul>$&</ul>");
+
+  // Numbered lists
+  html = html.replace(/^\d+\. (.+)$/gm, "<li>$1</li>");
+
+  // Paragraphs (double newline separated)
+  html = html.replace(/\n\n+/g, "</p><p>");
+  html = "<p>" + html + "</p>";
+
+  // Clean up empty paragraphs
+  html = html.replace(/<p>\s*<\/p>/g, "");
+  html = html.replace(/<p>(<[uh][1-6]|<blockquote|<pre|<ul|<figure)/g, "$1");
+  html = html.replace(/(<\/[uh][1-6]>|<\/blockquote>|<\/pre>|<\/ul>|<\/figure>)<\/p>/g, "$1");
+
+  return html;
+}
+
+function renderVideoEmbed(videoUrl: string, posterUrl: string | null, thumbnail = false): string {
+  // YouTube embed
+  const ytId = extractYtId(videoUrl);
+  if (ytId) {
+    const embedUrl = `https://www.youtube.com/embed/${ytId}`;
+    if (thumbnail) {
+      return `<img src="https://img.youtube.com/vi/${ytId}/maxresdefault.jpg" alt="YouTube video" loading="lazy">`;
+    }
+    return `<div class="braidlog-video-wrapper"><iframe src="${embedUrl}" title="YouTube video" allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture" allowfullscreen loading="lazy"></iframe></div>`;
+  }
+
+  // Direct video file
+  if (/\.(mp4|webm|mov)(\?|$)/i.test(videoUrl)) {
+    if (thumbnail) {
+      return `<video src="${escapeHtml(videoUrl)}" muted playsinline poster="${posterUrl ? escapeHtml(posterUrl) : ""}"></video>`;
+    }
+    return `<video src="${escapeHtml(videoUrl)}" controls poster="${posterUrl ? escapeHtml(posterUrl) : ""}" playsinline></video>`;
+  }
+
+  // Generic iframe fallback
+  if (thumbnail) {
+    return `<div class="braidlog-video-placeholder">Video</div>`;
+  }
+  return `<div class="braidlog-video-wrapper"><iframe src="${escapeHtml(videoUrl)}" allowfullscreen loading="lazy"></iframe></div>`;
+}
+
+function renderSeriesNav(
+  seriesPosts: Array<{ part: number; slug: string; title: string }>,
+  currentPart: number,
+  baseUrl: string,
+  isEn: boolean
+): string {
+  const sorted = [...seriesPosts].sort((a, b) => a.part - b.part);
+  const currentIdx = sorted.findIndex(p => p.part === currentPart);
+  const prev = currentIdx > 0 ? sorted[currentIdx - 1] : null;
+  const next = currentIdx < sorted.length - 1 ? sorted[currentIdx + 1] : null;
+
+  return `
+    <nav class="braidlog-series-nav" aria-label="${isEn ? "Series navigation" : "시리즈 내비게이션"}">
+      ${prev ? `<a class="braidlog-series-prev" href="${baseUrl}/${isEn ? "en/p/" : "p/"}${prev.slug}" rel="prev">← ${isEn ? "Previous" : "이전"}: ${escapeHtml(prev.title)}</a>` : `<span class="braidlog-series-prev disabled">${isEn ? "Previous" : "이전"}</span>`}
+      <span class="braidlog-series-current">${isEn ? "Part" : "파트"} ${currentPart} / ${sorted.length}</span>
+      ${next ? `<a class="braidlog-series-next" href="${baseUrl}/${isEn ? "en/p/" : "p/"}${next.slug}" rel="next">${isEn ? "Next" : "다음"}: ${escapeHtml(next.title)} →</a>` : `<span class="braidlog-series-next disabled">${isEn ? "Next" : "다음"}</span>`}
+    </nav>
+  `.trim();
+}
+
+function renderAuthorCard(settings: BlogSettingsRow, isEn: boolean): string {
+  return `
+    <aside class="braidlog-author-card">
+      ${settings.author_avatar_url ? `<img src="${escapeHtml(settings.author_avatar_url)}" alt="" class="braidlog-author-avatar">` : ""}
+      <div class="braidlog-author-info">
+        <h4>${escapeHtml(settings.author_name ?? "")}</h4>
+        ${settings.author_bio ? `<p>${escapeHtml(settings.author_bio)}</p>` : ""}
+      </div>
+      <div class="braidlog-author-links">
+        ${settings.social_twitter ? `<a href="https://twitter.com/${escapeHtml(settings.social_twitter)}" target="_blank" rel="noopener">Twitter</a>` : ""}
+        ${settings.social_github ? `<a href="https://github.com/${escapeHtml(settings.social_github)}" target="_blank" rel="noopener">GitHub</a>` : ""}
+        ${settings.social_linkedin ? `<a href="https://linkedin.com/in/${escapeHtml(settings.social_linkedin)}" target="_blank" rel="noopener">LinkedIn</a>` : ""}
+      </div>
+    </aside>
+  `.trim();
+}
+
+function renderPagination(page: number, totalPages: number, baseUrl: string, isEn: boolean): string {
+  const links: string[] = [];
+  if (page > 1) {
+    links.push(`<a href="${baseUrl}/${isEn ? "en/blog" : "blog"}${page > 2 ? `?page=${page - 1}` : ""}" rel="prev">${isEn ? "← Previous" : "← 이전"}</a>`);
+  }
+  for (let i = Math.max(1, page - 2); i <= Math.min(totalPages, page + 2); i++) {
+    if (i === page) {
+      links.push(`<span class="current">${i}</span>`);
+    } else {
+      links.push(`<a href="${baseUrl}/${isEn ? "en/blog" : "blog"}${i > 1 ? `?page=${i}` : ""}">${i}</a>`);
+    }
+  }
+  if (page < totalPages) {
+    links.push(`<a href="${baseUrl}/${isEn ? "en/blog" : "blog"}?page=${page + 1}" rel="next">${isEn ? "Next →" : "다음 →"}</a>`);
+  }
+  return `<nav class="braidlog-pagination" aria-label="${isEn ? "Pagination" : "페이지네이션"}">${links.join("")}</nav>`;
+}
+
+function formatDate(iso: string, isEn: boolean): string {
+  const date = new Date(iso);
+  if (isEn) {
+    return date.toLocaleDateString("en-US", { year: "numeric", month: "long", day: "numeric" });
+  }
+  return date.toLocaleDateString("ko-KR", { year: "numeric", month: "long", day: "numeric" });
+}
+
+function escapeHtml(s: unknown): string {
+  return String(s ?? "")
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;")
+    .replace(/'/g, "&#39;");
+}
+
+function escapeXml(s: string): string {
+  return s
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;")
+    .replace(/'/g, "&apos;");
+}
+
+/** Skin-specific CSS (inlined for SSR) */
+function getSkinCss(skin: BlogSkin): string {
+  const base = `
+    *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
+    html { font-size: 16px; -webkit-text-size-adjust: 100%; }
+    body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif; line-height: 1.7; color: #1e293b; background: #ffffff; }
+    a { color: #2563eb; text-decoration: none; }
+    a:hover { text-decoration: underline; }
+    .visually-hidden { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip: rect(0,0,0,0); white-space: nowrap; border: 0; }
+    .braidlog-header { border-bottom: 1px solid #e2e8f0; position: sticky; top: 0; background: #fff; z-index: 100; }
+    .braidlog-header-inner { max-width: 1120px; margin: 0 auto; padding: 1rem 1.5rem; display: flex; align-items: center; justify-content: space-between; gap: 1rem; flex-wrap: wrap; }
+    .braidlog-brand { font-weight: 700; font-size: 1.25rem; color: #0f172a; }
+    .braidlog-nav { display: flex; gap: 1.5rem; align-items: center; }
+    .braidlog-nav a { font-weight: 500; color: #475569; }
+    .braidlog-nav a.active { color: #0f172a; }
+    .braidlog-lang-switch { display: flex; gap: 0.5rem; }
+    .braidlog-lang-switch a { padding: 0.25rem 0.75rem; border: 1px solid #e2e8f0; border-radius: 9999px; font-size: 0.875rem; color: #475569; }
+    .braidlog-lang-switch a.active { background: #0f172a; color: #fff; border-color: #0f172a; }
+    .braidlog-main { max-width: 1120px; margin: 0 auto; padding: 2rem 1.5rem; display: grid; grid-template-columns: 1fr 280px; gap: 2rem; }
+    @media (max-width: 900px) { .braidlog-main { grid-template-columns: 1fr; } .braidlog-sidebar { display: none; } }
+    .braidlog-article { background: #fff; }
+    .braidlog-article-header { margin-bottom: 1.5rem; }
+    .braidlog-series-badge { display: inline-block; font-size: 0.75rem; font-weight: 600; color: #2563eb; background: #dbeafe; padding: 0.125rem 0.5rem; border-radius: 9999px; margin-bottom: 0.5rem; }
+    .braidlog-article-title { font-size: 2.5rem; font-weight: 800; line-height: 1.2; color: #0f172a; margin-bottom: 0.75rem; }
+    .braidlog-article-meta { display: flex; gap: 1.5rem; color: #64748b; font-size: 0.875rem; }
+    .braidlog-hero-image { margin: 1.5rem -1.5rem; }
+    .braidlog-hero-image img { width: 100%; height: auto; display: block; }
+    .braidlog-video-wrapper { position: relative; width: 100%; aspect-ratio: 16/9; margin: 1.5rem 0; border-radius: 0.5rem; overflow: hidden; background: #000; }
+    .braidlog-video-wrapper iframe, .braidlog-video-wrapper video { width: 100%; height: 100%; display: block; }
+    .braidlog-article-content { font-size: 1.0625rem; }
+    .braidlog-article-content h1 { font-size: 2rem; margin: 2rem 0 1rem; }
+    .braidlog-article-content h2 { font-size: 1.5rem; margin: 2rem 0 1rem; padding-bottom: 0.5rem; border-bottom: 1px solid #e2e8f0; }
+    .braidlog-article-content h3 { font-size: 1.25rem; margin: 1.5rem 0 0.75rem; }
+    .braidlog-article-content p { margin: 1rem 0; }
+    .braidlog-article-content ul, .braidlog-article-content ol { margin: 1rem 0; padding-left: 1.5rem; }
+    .braidlog-article-content li { margin: 0.5rem 0; }
+    .braidlog-article-content blockquote { border-left: 4px solid #2563eb; padding: 0.75rem 1.5rem; margin: 1.5rem 0; background: #f8fafc; border-radius: 0 0.5rem 0.5rem 0; }
+    .braidlog-article-content code { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 0.9em; background: #f1f5f9; padding: 0.125rem 0.375rem; border-radius: 0.25rem; }
+    .braidlog-article-content pre { background: #0f172a; color: #e2e8f0; padding: 1.5rem; border-radius: 0.5rem; overflow-x: auto; margin: 1.5rem 0; }
+    .braidlog-article-content pre code { background: transparent; padding: 0; font-size: 0.875rem; line-height: 1.6; }
+    .braidlog-article-content img { max-width: 100%; height: auto; border-radius: 0.5rem; }
+    .braidlog-article-content figure { margin: 1.5rem 0; }
+    .braidlog-article-content figcaption { text-align: center; font-size: 0.875rem; color: #64748b; margin-top: 0.5rem; }
+    .braidlog-ad-slot { margin: 2rem 0; border-radius: 0.5rem; overflow: hidden; }
+    .braidlog-affiliate-cta { border: 1px solid #e2e8f0; border-radius: 0.5rem; padding: 1.5rem; margin: 2rem 0; background: #f8fafc; font-size: 0.9375rem; }
+    .braidlog-affiliate-cta a { font-weight: 600; }
+    .braidlog-article-footer { margin-top: 3rem; padding-top: 2rem; border-top: 1px solid #e2e8f0; }
+    .braidlog-series-nav { display: flex; justify-content: space-between; align-items: center; gap: 1rem; flex-wrap: wrap; margin-bottom: 1.5rem; }
+    .braidlog-series-prev, .braidlog-series-next { font-weight: 500; }
+    .braidlog-series-prev.disabled, .braidlog-series-next.disabled { color: #94a3b8; pointer-events: none; }
+    .braidlog-series-current { color: #64748b; font-size: 0.875rem; }
+    .braidlog-share { display: flex; gap: 0.75rem; align-items: center; flex-wrap: wrap; font-size: 0.875rem; color: #64748b; }
+    .braidlog-share a { padding: 0.375rem 0.75rem; border: 1px solid #e2e8f0; border-radius: 0.375rem; color: #475569; }
+    .braidlog-sidebar { display: flex; flex-direction: column; gap: 2rem; }
+    .braidlog-newsletter { display: flex; gap: 0.5rem; }
+    .braidlog-newsletter input { flex: 1; padding: 0.5rem 0.75rem; border: 1px solid #e2e8f0; border-radius: 0.375rem; font-size: 0.875rem; }
+    .braidlog-newsletter button { padding: 0.5rem 1rem; background: #0f172a; color: #fff; border: none; border-radius: 0.375rem; font-weight: 600; cursor: pointer; }
+    .braidlog-author-card { display: flex; gap: 1rem; align-items: flex-start; padding: 1.5rem; border: 1px solid #e2e8f0; border-radius: 0.5rem; background: #f8fafc; }
+    .braidlog-author-avatar { width: 64px; height: 64px; border-radius: 50%; object-fit: cover; }
+    .braidlog-author-info h4 { font-size: 1rem; margin-bottom: 0.25rem; }
+    .braidlog-author-info p { font-size: 0.875rem; color: #64748b; margin: 0; }
+    .braidlog-author-links { display: flex; gap: 0.75rem; margin-top: 0.75rem; }
+    .braidlog-author-links a { font-size: 0.875rem; color: #475569; }
+    .braidlog-recent h3 { font-size: 0.875rem; font-weight: 700; text-transform: uppercase; letter-spacing: 0.05em; color: #64748b; margin-bottom: 0.75rem; }
+    .braidlog-recent ul { list-style: none; }
+    .braidlog-recent li { margin-bottom: 0.5rem; }
+    .braidlog-recent a { font-size: 0.875rem; color: #334155; }
+    .braidlog-footer { border-top: 1px solid #e2e8f0; padding: 2rem 1.5rem; text-align: center; color: #64748b; font-size: 0.875rem; }
+    .braidlog-index-header { text-align: center; margin-bottom: 3rem; }
+    .braidlog-index-header h1 { font-size: 3rem; font-weight: 800; color: #0f172a; margin-bottom: 1rem; }
+    .braidlog-index-description { color: #64748b; font-size: 1.125rem; max-width: 600px; margin: 0 auto; }
+    .braidlog-posts-grid { display: grid; gap: 2rem; }
+    .braidlog-post-card { border: 1px solid #e2e8f0; border-radius: 0.75rem; overflow: hidden; background: #fff; transition: box-shadow 0.2s, transform 0.2s; }
+    .braidlog-post-card:hover { box-shadow: 0 10px 25px -5px rgba(0,0,0,0.1); transform: translateY(-2px); }
+    .braidlog-card-media { display: block; aspect-ratio: 16/9; overflow: hidden; background: #f1f5f9; }
+    .braidlog-card-media img, .braidlog-card-media video { width: 100%; height: 100%; object-fit: cover; }
+    .braidlog-card-body { padding: 1.5rem; }
+    .braidlog-card-title { font-size: 1.25rem; font-weight: 700; line-height: 1.3; margin-bottom: 0.75rem; }
+    .braidlog-card-title a { color: #0f172a; }
+    .braidlog-card-excerpt { color: #64748b; font-size: 0.9375rem; line-height: 1.6; margin-bottom: 1rem; }
+    .braidlog-card-meta { display: flex; gap: 1rem; font-size: 0.8125rem; color: #94a3b8; }
+    .braidlog-pagination { display: flex; justify-content: center; gap: 0.5rem; margin-top: 3rem; flex-wrap: wrap; }
+    .braidlog-pagination a { padding: 0.5rem 1rem; border: 1px solid #e2e8f0; border-radius: 0.375rem; color: #475569; }
+    .braidlog-pagination .current { padding: 0.5rem 1rem; background: #0f172a; color: #fff; border-radius: 0.375rem; }
+  `;
+
+  if (skin === "docs") {
+    return base + `
+      .skin-docs .braidlog-main { grid-template-columns: 260px 1fr; }
+      @media (max-width: 900px) { .skin-docs .braidlog-main { grid-template-columns: 1fr; } }
+      .skin-docs .braidlog-sidebar { order: -1; border-right: 1px solid #e2e8f0; padding-right: 2rem; }
+      .skin-docs .braidlog-article-content { max-width: 800px; }
+      .skin-docs .braidlog-nav { flex-direction: column; align-items: flex-start; gap: 0.5rem; }
+    `;
+  }
+
+  if (skin === "minimal") {
+    return base + `
+      .skin-minimal .braidlog-header { border: none; background: transparent; }
+      .skin-minimal .braidlog-brand { font-size: 1rem; }
+      .skin-minimal .braidlog-main { max-width: 720px; grid-template-columns: 1fr; padding: 3rem 1.5rem; }
+      .skin-minimal .braidlog-article-title { font-size: 2rem; }
+      .skin-minimal .braidlog-post-card { border: none; border-bottom: 1px solid #e2e8f0; border-radius: 0; background: transparent; }
+      .skin-minimal .braidlog-post-card:hover { box-shadow: none; transform: none; }
+      .skin-minimal .braidlog-card-media { display: none; }
+      .skin-minimal .braidlog-index-header h1 { font-size: 2.5rem; }
+    `;
+  }
+
+  return base; // magazine (default)
+}

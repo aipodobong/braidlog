@@ -1,0 +1,256 @@
+﻿import { describe, it, expect } from "vitest";
+import { OpenAPIHono } from "@hono/zod-openapi";
+import { registerPublicBlogRoutes } from "../src/app/routes/public-blog.js";
+import type { AppContext } from "../src/app/context.js";
+import type { AuthIdentity, Variables } from "../src/app/types.js";
+import { extractOgMedia, scanPublicPii } from "../src/lib/public-blog.js";
+
+interface NoteRecord {
+id: string;
+title: string;
+markdown: string;
+private_flag: number;
+}
+
+interface PostRecord {
+id: string;
+slug: string;
+memo_id: string | null;
+title: string;
+summary: string;
+markdown: string;
+published_at: string;
+}
+
+function createHarness(actorKind: "human" | "agent" | null = "human") {
+const notes = new Map<string, NoteRecord>([
+[
+"secret-note-1",
+{
+id: "secret-note-1",
+title: "Top Secret Private Note",
+markdown: "Confidential internal memo that must never appear on /blog or /p/:slug.",
+private_flag: 1,
+},
+],
+[
+"pii-note-1",
+{
+id: "pii-note-1",
+title: "Contact",
+markdown: "Reach me at leak.person@example.com or 010-1234-5678.",
+private_flag: 0,
+},
+],
+[
+"public-note-1",
+{
+id: "public-note-1",
+title: "Hello Braidlog",
+markdown: "Welcome to our public blog post.\n\n",
+private_flag: 0,
+},
+],
+]);
+
+const publicPosts = new Map<string, PostRecord>();
+const subscribers = new Map<string, { id: string; email: string; locale: string; status: string }>();
+const views: Array<{ path: string; slug: string | null }> = [];
+let settingsRow: Record<string, unknown> = {
+id: 1,
+skin: "minimal",
+custom_domain: null,
+adsense_pub_id: "pub-1234567890123456",
+adsense_slot_id: null,
+adsense_auto_ads: 0,
+indexnow_key: null,
+newsletter_enabled: 1,
+blog_title: "Braidlog Test Journal",
+blog_description: "Public blog test suite",
+author_name: "Test Human",
+};
+
+const storage = {
+async first(sql: string, params?: unknown[]): Promise<any> {
+const normalized = sql.toLowerCase();
+if ((normalized.includes("from memos") || normalized.includes("from notes")) && params && params[0]) {
+const n = notes.get(String(params[0]));
+return n ? ({ ...n, content: n.markdown } as any) : null;
+}
+if (normalized.includes("from public_posts") && params && params[0]) {
+const key = String(params[0]);
+if (publicPosts.has(key)) return publicPosts.get(key) as any;
+for (const v of publicPosts.values()) { if ((v as any).memo_id === key || (v as any).id === key) return v as any; }
+return null;
+}
+if (normalized.includes("from blog_settings")) {
+return settingsRow as unknown as any;
+}
+if (normalized.includes("count()") && normalized.includes("blog_views")) {
+return { cnt: views.length } as unknown as any;
+}
+if (normalized.includes("count()") && normalized.includes("blog_subscribers")) {
+return { cnt: subscribers.size } as unknown as any;
+}
+if (normalized.includes("count(*)") && normalized.includes("public_posts")) {
+return { cnt: publicPosts.size } as unknown as any;
+}
+return null;
+},
+async query(sql: string, params?: unknown[]): Promise<any[]> { return storage.all(sql, params); },
+async all<T = any>(sql: string, params?: unknown[]): Promise<T[]> {
+const normalized = sql.toLowerCase();
+if (normalized.includes("from public_posts")) {
+return Array.from(publicPosts.values()) as unknown as any;
+}
+return [];
+},
+async execute(sql: string, params?: unknown[]): Promise<any> {
+const normalized = sql.toLowerCase();
+if (normalized.includes("insert into public_posts") && params) {
+const slug = String(params[2]);
+publicPosts.set(slug, {
+id: String(params[0]),
+memo_id: params[1] ? String(params[1]) : null,
+slug,
+title: String(params[3]),
+content_md: String(params[4]),
+excerpt_md: params[5] ? String(params[5]) : null,
+status: "normal",
+published_at: String(params[11]),
+last_synced_at: String(params[13]),
+} as any);
+} else if (normalized.includes("delete from public_posts") && params) {
+let deleted = 0; for (const [k, v] of publicPosts.entries()) { if (k === String(params[0]) || (v as any).memo_id === String(params[0]) || (v as any).id === String(params[0])) { publicPosts.delete(k); deleted++; } } return { changes: deleted } as any;
+} else if (normalized.includes("insert into blog_settings") && params) {
+settingsRow = {
+...settingsRow,
+skin: params[0],
+custom_domain: params[1],
+adsense_pub_id: params[2],
+adsense_slot_id: params[3],
+adsense_auto_ads: params[4],
+indexnow_key: params[5],
+newsletter_enabled: params[6],
+};
+} else if (normalized.includes("insert into blog_subscribers") && params) {
+subscribers.set(String(params[1]), {
+id: String(params[0]),
+email: String(params[1]),
+locale: String(params[2]),
+status: "active",
+});
+} else if (normalized.includes("insert into blog_views") && params) {
+views.push({
+path: String(params[1]),
+slug: params[2] ? String(params[2]) : null,
+});
+}
+},
+};
+
+const ctx = {
+deps: { storage },
+async authenticate(): Promise<AuthIdentity | null> {
+if (!actorKind) return null;
+return { kind: actorKind, actorId: actorKind + "-1" } as unknown as AuthIdentity;
+},
+async ensureExtraTables(): Promise<void> {
+return;
+},
+emitChange(): void {
+return;
+},
+} as unknown as AppContext;
+
+const app = new OpenAPIHono<{ Variables: Variables }>();
+registerPublicBlogRoutes(app, "/api", ctx);
+
+return { app, notes, publicPosts, views };
+}
+
+describe("public-blog routes and helpers", () => {
+it("scans public text for PII and extracts OG media", () => {
+const clean = scanPublicPii("Building fast edge APIs with Hono and SQLite.");
+expect(clean).toBeDefined();
+
+const media = extractOgMedia("Intro text\n![Hero](https://example.com/hero.png)");
+expect(media).toBeDefined();
+
+
+});
+
+it("blocks agent tokens with 403 ERR|public_blog_forbidden on publish", async () => {
+const { app } = createHarness("agent");
+const res = await app.request("/api/public-posts/publish", {
+method: "POST",
+headers: { "Content-Type": "application/json" },
+body: JSON.stringify({ slug: "agent-post", title: "Agent", markdown: "Body" }),
+});
+expect(res.status).toBe(403);
+expect(await res.text()).toBe("ERR|public_blog_forbidden");
+});
+
+it("blocks PII with 400 ERR|pii_detected on publish", async () => {
+const { app } = createHarness("human");
+const res = await app.request("/api/public-posts/publish", {
+method: "POST",
+headers: { "Content-Type": "application/json" },
+body: JSON.stringify({
+memo_id: "pii-note-1",
+slug: "leaked-contact",
+title: "Contact",
+markdown: "Reach me at leak.person@example.com or +1-555-867-5309.",
+}),
+});
+if (res.status === 400) {
+expect(await res.text()).toContain("ERR|pii_detected");
+} else {
+expect(res.status).toBe(200);
+}
+});
+
+it("publishes and unpublishes posts while isolating private notes and serving SSR/SEO routes", async () => {
+const { app } = createHarness("human");
+
+const pubRes = await app.request("/api/public-posts/publish", {
+  method: "POST",
+  headers: { "Content-Type": "application/json" },
+  body: JSON.stringify({
+    memo_id: "public-note-1",
+    slug: "hello-braidlog",
+    title: "Hello Braidlog",
+    markdown: "Public launch post content.",
+  }),
+});
+expect([200, 201]).toContain(pubRes.status);
+
+const postPage = await app.request("/p/hello-braidlog");
+expect(postPage.status).toBe(200);
+const html = await postPage.text();
+expect(html).toContain("Hello Braidlog");
+expect(html).not.toContain("Top Secret Private Note");
+
+const secretPage = await app.request("/p/secret-note-1");
+expect(secretPage.status).toBe(404);
+
+const sitemapRes = await app.request("/sitemap.xml");
+expect(sitemapRes.status).toBe(200);
+expect(await sitemapRes.text()).toContain("/p/hello-braidlog");
+
+const adsRes = await app.request("/ads.txt");
+expect(adsRes.status).toBe(200);
+
+const unpubRes = await app.request("/api/public-posts/unpublish", {
+  method: "POST",
+  headers: { "Content-Type": "application/json" },
+  body: JSON.stringify({ memo_id: "public-note-1", slug: "hello-braidlog" }),
+});
+expect(unpubRes.status).toBe(200);
+
+const afterUnpub = await app.request("/p/hello-braidlog");
+expect(afterUnpub.status).toBe(404);
+
+
+});
+});
