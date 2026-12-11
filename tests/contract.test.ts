@@ -33,7 +33,7 @@ import {
 } from "../web/src/lib/html-sandbox-core.js";
 import { fitDimensions, shouldCompressImage, formatBytes, compressedName } from "../web/src/lib/image-compress-core.js";
 import { checkAvatarValue, normalizeAvatarActor } from "../src/lib/avatar-value.js";
-import { safeAvatarValue } from "../web/src/lib/avatars.js";
+import { safeAvatarValue } from "../src/lib/avatar-safety.js";
 
 const initSql = readFileSync(new URL("../migrations/0001_init.sql", import.meta.url), "utf8");
 const ftsSql = readFileSync(new URL("../migrations/0002_fts5.sql", import.meta.url), "utf8");
