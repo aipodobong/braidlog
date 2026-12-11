@@ -6,6 +6,7 @@
 import type { Dispatch, RefObject, SetStateAction } from "react";
 import { insertText, localStamp, prefixLines, toggleHeading, wrapSelection, type EditorKind } from "../../lib/editor";
 import { getDraftText, setDraftText } from "../../lib/draft-store";
+import { compressImage, compressedName } from "../../lib/image-compress";
 import type { createTranslator } from "../../i18n";
 
 export interface EditorDeps {
@@ -79,8 +80,10 @@ export function useEditorActions(deps: EditorDeps) {
     if (toolbarFileRef.current) toolbarFileRef.current.value = "";
     if (!file) return;
     try {
+      const result = await compressImage(file, { keepOriginal: false });
+      const uploadName = result.compressed ? compressedName(file.name) : file.name;
       const form = new FormData();
-      form.set("file", file);
+      form.set("file", result.blob, uploadName);
       const res = await fetch("/api/v1/files", {
         method: "POST",
         headers: token ? { Authorization: `Bearer ${token}` } : {},

@@ -52,7 +52,7 @@ const EMPTY_ACTION_LINE_RE = /^(?:[-*+]\s*)?(?:적혀 있는 다음 작업이 �
 
 /** Drop `### 다음 액션` completely when it holds only a "no actions" placeholder or nothing at all. */
 export function stripEmptyNextActions(text: string): string {
-  return text.replace(/\n{1,2}#{2,4}\s*다음\s*액션\s*\n([\s\S]*?)(?=\n#{1,4}\s|\s*$)/g, (full, body: string) => {
+  return text.replace(/(?:^|\n{1,2})#{2,4}\s*다음\s*액션\s*\n([\s\S]*?)(?=\n#{1,4}\s|\s*$)/g, (full, body: string) => {
     const lines = body
       .split("\n")
       .map((line) => line.trim())

@@ -38,56 +38,67 @@ export interface PiiScanResult {
  */
 export function scanPublicPii(text: string): PiiScanResult {
   const matches: string[] = [];
+  // Normalize zero-width characters, full-width digits/symbols, and en/em-dashes before scanning.
+  const normalized = text
+    .replace(/[\u200B-\u200D\uFEFF]/g, "")
+    .replace(/[０-９]/g, (ch) => String.fromCharCode(ch.charCodeAt(0) - 0xfee0))
+    .replace(/[–—−]/g, "-");
 
-  // Korean phone: 010-XXXX-XXXX (with or without hyphens)
-  const phoneRe = /\b010[- ]?\d{4}[- ]?\d{4}\b/g;
-  for (const m of text.matchAll(phoneRe)) matches.push(m[0]);
+  // Email addresses
+  const emailRe = /[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/g;
+  for (const m of normalized.matchAll(emailRe)) matches.push(m[0]);
 
-  // Korean resident registration number: YYMMDD-[1-4]XXXXXX
-  const rrnRe = /\b\d{6}[- ][1-4]\d{6}\b/g;
-  for (const m of text.matchAll(rrnRe)) matches.push(m[0]);
+  // Korean phone: 010/011/016/017/018/019 or +82 (with hyphens, dots, or spaces)
+  const phoneRe = /(?:\+82[-.\s]?0?1[016789]|01[016789])[-.\s]?\d{3,4}[-.\s]?\d{4}/g;
+  for (const m of normalized.matchAll(phoneRe)) matches.push(m[0]);
+
+  // Korean resident registration number: YYMMDD-[1-4]XXXXXX (hyphen, space, or unhyphenated)
+  const rrnRe = /\b\d{2}(?:0[1-9]|1[0-2])(?:0[1-9]|[12]\d|3[01])[- ]?[1-4]\d{6}\b/g;
+  for (const m of normalized.matchAll(rrnRe)) matches.push(m[0]);
 
   // Credit card numbers (13-19 digits, spaces/hyphens allowed) — Luhn check
   const ccRe = /\b(?:\d[ -]*?){13,19}\b/g;
-  for (const m of text.matchAll(ccRe)) {
+  for (const m of normalized.matchAll(ccRe)) {
     const digits = m[0].replace(/[ -]/g, "");
     if (/^\d{13,19}$/.test(digits) && luhnCheck(digits)) {
       matches.push(m[0]);
     }
   }
 
-  // Korean bank account: 3-12 digits with hyphens (common patterns)
-  // e.g., 123-456-789012, 110-123-456789
+  // Korean bank account: 3-12 digits with hyphens
   const bankRe = /\b\d{2,6}[- ]\d{2,6}[- ]\d{4,12}\b/g;
-  for (const m of text.matchAll(bankRe)) matches.push(m[0]);
+  for (const m of normalized.matchAll(bankRe)) matches.push(m[0]);
 
-  // API keys and tokens
+  // API keys, tokens, and PEM private keys
   const apiPatterns = [
-    // OpenAI: sk-... (51+ chars)
-    /\bsk-[A-Za-z0-9]{32,}\b/g,
-    // GitHub: ghp_... (36+ chars)
-    /\bghp_[A-Za-z0-9]{36,}\b/g,
-    // Google AI: AIza... (35+ chars)
+    // OpenAI / Anthropic: sk-..., sk-proj-..., sk-ant-...
+    /\bsk-(?:proj-|ant-)?[A-Za-z0-9_-]{16,}\b/g,
+    // Braidlog tokens: bl_...
+    /\bbl_[A-Za-z0-9_-]{12,}\b/g,
+    // GitHub: ghp_..., github_pat_...
+    /\b(?:ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9]{20,}\b/g,
+    /\bgithub_pat_[A-Za-z0-9_]{20,}\b/g,
+    // Google AI: AIza...
     /\bAIza[A-Za-z0-9_-]{35,}\b/g,
-    // xAI: xai-... (32+ chars)
-    /\bxai-[A-Za-z0-9]{32,}\b/g,
-    // Bearer tokens (generic, 32+ chars)
-    /\bBearer\s+[A-Za-z0-9._-]{32,}\b/gi,
-    // AWS access keys: AKIA... or ASIA... (20 chars)
-    /\b(AKIA|ASIA)[A-Z0-9]{16}\b/g,
-    // Generic secret: 32+ char base64/hex with common prefixes
-    /\b(?:api[_-]?key|secret[_-]?key|access[_-]?token|auth[_-]?token)["'\s:=]+[A-Za-z0-9._-]{32,}\b/gi,
-    // JWT tokens (three base64url parts)
+    // xAI: xai-...
+    /\bxai-[A-Za-z0-9]{16,}\b/g,
+    // Bearer tokens (generic, 20+ chars)
+    /\bBearer\s+[A-Za-z0-9._-]{20,}\b/gi,
+    // AWS access keys: AKIA... or ASIA...
+    /\b(?:AKIA|ASIA)[A-Z0-9]{16}\b/g,
+    // PEM private keys
+    /-----BEGIN\s+[A-Z0-9 ]*PRIVATE KEY-----/g,
+    // Generic secret: 20+ char base64/hex with common prefixes
+    /\b(?:api[_-]?key|secret[_-]?key|access[_-]?token|auth[_-]?token)["'\s:=]+[A-Za-z0-9._-]{20,}\b/gi,
+    // JWT tokens
     /\beyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\b/g,
   ];
 
   for (const re of apiPatterns) {
-    for (const m of text.matchAll(re)) matches.push(m[0]);
+    for (const m of normalized.matchAll(re)) matches.push(m[0]);
   }
 
-  // Deduplicate while preserving order
   const uniqueMatches = [...new Set(matches)];
-
   return { ok: uniqueMatches.length === 0, matches: uniqueMatches };
 }
 
@@ -176,8 +187,9 @@ export function extractOgMedia(markdown: string): OgMedia {
     videoUrl = ogVideoUrl;
     videoPosterUrl = ogImageUrl; // og:image serves as poster
   } else if (youtubeUrl) {
-    videoUrl = youtubeUrl;
-    videoPosterUrl = ogImageUrl ?? `https://img.youtube.com/vi/${extractYtId(youtubeUrl)}/maxresdefault.jpg`;
+    const ytId = extractYtId(youtubeUrl);
+    videoUrl = ytId ? `https://www.youtube.com/watch?v=${ytId}` : youtubeUrl;
+    videoPosterUrl = ogImageUrl ?? (ytId ? `https://img.youtube.com/vi/${ytId}/maxresdefault.jpg` : null);
   } else if (directVideoUrl) {
     videoUrl = directVideoUrl;
     videoPosterUrl = ogImageUrl;
@@ -272,14 +284,19 @@ export function renderBlogPostHtml(
   post: PublicPostRow,
   settings: BlogSettingsRow,
   baseUrl: string,
-  opts: { lang?: "ko" | "en"; seriesPosts?: Array<{ part: number; slug: string; title: string }> } = {}
+  opts: {
+    lang?: "ko" | "en";
+    seriesPosts?: Array<{ part: number; slug: string; title: string }>;
+    recentPosts?: Array<{ slug: string; title: string }>;
+  } = {}
 ): string {
-  const { lang = "ko", seriesPosts = [] } = opts;
+  const { lang = "ko", seriesPosts = [], recentPosts = [] } = opts;
   const isEn = lang === "en";
 
-  const canonicalUrl = post.canonical_url ?? `${baseUrl}/${isEn ? "en/p/" : "p/"}${post.slug}`;
-  const hreflangKo = `${baseUrl}/p/${post.slug}`;
-  const hreflangEn = `${baseUrl}/en/p/${post.slug}`;
+  const encodedSlug = encodeURIComponent(post.slug);
+  const canonicalUrl = `${baseUrl}/${isEn ? "en/p/" : "p/"}${encodedSlug}`;
+  const hreflangKo = `${baseUrl}/p/${encodedSlug}`;
+  const hreflangEn = `${baseUrl}/en/p/${encodedSlug}`;
 
   const publishedDate = new Date(post.published_at).toISOString();
   const updatedDate = new Date(post.last_synced_at).toISOString();
@@ -321,17 +338,17 @@ export function renderBlogPostHtml(
   // Affiliate CTA card (rel="sponsored nofollow")
   const affiliateCta = `
     <aside class="braidlog-affiliate-cta" aria-label="Sponsored">
-      <p>이 글이 도움이 되셨나요? <a href="https://braidlog.example/partner" rel="sponsored nofollow" target="_blank" referrerpolicy="no-referrer">파트너 혜택 보기</a></p>
+      <p>${isEn ? "Found this helpful?" : "이 글이 도움이 되셨나요?"} <a href="https://braidlog.example/partner" rel="sponsored nofollow" target="_blank" referrerpolicy="no-referrer">${isEn ? "View partner perks" : "파트너 혜택 보기"}</a></p>
     </aside>
   `.trim();
 
   // Newsletter subscribe form (1-line)
   const newsletterForm = settings.newsletter_enabled
     ? `
-      <form class="braidlog-newsletter" action="${baseUrl}/api/v1/blog/subscribe" method="POST" aria-label="뉴스레터 구독">
-        <label for="newsletter-email" class="visually-hidden">이메일 주소</label>
-        <input type="email" id="newsletter-email" name="email" placeholder="이메일로 새 글 받아보기" required autocomplete="email">
-        <button type="submit">구독</button>
+      <form class="braidlog-newsletter" action="${escapeHtml(baseUrl)}/api/v1/blog/subscribe" method="POST" aria-label="${isEn ? "Newsletter subscription" : "뉴스레터 구독"}">
+        <label for="newsletter-email" class="visually-hidden">${isEn ? "Email address" : "이메일 주소"}</label>
+        <input type="email" id="newsletter-email" name="email" placeholder="${isEn ? "Get new posts by email" : "이메일로 새 글 받아보기"}" required autocomplete="email">
+        <button type="submit">${isEn ? "Subscribe" : "구독"}</button>
         <input type="hidden" name="source_url" value="${escapeHtml(canonicalUrl)}">
       </form>
     `.trim()
@@ -351,15 +368,14 @@ export function renderBlogPostHtml(
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta name="theme-color" content="#0f172a">
+  <meta name="theme-color" content="#ffffff" media="(prefers-color-scheme: light)">
+  <meta name="theme-color" content="#0f172a" media="(prefers-color-scheme: dark)">
   <title>${escapeHtml(post.title)} · ${escapeHtml(settings.site_title)}</title>
   <meta name="description" content="${escapeHtml(excerpt)}">
   <link rel="canonical" href="${escapeHtml(canonicalUrl)}">
   <link rel="alternate" hreflang="ko" href="${escapeHtml(hreflangKo)}">
   <link rel="alternate" hreflang="en" href="${escapeHtml(hreflangEn)}">
   <link rel="alternate" hreflang="x-default" href="${escapeHtml(hreflangKo)}">
-  ${settings.custom_domain ? `<link rel="alternate" hreflang="ko" href="https://${escapeHtml(settings.custom_domain)}/p/${post.slug}">` : ""}
-  ${settings.custom_domain ? `<link rel="alternate" hreflang="en" href="https://${escapeHtml(settings.custom_domain)}/en/p/${post.slug}">` : ""}
   <meta property="og:type" content="article">
   <meta property="og:title" content="${escapeHtml(post.title)}">
   <meta property="og:description" content="${escapeHtml(excerpt)}">
@@ -371,17 +387,17 @@ export function renderBlogPostHtml(
   <meta name="twitter:description" content="${escapeHtml(excerpt)}">
   ${ogMedia.videoUrl ? `<meta name="twitter:player" content="${escapeHtml(ogMedia.videoUrl)}">` : ""}
   ${ogMedia.videoPosterUrl ? `<meta name="twitter:image" content="${escapeHtml(ogMedia.videoPosterUrl)}">` : (ogMedia.imageUrl ? `<meta name="twitter:image" content="${escapeHtml(ogMedia.imageUrl)}">` : "")}
-  <script type="application/ld+json">${JSON.stringify(jsonLd)}</script>
+  <script type="application/ld+json">${safeJsonLd(jsonLd)}</script>
   ${adsenseHead}
   <style>${getSkinCss(settings.skin)}</style>
 </head>
 <body>
   <header class="braidlog-header">
     <div class="braidlog-header-inner">
-      <a class="braidlog-brand" href="${baseUrl}/">${escapeHtml(settings.site_title)}</a>
-      <nav class="braidlog-nav" aria-label="블로그 내비게이션">
-        <a href="${baseUrl}/">${isEn ? "Home" : "홈"}</a>
-        <a href="${baseUrl}/blog">${isEn ? "Blog" : "블로그"}</a>
+      <a class="braidlog-brand" href="${escapeHtml(baseUrl)}/">${escapeHtml(settings.site_title)}</a>
+      <nav class="braidlog-nav" aria-label="${isEn ? "Blog navigation" : "블로그 내비게이션"}">
+        <a href="${escapeHtml(baseUrl)}/">${isEn ? "Home" : "홈"}</a>
+        <a href="${escapeHtml(baseUrl)}/${isEn ? "en/blog" : "blog"}">${isEn ? "Blog" : "블로그"}</a>
         ${settings.social_github ? `<a href="https://github.com/${escapeHtml(settings.social_github)}" target="_blank" rel="noopener">GitHub</a>` : ""}
         ${settings.social_twitter ? `<a href="https://twitter.com/${escapeHtml(settings.social_twitter)}" target="_blank" rel="noopener">Twitter</a>` : ""}
       </nav>
@@ -429,7 +445,7 @@ export function renderBlogPostHtml(
       ${settings.author_name ? renderAuthorCard(settings, isEn) : ""}
       <nav class="braidlog-recent" aria-label="${isEn ? "Recent posts" : "최근 글"}">
         <h3>${isEn ? "Recent Posts" : "최근 글"}</h3>
-        <ul id="braidlog-recent-list"></ul>
+        <ul id="braidlog-recent-list">${recentPosts.map((rp) => `<li><a href="${escapeHtml(baseUrl)}/${isEn ? "en/p/" : "p/"}${encodeURIComponent(rp.slug)}">${escapeHtml(rp.title)}</a></li>`).join("")}</ul>
       </nav>
     </aside>
   </main>
@@ -437,21 +453,6 @@ export function renderBlogPostHtml(
   <footer class="braidlog-footer">
     <p>&copy; ${new Date().getFullYear()} ${escapeHtml(settings.site_title)}. ${isEn ? "All rights reserved." : "모든 권리 보유."}</p>
   </footer>
-
-  <script>
-    // Load recent posts via API (client-side, non-blocking)
-    fetch('${baseUrl}/api/v1/query?format=toon&limit=5&status=normal')
-      .then(r => r.json())
-      .then(data => {
-        const ul = document.getElementById('braidlog-recent-list');
-        if (ul && data.ok && data.items) {
-          ul.innerHTML = data.items.map(item =>
-            '<li><a href="' + '${baseUrl}/p/' + item.slug + '">' + item.title + '</a></li>'
-          ).join('');
-        }
-      })
-      .catch(() => {});
-  </script>
 </body>
 </html>`;
 }
@@ -482,7 +483,7 @@ export function renderBlogIndexHtml(
   const postsHtml = posts.map(post => {
     const excerpt = post.excerpt_md ?? extractSummaryL0(post.content_md, 200);
     const ogMedia = extractOgMedia(post.content_md);
-    const postUrl = `${baseUrl}/${isEn ? "en/p/" : "p/"}${post.slug}`;
+    const postUrl = `${baseUrl}/${isEn ? "en/p/" : "p/"}${encodeURIComponent(post.slug)}`;
     const publishedDate = formatDate(post.published_at, isEn);
 
     return `
@@ -512,7 +513,8 @@ export function renderBlogIndexHtml(
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta name="theme-color" content="#0f172a">
+  <meta name="theme-color" content="#ffffff" media="(prefers-color-scheme: light)">
+  <meta name="theme-color" content="#0f172a" media="(prefers-color-scheme: dark)">
   <title>${escapeHtml(settings.site_title)} ${isEn ? "· Blog" : "· 블로그"}</title>
   <meta name="description" content="${escapeHtml(settings.site_description)}">
   <link rel="canonical" href="${escapeHtml(canonicalUrl)}">
@@ -532,10 +534,10 @@ export function renderBlogIndexHtml(
 <body>
   <header class="braidlog-header">
     <div class="braidlog-header-inner">
-      <a class="braidlog-brand" href="${baseUrl}/">${escapeHtml(settings.site_title)}</a>
-      <nav class="braidlog-nav" aria-label="블로그 내비게이션">
-        <a href="${baseUrl}/">${isEn ? "Home" : "홈"}</a>
-        <a href="${baseUrl}/blog" class="active">${isEn ? "Blog" : "블로그"}</a>
+      <a class="braidlog-brand" href="${escapeHtml(baseUrl)}/">${escapeHtml(settings.site_title)}</a>
+      <nav class="braidlog-nav" aria-label="${isEn ? "Blog navigation" : "블로그 내비게이션"}">
+        <a href="${escapeHtml(baseUrl)}/">${isEn ? "Home" : "홈"}</a>
+        <a href="${escapeHtml(baseUrl)}/${isEn ? "en/blog" : "blog"}" class="active">${isEn ? "Blog" : "블로그"}</a>
         ${settings.social_github ? `<a href="https://github.com/${escapeHtml(settings.social_github)}" target="_blank" rel="noopener">GitHub</a>` : ""}
         ${settings.social_twitter ? `<a href="https://twitter.com/${escapeHtml(settings.social_twitter)}" target="_blank" rel="noopener">Twitter</a>` : ""}
       </nav>
@@ -574,17 +576,20 @@ export function generateSitemapXml(
   settings: BlogSettingsRow,
   baseUrl: string
 ): string {
-  const urls: Array<{ url: string; lastmod?: string; changefreq?: string; priority?: number }> = [
-    { url: baseUrl, changefreq: "daily", priority: 1.0 },
-    { url: `${baseUrl}/blog`, changefreq: "daily", priority: 0.9 },
-    { url: `${baseUrl}/en/blog`, changefreq: "daily", priority: 0.9 },
+  void settings;
+  const urls: Array<{ url: string; ko: string; en: string; lastmod?: string; changefreq?: string; priority?: number }> = [
+    { url: baseUrl, ko: baseUrl, en: `${baseUrl}/en/blog`, changefreq: "daily", priority: 1.0 },
+    { url: `${baseUrl}/blog`, ko: `${baseUrl}/blog`, en: `${baseUrl}/en/blog`, changefreq: "daily", priority: 0.9 },
+    { url: `${baseUrl}/en/blog`, ko: `${baseUrl}/blog`, en: `${baseUrl}/en/blog`, changefreq: "daily", priority: 0.9 },
   ];
 
   for (const post of posts) {
     if (post.status !== "normal") continue;
+    const ko = `${baseUrl}/p/${encodeURIComponent(post.slug)}`;
+    const en = `${baseUrl}/en/p/${encodeURIComponent(post.slug)}`;
     urls.push(
-      { url: `${baseUrl}/p/${post.slug}`, lastmod: post.last_synced_at, changefreq: "weekly", priority: 0.8 },
-      { url: `${baseUrl}/en/p/${post.slug}`, lastmod: post.last_synced_at, changefreq: "weekly", priority: 0.8 }
+      { url: ko, ko, en, lastmod: post.last_synced_at, changefreq: "weekly", priority: 0.8 },
+      { url: en, ko, en, lastmod: post.last_synced_at, changefreq: "weekly", priority: 0.8 }
     );
   }
 
@@ -596,9 +601,9 @@ ${urls.map(u => `  <url>
     ${u.lastmod ? `<lastmod>${u.lastmod.split("T")[0]}</lastmod>` : ""}
     ${u.changefreq ? `<changefreq>${u.changefreq}</changefreq>` : ""}
     ${u.priority ? `<priority>${u.priority}</priority>` : ""}
-    <xhtml:link rel="alternate" hreflang="ko" href="${escapeXml(u.url.replace(/\/en\//, "/"))}"/>
-    <xhtml:link rel="alternate" hreflang="en" href="${escapeXml(u.url.replace(/\/p\//, "/en/p/").replace(/\/blog$/, "/en/blog"))}"/>
-    <xhtml:link rel="alternate" hreflang="x-default" href="${escapeXml(u.url.replace(/\/en\//, "/"))}"/>
+    <xhtml:link rel="alternate" hreflang="ko" href="${escapeXml(u.ko)}"/>
+    <xhtml:link rel="alternate" hreflang="en" href="${escapeXml(u.en)}"/>
+    <xhtml:link rel="alternate" hreflang="x-default" href="${escapeXml(u.ko)}"/>
   </url>`).join("\n")}
 </urlset>`;
 }
@@ -629,7 +634,7 @@ export function generateRssXml(
     .filter(p => p.status === "normal")
     .slice(0, 50)
     .map(post => {
-      const postUrl = `${baseUrl}/${isEn ? "en/p/" : "p/"}${post.slug}`;
+      const postUrl = `${baseUrl}/${isEn ? "en/p/" : "p/"}${encodeURIComponent(post.slug)}`;
       const excerpt = post.excerpt_md ?? extractSummaryL0(post.content_md, 300);
       const contentHtml = markdownToHtml(post.content_md);
       const ogMedia = extractOgMedia(post.content_md);
@@ -637,15 +642,15 @@ export function generateRssXml(
 
       return `
     <item>
-      <title><![CDATA[${post.title}]]></title>
+      <title><![CDATA[${safeCdata(post.title)}]]></title>
       <link>${escapeXml(postUrl)}</link>
       <guid isPermaLink="true">${escapeXml(postUrl)}</guid>
-      <description><![CDATA[${excerpt}]]></description>
-      <content:encoded><![CDATA[${contentHtml}]]></content:encoded>
+      <description><![CDATA[${safeCdata(excerpt)}]]></description>
+      <content:encoded><![CDATA[${safeCdata(contentHtml)}]]></content:encoded>
       ${ogMedia.imageUrl ? `<media:content url="${escapeXml(ogMedia.imageUrl)}" medium="image" />` : ""}
       ${ogMedia.videoUrl ? `<media:content url="${escapeXml(ogMedia.videoUrl)}" medium="video" />` : ""}
       <pubDate>${pubDate}</pubDate>
-      <dc:creator><![CDATA[${settings.author_name ?? "Braidlog"}]]></dc:creator>
+      <dc:creator><![CDATA[${safeCdata(settings.author_name ?? "Braidlog")}]]></dc:creator>
     </item>`;
     }).join("");
 
@@ -656,9 +661,9 @@ export function generateRssXml(
      xmlns:dc="http://purl.org/dc/elements/1.1/"
      xmlns:atom="http://www.w3.org/2005/Atom">
   <channel>
-    <title><![CDATA[${settings.site_title} ${isEn ? "· Blog" : "· 블로그"}]]></title>
-    <link>${baseUrl}/${isEn ? "en/blog" : "blog"}</link>
-    <description><![CDATA[${settings.site_description}]]></description>
+    <title><![CDATA[${safeCdata(settings.site_title)} ${isEn ? "· Blog" : "· 블로그"}]]></title>
+    <link>${escapeXml(baseUrl)}/${isEn ? "en/blog" : "blog"}</link>
+    <description><![CDATA[${safeCdata(settings.site_description)}]]></description>
     <language>${isEn ? "en" : "ko"}</language>
     <atom:link href="${baseUrl}/${isEn ? "en/" : ""}rss.xml" rel="self" type="application/rss+xml" />
     <lastBuildDate>${new Date().toUTCString()}</lastBuildDate>
@@ -719,11 +724,20 @@ function markdownToHtml(md: string): string {
   html = html.replace(/\*\*(.+?)\*\*/g, "<strong>$1</strong>");
   html = html.replace(/\*(.+?)\*/g, "<em>$1</em>");
 
-  // Links
-  html = html.replace(/\[([^\]]+)\]\(([^)]+)\)/g, '<a href="$2" target="_blank" rel="noopener noreferrer">$1</a>');
+  // Strip wikilinks to avoid leaking private memo titles/links
+  html = html.replace(/\[\[([^\]|]*)(?:\|([^\]]*))?\]\]/g, (_m, a: string, b?: string) => b || a);
 
-  // Images
-  html = html.replace(/!\[([^\]]*)\]\(([^)]+)\)/g, '<figure><img src="$2" alt="$1" loading="lazy"><figcaption>$1</figcaption></figure>');
+  // Images (before links so ![alt](url) isn't matched as a link)
+  html = html.replace(/!\[([^\]]*)\]\(([^)\s]+)\)/g, (_m, alt: string, url: string) => {
+    const safe = sanitizePublicUrl(url);
+    return safe ? `<figure><img src="${safe}" alt="${alt}" loading="lazy"><figcaption>${alt}</figcaption></figure>` : alt;
+  });
+
+  // Links (only http/https/relative / allowed — blocks javascript:, data:, vbscript:)
+  html = html.replace(/\[([^\]]+)\]\(([^)\s]+)\)/g, (_m, label: string, url: string) => {
+    const safe = sanitizePublicUrl(url);
+    return safe ? `<a href="${safe}" target="_blank" rel="noopener noreferrer">${label}</a>` : label;
+  });
 
   // Bullet lists
   html = html.replace(/^\- (.+)$/gm, "<li>$1</li>");
@@ -828,9 +842,32 @@ function renderPagination(page: number, totalPages: number, baseUrl: string, isE
 function formatDate(iso: string, isEn: boolean): string {
   const date = new Date(iso);
   if (isEn) {
-    return date.toLocaleDateString("en-US", { year: "numeric", month: "long", day: "numeric" });
+    return date.toLocaleDateString("en-US", { year: "numeric", month: "long", day: "numeric", timeZone: "Asia/Seoul" });
   }
-  return date.toLocaleDateString("ko-KR", { year: "numeric", month: "long", day: "numeric" });
+  return date.toLocaleDateString("ko-KR", { year: "numeric", month: "long", day: "numeric", timeZone: "Asia/Seoul" });
+}
+
+function safeJsonLd(data: unknown): string {
+  return JSON.stringify(data)
+    .replace(/</g, "\\u003c")
+    .replace(/>/g, "\\u003e")
+    .replace(/&/g, "\\u0026");
+}
+
+function safeCdata(s: unknown): string {
+  return String(s ?? "").replace(/\]\]>/g, "]]]]><![CDATA[>");
+}
+
+function sanitizePublicUrl(escapedUrl: string): string | null {
+  const decoded = escapedUrl
+    .replace(/&amp;/g, "&")
+    .replace(/&quot;/g, '"')
+    .replace(/&#39;/g, "'")
+    .trim();
+  if (/^(?:https?:\/\/|\/(?!\/))/i.test(decoded)) {
+    return escapeHtml(decoded);
+  }
+  return null;
 }
 
 function escapeHtml(s: unknown): string {
@@ -870,17 +907,17 @@ function getSkinCss(skin: BlogSkin): string {
     .braidlog-lang-switch a { padding: 0.25rem 0.75rem; border: 1px solid #e2e8f0; border-radius: 9999px; font-size: 0.875rem; color: #475569; }
     .braidlog-lang-switch a.active { background: #0f172a; color: #fff; border-color: #0f172a; }
     .braidlog-main { max-width: 1120px; margin: 0 auto; padding: 2rem 1.5rem; display: grid; grid-template-columns: 1fr 280px; gap: 2rem; }
-    @media (max-width: 900px) { .braidlog-main { grid-template-columns: 1fr; } .braidlog-sidebar { display: none; } }
-    .braidlog-article { background: #fff; }
+    @media (max-width: 900px) { .braidlog-main { grid-template-columns: 1fr; } }
+    .braidlog-article { background: #fff; min-width: 0; }
     .braidlog-article-header { margin-bottom: 1.5rem; }
-    .braidlog-series-badge { display: inline-block; font-size: 0.75rem; font-weight: 600; color: #2563eb; background: #dbeafe; padding: 0.125rem 0.5rem; border-radius: 9999px; margin-bottom: 0.5rem; }
-    .braidlog-article-title { font-size: 2.5rem; font-weight: 800; line-height: 1.2; color: #0f172a; margin-bottom: 0.75rem; }
-    .braidlog-article-meta { display: flex; gap: 1.5rem; color: #64748b; font-size: 0.875rem; }
-    .braidlog-hero-image { margin: 1.5rem -1.5rem; }
-    .braidlog-hero-image img { width: 100%; height: auto; display: block; }
+    .braidlog-series-badge { display: inline-block; font-size: 0.75rem; font-weight: 600; color: #1d4ed8; background: #dbeafe; padding: 0.125rem 0.5rem; border-radius: 9999px; margin-bottom: 0.5rem; }
+    .braidlog-article-title { font-size: 2.25rem; font-weight: 800; line-height: 1.2; color: #0f172a; margin-bottom: 0.75rem; overflow-wrap: anywhere; word-break: break-word; }
+    .braidlog-article-meta { display: flex; gap: 1.5rem; color: #475569; font-size: 0.875rem; }
+    .braidlog-hero-image { margin: 1.5rem 0; }
+    .braidlog-hero-image img { width: 100%; height: auto; display: block; border-radius: 0.5rem; }
     .braidlog-video-wrapper { position: relative; width: 100%; aspect-ratio: 16/9; margin: 1.5rem 0; border-radius: 0.5rem; overflow: hidden; background: #000; }
     .braidlog-video-wrapper iframe, .braidlog-video-wrapper video { width: 100%; height: 100%; display: block; }
-    .braidlog-article-content { font-size: 1.0625rem; }
+    .braidlog-article-content { font-size: 1.0625rem; overflow-wrap: anywhere; word-break: break-word; }
     .braidlog-article-content h1 { font-size: 2rem; margin: 2rem 0 1rem; }
     .braidlog-article-content h2 { font-size: 1.5rem; margin: 2rem 0 1rem; padding-bottom: 0.5rem; border-bottom: 1px solid #e2e8f0; }
     .braidlog-article-content h3 { font-size: 1.25rem; margin: 1.5rem 0 0.75rem; }
@@ -928,13 +965,25 @@ function getSkinCss(skin: BlogSkin): string {
     .braidlog-card-media { display: block; aspect-ratio: 16/9; overflow: hidden; background: #f1f5f9; }
     .braidlog-card-media img, .braidlog-card-media video { width: 100%; height: 100%; object-fit: cover; }
     .braidlog-card-body { padding: 1.5rem; }
-    .braidlog-card-title { font-size: 1.25rem; font-weight: 700; line-height: 1.3; margin-bottom: 0.75rem; }
+    .braidlog-card-title { font-size: 1.25rem; font-weight: 700; line-height: 1.3; margin-bottom: 0.75rem; overflow-wrap: anywhere; word-break: break-word; }
     .braidlog-card-title a { color: #0f172a; }
-    .braidlog-card-excerpt { color: #64748b; font-size: 0.9375rem; line-height: 1.6; margin-bottom: 1rem; }
-    .braidlog-card-meta { display: flex; gap: 1rem; font-size: 0.8125rem; color: #94a3b8; }
+    .braidlog-card-excerpt { color: #475569; font-size: 0.9375rem; line-height: 1.6; margin-bottom: 1rem; overflow-wrap: anywhere; }
+    .braidlog-card-meta { display: flex; gap: 1rem; font-size: 0.8125rem; color: #475569; }
     .braidlog-pagination { display: flex; justify-content: center; gap: 0.5rem; margin-top: 3rem; flex-wrap: wrap; }
     .braidlog-pagination a { padding: 0.5rem 1rem; border: 1px solid #e2e8f0; border-radius: 0.375rem; color: #475569; }
     .braidlog-pagination .current { padding: 0.5rem 1rem; background: #0f172a; color: #fff; border-radius: 0.375rem; }
+    @media (prefers-color-scheme: dark) {
+      body { color: #e2e8f0; background: #0f172a; }
+      a { color: #60a5fa; }
+      .braidlog-header { background: #0f172a; border-color: #1e293b; }
+      .braidlog-brand, .braidlog-nav a.active, .braidlog-article-title, .braidlog-index-header h1, .braidlog-card-title a { color: #f8fafc; }
+      .braidlog-nav a, .braidlog-article-meta, .braidlog-card-excerpt, .braidlog-card-meta, .braidlog-footer, .braidlog-recent a, .braidlog-share a { color: #cbd5e1; }
+      .braidlog-article, .braidlog-post-card { background: #1e293b; border-color: #334155; }
+      .braidlog-affiliate-cta, .braidlog-author-card, .braidlog-article-content blockquote { background: #1e293b; border-color: #334155; }
+      .braidlog-article-content code { background: #334155; color: #f8fafc; }
+      .braidlog-newsletter input { background: #0f172a; border-color: #334155; color: #f8fafc; }
+      .braidlog-newsletter button { background: #3b82f6; }
+    }
   `;
 
   if (skin === "docs") {

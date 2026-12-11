@@ -18,7 +18,7 @@
     "directory": "./dist-web",
     "binding": "ASSETS",
     "not_found_handling": "single-page-application",
-    "run_worker_first": ["/api/*", "/llms.txt", "/blog", "/blog/*", "/p/*", "/en/p/*", "/sitemap.xml", "/robots.txt", "/rss.xml", "/ads.txt", "/assets/*", "/viewer/*", "/vendor/*"]
+    "run_worker_first": ["/api/*", "/llms.txt", "/blog", "/blog/*", "/en/blog", "/en/blog/*", "/p/*", "/en/p/*", "/sitemap.xml", "/robots.txt", "/rss.xml", "/en/rss.xml", "/ads.txt", "/assets/*", "/viewer/*", "/vendor/*"]
   },
   "vars": {
     "BUILD_SHA": "v2.0.0"

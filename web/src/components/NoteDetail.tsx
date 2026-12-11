@@ -32,7 +32,7 @@ import type { CommentRow, MemoDetail, ViewScope } from "../types";
 import { CommentsSection } from "./CommentsSection";
 
 /** Labels for the sandboxed HTML preview, shared by every markdown surface in this screen. */
-const HTML_LABELS = (t: (key: string) => string) => ({
+const HTML_LABELS = (t: ReturnType<typeof createTranslator>) => ({
   label: t("html.label"),
   copy: t("html.copy"),
   copied: t("html.copied"),
@@ -542,7 +542,11 @@ export function NoteDetail({
                     {insightExpanded && (
                       <>
                         <MarkdownView
-                          content={insightMd}
+                          content={insightMd.replace(/(?:^|\n{1,2})#{2,4}\s*다음\s*액션\s*\n([\s\S]*?)(?=\n#{1,4}\s|\s*$)/g, (full, body: string) => {
+                            const lines = body.split("\n").map((l) => l.trim()).filter(Boolean);
+                            const emptyRe = /^(?:[-*+]\s*)?(?:적혀 있는 다음 작업이 없습니다\.?|다음 작업이 없습니다\.?|없음\.?|\(없음\)|none\.?|no next actions?\.?|n\/a)$/i;
+                            return lines.length === 0 || lines.every((l) => emptyRe.test(l)) ? "" : full;
+                          }).trim()}
                           onWikiClick={handleWikiClick}
                           externalImageLabel={t("image.loadExternal")}
                           htmlLabels={HTML_LABELS(t)}

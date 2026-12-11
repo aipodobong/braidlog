@@ -589,6 +589,9 @@ export function registerNoteWriteRoutes(app: App, prefix: ApiPrefix, ctx: AppCon
           return { ok: false };
         }
       }
+      if (status === "archived") {
+        await deps.storage.execute("UPDATE public_posts SET status = 'archived' WHERE memo_id = ?", [id]).catch(() => {});
+      }
       return { ok: true, id, pinned: Boolean(pinned), status, version: nextVersion, updated_at: now };
     };
 
@@ -753,6 +756,7 @@ export function registerNoteDeleteRoutes(app: App, prefix: ApiPrefix, ctx: AppCo
           { sql: "DELETE FROM wikilink_refs WHERE src_id = ?", params: [id] },
           { sql: "DELETE FROM memos WHERE id = ?", params: [id] },
         ]);
+        await deps.storage.execute("DELETE FROM public_posts WHERE memo_id = ?", [id]).catch(() => {});
         if (deps.vector) await deps.vector.delete(id).catch(() => {});
         // Only purge blobs no other note still references (trashed notes count: they can come back).
         let filesDeleted = 0;
@@ -804,6 +808,7 @@ export function registerNoteDeleteRoutes(app: App, prefix: ApiPrefix, ctx: AppCo
       if (batchChanges(delRes[0]) !== 1 && !(await memoStatusApplied(id, "trashed", nextVersion))) {
         return c.text(errText("version_conflict", 409).body, 409);
       }
+      await deps.storage.execute("UPDATE public_posts SET status = 'deleted' WHERE memo_id = ?", [id]).catch(() => {});
       await emitChange(c, "note.deleted", { id, title: row.title, version: nextVersion }, auth.agentId, { soft: true });
       return c.json({ ok: true, id, status: "trashed", version: nextVersion, deleted_at: now });
     });

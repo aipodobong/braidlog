@@ -3,7 +3,16 @@ import { OpenAPIHono } from "@hono/zod-openapi";
 import { registerPublicBlogRoutes } from "../src/app/routes/public-blog.js";
 import type { AppContext } from "../src/app/context.js";
 import type { AuthIdentity, Variables } from "../src/app/types.js";
-import { extractOgMedia, scanPublicPii } from "../src/lib/public-blog.js";
+import {
+  DEFAULT_BLOG_SETTINGS,
+  extractOgMedia,
+  generateRssXml,
+  generateSitemapXml,
+  renderBlogPostHtml,
+  scanPublicPii,
+} from "../src/lib/public-blog.js";
+import { checkPublicHttpUrl } from "../src/app/http/ssrf.js";
+import { stripEmptyNextActions } from "../src/lib/insight-text.js";
 
 interface NoteRecord {
 id: string;
@@ -250,7 +259,51 @@ expect(unpubRes.status).toBe(200);
 
 const afterUnpub = await app.request("/p/hello-braidlog");
 expect(afterUnpub.status).toBe(404);
+});
 
+it("blocks XSS, SSRF ULA/nip.io, PII variants, RSS CDATA breaks, and /en/en/ sitemap", () => {
+  expect(scanPublicPii("Contact qa.owner@example.invalid").ok).toBe(false);
+  expect(scanPublicPii("Key: sk-proj-1234567890abcdef123456").ok).toBe(false);
+  expect(scanPublicPii("0\u200b1\u200b0.1234.5678").ok).toBe(false);
+  expect(scanPublicPii("-----BEGIN RSA PRIVATE KEY-----").ok).toBe(false);
 
+  expect(checkPublicHttpUrl("http://[fc00::1]/").ok).toBe(false);
+  expect(checkPublicHttpUrl("http://[fd00::1]/").ok).toBe(false);
+  expect(checkPublicHttpUrl("http://127.0.0.1.nip.io/x.png").ok).toBe(false);
+  expect(checkPublicHttpUrl("http://localtest.me/x.png").ok).toBe(false);
+
+  const settings = { id: 1, ...DEFAULT_BLOG_SETTINGS, updated_at: "2026-12-12T00:00:00Z" };
+  const post = {
+    id: "p1",
+    memo_id: "m1",
+    slug: "test-xss",
+    title: "Title </script><script>alert(1)</script> ]]>",
+    content_md: "[click](javascript:alert(1))",
+    excerpt_md: null,
+    og_video_url: null,
+    og_image_url: null,
+    series_id: null,
+    series_part: null,
+    series_total: null,
+    status: "normal" as const,
+    published_at: "2026-12-12T00:00:00Z",
+    published_by: "human",
+    last_synced_at: "2026-12-12T00:00:00Z",
+    canonical_url: null,
+    hreflang_en_url: null,
+  };
+
+  const html = renderBlogPostHtml(post, settings, "https://braidlog-staging.aipodobong.workers.dev");
+  expect(html).not.toContain("</script><script>alert(1)");
+  expect(html).not.toContain('href="javascript:');
+  expect(html).not.toContain("/api/v1/query");
+
+  const xml = generateSitemapXml([post], settings, "https://braidlog-staging.aipodobong.workers.dev");
+  expect(xml).not.toContain("/en/en/");
+
+  const rss = generateRssXml([post], settings, "https://braidlog-staging.aipodobong.workers.dev");
+  expect(rss).toContain("]]]]><![CDATA[>");
+
+  expect(stripEmptyNextActions("### 다음 액션\n없음")).toBe("");
 });
 });

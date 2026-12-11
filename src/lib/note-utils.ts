@@ -55,6 +55,10 @@ export function extractTitle(md: string): string {
 
 export function extractSummaryL0(md: string, maxChars = 200): string {
   const clean = stripFrontmatter(md)
+    .replace(/!\[[^\]]*\]\([^)]*\)/g, " ")
+    .replace(/\[([^\]]*)\]\([^)]*\)/g, "$1")
+    .replace(/\[\[([^\]|]*)(?:\|([^\]]*))?\]\]/g, (_m, a: string, b?: string) => b || a)
+    .replace(/<[^>]+>/g, " ")
     .replace(/^#{1,6}\s+/gm, "")
     .replace(/[`*_>#-]/g, " ")
     .replace(/\s+/g, " ")

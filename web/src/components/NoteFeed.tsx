@@ -291,7 +291,7 @@ export function NoteFeed({
                     className="stitch-btn h-8 shrink-0 px-3 text-white"
                     style={{ backgroundColor: "var(--accent)" }}
                   >
-                    {locale === "ko" ? "검색" : "Search"}
+                    {t("search.open")}
                   </button>
                 </div>
               )}

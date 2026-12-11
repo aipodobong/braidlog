@@ -11,7 +11,7 @@
  */
 
 import type { ClipboardEvent as ReactClipboardEvent, Dispatch, DragEvent as ReactDragEvent, RefObject, SetStateAction } from "react";
-import { useMemo } from "react";
+import { useMemo, useState } from "react";
 import { Send } from "lucide-react";
 import type { createTranslator } from "../i18n";
 import { useDraftText } from "../lib/draft-store";
@@ -72,11 +72,14 @@ export function NoteComposer({
   setLightbox,
 }: NoteComposerProps) {
   const [draft, setDraft] = useDraftText("draft");
+  const [focused, setFocused] = useState(false);
   // Read once per change instead of once per keystroke: the picture toggle only cares whether
   // the draft holds an image, not where it is.
   const hasImage = useMemo(() => /!\[[^\]]*\]\(/.test(draft), [draft]);
-  // Fixed compact height (92px, scrollable) when inline so focusing or typing never jumps the layout;
-  // tapping the expand button (composerFull) opens full-height editing.
+  // 1-line compact height (40px) when idle & empty; expands to fixed 180px on focus/input/preview
+  // so typing never jumps the layout, and both write/preview use block box sizing (0px switch jump).
+  const isExpanded = focused || draft.length > 0 || composerTab === "preview";
+  const inlineHeight = isExpanded ? 180 : 40;
 
   return (
     <fieldset disabled={readOnly} className={readOnly ? "hidden" : "contents"}>
@@ -151,32 +154,51 @@ export function NoteComposer({
         {composerTab === "write" ? (
           <textarea
             ref={draftRef}
-            rows={composerFull ? 20 : 3}
+            rows={composerFull ? 20 : 1}
             value={draft}
             onChange={(e) => setDraft(e.target.value)}
+            onFocus={() => setFocused(true)}
+            onBlur={() => {
+              if (!draft.trim()) setFocused(false);
+            }}
             onPaste={(e) => void handleEditorPaste("draft", e)}
             onDrop={(e) => void handleEditorDrop("draft", e)}
             placeholder={t("composer.placeholder")}
             style={{
+              display: "block",
               wordBreak: "keep-all",
               overflowWrap: "break-word",
               ...(composerFull
                 ? {}
                 : {
-                    height: 92,
-                    overflowY: "auto",
+                    height: inlineHeight,
+                    padding: "8px 10px",
+                    border: "1px solid transparent",
+                    overflowY: isExpanded ? "auto" : "hidden",
+                    transition: "height 140ms ease",
                   }),
             }}
-            className={`w-full resize-none rounded bg-transparent text-[14px] leading-relaxed outline-none focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)] ${
+            className={`w-full resize-none rounded-lg bg-transparent text-[14px] leading-[1.5] outline-none focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)] ${
               composerFull ? "min-h-0 flex-1 overflow-y-auto" : ""
             }`}
           />
         ) : (
           <div
-            className={`overflow-y-auto rounded-lg border p-2.5 ${
-              composerFull ? "min-h-0 flex-1" : "h-[92px]"
+            style={{
+              display: "block",
+              borderColor: "var(--border)",
+              backgroundColor: "var(--bg)",
+              ...(composerFull
+                ? {}
+                : {
+                    height: inlineHeight,
+                    padding: "8px 10px",
+                    overflowY: "auto",
+                  }),
+            }}
+            className={`rounded-lg border ${
+              composerFull ? "min-h-0 flex-1 overflow-y-auto p-2.5" : ""
             }`}
-            style={{ borderColor: "var(--border)", backgroundColor: "var(--bg)" }}
           >
             {draft.trim() ? (
               <MarkdownView

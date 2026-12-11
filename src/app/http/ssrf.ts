@@ -73,7 +73,7 @@ function isBlockedIpv6(address: string): boolean {
     if (words[7] === 0 || words[7] === 1) return true;
     return isBlockedIpv4(`${words[6] >> 8}.${words[6] & 255}.${words[7] >> 8}.${words[7] & 255}`);
   }
-  if (words[0] === 0xfc || words[0] === 0xfd) return true;
+  if ((words[0] & 0xfe00) === 0xfc00) return true;
   if ((words[0] & 0xffc0) === 0xfe80) return true;
   if (words.slice(0, 5).every((word) => word === 0) && words[5] === 0xffff) {
     return isBlockedIpv4(`${words[6] >> 8}.${words[6] & 255}.${words[7] >> 8}.${words[7] & 255}`);
@@ -107,6 +107,11 @@ export function checkPublicHttpUrl(raw: string): UrlCheck {
     hostname.endsWith(".local") ||
     hostname.endsWith(".internal") ||
     hostname.endsWith(".home.arpa") ||
+    hostname === "localtest.me" ||
+    hostname.endsWith(".localtest.me") ||
+    hostname.endsWith(".nip.io") ||
+    hostname.endsWith(".sslip.io") ||
+    hostname.endsWith(".xip.io") ||
     hostname === "metadata.google.internal" ||
     hostname === "metadata.goog"
   ) {

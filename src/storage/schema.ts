@@ -303,9 +303,9 @@ export function ensurePublicBlogSchema(db: DatabaseSync): void {
       last_synced_at TEXT NOT NULL,
       canonical_url TEXT,
       hreflang_en_url TEXT
-      INDEX idx_public_posts_status ON status,
-      INDEX idx_public_posts_series ON series_id
     )`);
+    db.exec(`CREATE INDEX IF NOT EXISTS idx_public_posts_status ON public_posts(status)`);
+    db.exec(`CREATE INDEX IF NOT EXISTS idx_public_posts_series ON public_posts(series_id)`);
   }
 
   const settingsColumns = tableColumns("blog_settings");

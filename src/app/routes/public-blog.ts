@@ -24,8 +24,41 @@ import { BLOG_DDL, BLOG_SQL } from "../../storage/schema.js";
 import type { AppContext } from "../context.js";
 import type { ApiPrefix, App, AuthIdentity } from "../types.js";
 
-const SLUG_RE = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
+const SLUG_RE = /^[\p{L}\p{N}]+(?:-[\p{L}\p{N}]+)*$/u;
 const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+const DOMAIN_RE = /^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,}$/i;
+
+const SETTINGS_FIELD_MAP: Record<string, string> = {
+  skin: "skin",
+  custom_domain: "custom_domain",
+  customDomain: "custom_domain",
+  adsense_pub_id: "adsense_pub_id",
+  adsensePubId: "adsense_pub_id",
+  adsense_slot_id: "adsense_slot_id",
+  adsenseSlotId: "adsense_slot_id",
+  adsense_auto_ads: "adsense_auto_ads",
+  adsenseAutoAds: "adsense_auto_ads",
+  indexnow_key: "indexnow_key",
+  indexnowKey: "indexnow_key",
+  newsletter_enabled: "newsletter_enabled",
+  newsletterEnabled: "newsletter_enabled",
+  site_title: "site_title",
+  siteTitle: "site_title",
+  site_description: "site_description",
+  siteDescription: "site_description",
+  author_name: "author_name",
+  authorName: "author_name",
+  author_bio: "author_bio",
+  authorBio: "author_bio",
+  author_avatar_url: "author_avatar_url",
+  authorAvatarUrl: "author_avatar_url",
+  social_twitter: "social_twitter",
+  socialTwitter: "social_twitter",
+  social_github: "social_github",
+  socialGithub: "social_github",
+  social_linkedin: "social_linkedin",
+  socialLinkedin: "social_linkedin",
+};
 
 export function registerPublicBlogRoutes(app: App, prefix: ApiPrefix, ctx: AppContext): void {
   const { deps, authenticate, ensureExtraTables, actorSet, emitChange } = ctx;
@@ -85,12 +118,12 @@ export function registerPublicBlogRoutes(app: App, prefix: ApiPrefix, ctx: AppCo
     return row!;
   }
 
-  /** Get base URL for canonical links (from request or settings). */
-  function getBaseUrl(c: { req: { header: (k: string) => string | undefined; url: string } }, settings: BlogSettingsRow): string {
-    if (settings.custom_domain) return `https://${settings.custom_domain}`;
-    const host = c.req.header("x-forwarded-host") ?? c.req.header("host") ?? new URL(c.req.url).host;
-    const proto = c.req.header("x-forwarded-proto") ?? "https";
-    return `${proto}://${host}`;
+  /** Get base URL for canonical links (ignore untrusted X-Forwarded-Host). */
+  function getBaseUrl(c: { req: { url: string } }, settings: BlogSettingsRow): string {
+    if (settings.custom_domain && DOMAIN_RE.test(settings.custom_domain)) {
+      return `https://${settings.custom_domain}`;
+    }
+    return new URL(c.req.url).origin;
   }
 
   /** Require human authentication (403 for agent tokens, 401 for none). */
@@ -113,16 +146,20 @@ export function registerPublicBlogRoutes(app: App, prefix: ApiPrefix, ctx: AppCo
     return null;
   }
 
-  /** Generate a URL-safe slug from a title. */
+  /** Generate a URL-safe slug from a title (supports Korean/Unicode NFC without Jamo decomposition). */
   function generateSlug(title: string): string {
-    return title
+    const slug = title
       .toLowerCase()
-      .normalize("NFKD")
+      .normalize("NFC")
       .replace(/[^\p{L}\p{N}\s-]/gu, "")
       .trim()
-      .replace(/\s+/g, "-")
-      .replace(/-+/g, "-")
+      .replace(/[\s-]+/g, "-")
+      .replace(/^-+|-+$/g, "")
       .slice(0, 80);
+    if (!slug || slug.startsWith("shr_")) {
+      return `post-${randomHex(4)}`;
+    }
+    return slug;
   }
 
   /** Ensure slug is unique by appending -2, -3, etc. */
@@ -168,18 +205,18 @@ export function registerPublicBlogRoutes(app: App, prefix: ApiPrefix, ctx: AppCo
       return c.text(errText("page_not_found", 404).body, 404);
     }
 
-    // PII scan on full content
-    const pii = scanPublicPii(memo.content);
+    // PII scan on title, excerpt, and full content
+    const pii = scanPublicPii([memo.title, body.excerpt_md ?? "", memo.content].join("\n"));
     if (!pii.ok) {
-      return c.json({ ok: false, error: "ERR|pii_detected", matches: pii.matches }, 400);
+      return c.json({ ok: false, error: "ERR|pii_detected", count: pii.matches.length }, 400);
     }
 
     // Extract OG media
     const ogMedia = extractOgMedia(memo.content);
 
-    // Generate/validate slug
+    // Generate/validate slug (disallow shr_ prefix reserved for private share links)
     const baseSlug = body.slug?.trim() ? body.slug.trim() : generateSlug(memo.title);
-    if (!SLUG_RE.test(baseSlug)) {
+    if (!SLUG_RE.test(baseSlug) || baseSlug.startsWith("shr_")) {
       return c.json({ ok: false, error: "ERR|invalid_slug" }, 400);
     }
     const slug = await ensureUniqueSlug(baseSlug);
@@ -195,8 +232,11 @@ export function registerPublicBlogRoutes(app: App, prefix: ApiPrefix, ctx: AppCo
     const settings = await getBlogSettings();
     const baseUrl = getBaseUrl(c, settings);
 
-    const canonicalUrl = body.canonical_url?.trim() || `${baseUrl}/p/${slug}`;
-    const hreflangEnUrl = body.hreflang_en_slug?.trim() ? `${baseUrl}/en/p/${body.hreflang_en_slug.trim()}` : `${baseUrl}/en/p/${slug}`;
+    const encodedSlug = encodeURIComponent(slug);
+    const canonicalUrl = `${baseUrl}/p/${encodedSlug}`;
+    const hreflangEnUrl = body.hreflang_en_slug?.trim()
+      ? `${baseUrl}/en/p/${encodeURIComponent(body.hreflang_en_slug.trim())}`
+      : `${baseUrl}/en/p/${encodedSlug}`;
 
     // Insert public post snapshot
     await deps.storage.execute(
@@ -263,6 +303,26 @@ export function registerPublicBlogRoutes(app: App, prefix: ApiPrefix, ctx: AppCo
     return c.json({ ok: true, unpublished: true });
   });
 
+  // GET /api/v1/public-posts/by-memo/:memoId — check public blog status for a memo (human-only)
+  app.get(`${prefix}/public-posts/by-memo/:memoId`, async (c) => {
+    const humanErr = await requireHuman(c);
+    if (humanErr) return humanErr;
+
+    const readyErr = await ensureBlogTables();
+    if (readyErr) return readyErr;
+
+    const memoId = c.req.param("memoId");
+    const post = await deps.storage.first<{ id: string; slug: string; status: string; published_at: string; canonical_url: string | null }>(
+      "SELECT id, slug, status, published_at, canonical_url FROM public_posts WHERE memo_id = ?",
+      [memoId],
+    );
+
+    if (!post || post.status !== "normal") {
+      return c.json({ ok: true, published: false, post: null });
+    }
+    return c.json({ ok: true, published: true, post });
+  });
+
   // GET /api/v1/blog/settings — get blog configuration
   app.get(`${prefix}/blog/settings`, async (c) => {
     const humanErr = await requireHuman(c);
@@ -307,10 +367,28 @@ export function registerPublicBlogRoutes(app: App, prefix: ApiPrefix, ctx: AppCo
     const fields: string[] = [];
     const params: (string | number | null)[] = [];
 
-    for (const [key, value] of Object.entries(body)) {
-      if (value === undefined) continue;
-      fields.push(`${key} = ?`);
-      params.push(value as string | number | null);
+    for (const [rawKey, rawValue] of Object.entries(body)) {
+      if (rawValue === undefined) continue;
+      const column = SETTINGS_FIELD_MAP[rawKey];
+      if (!column) {
+        return c.json({ ok: false, error: "ERR|invalid_setting_key" }, 400);
+      }
+      let value = rawValue as string | number | null;
+      if (column === "custom_domain" && typeof value === "string") {
+        const trimmed = value.trim().toLowerCase().replace(/^https?:\/\//, "").replace(/\/.*$/, "");
+        if (trimmed && !DOMAIN_RE.test(trimmed)) {
+          return c.json({ ok: false, error: "ERR|invalid_domain" }, 400);
+        }
+        value = trimmed || null;
+      }
+      if (column === "adsense_auto_ads" || column === "newsletter_enabled") {
+        value = value ? 1 : 0;
+      }
+      fields.push(`${column} = ?`);
+      params.push(value);
+    }
+    if (fields.length === 0) {
+      return c.text(errText("bad_request", 400).body, 400);
     }
     fields.push("updated_at = ?");
     params.push(now);
@@ -349,18 +427,19 @@ export function registerPublicBlogRoutes(app: App, prefix: ApiPrefix, ctx: AppCo
     }
 
     // PII scan
-    const pii = scanPublicPii(memo.content);
+    const pii = scanPublicPii(`${memo.title}\n${memo.content}`);
     if (!pii.ok) {
-      return c.json({ ok: false, error: "ERR|pii_detected", matches: pii.matches }, 400);
+      return c.json({ ok: false, error: "ERR|pii_detected", count: pii.matches.length }, 400);
     }
 
-    // Simple split by headings (H2/H3) or equal character chunks
+    // Simple split by headings (H2) or equal paragraph chunks; merge trailing sections into last part
     const content = memo.content;
-    const headingSplits = content.split(/\n(?=##\s+)/);
+    const headingSplits = content.split(/\n(?=##\s+)/).filter((s) => s.trim());
     let chunks: string[];
 
     if (headingSplits.length >= parts) {
-      chunks = headingSplits.slice(0, parts);
+      chunks = headingSplits.slice(0, parts - 1);
+      chunks.push(headingSplits.slice(parts - 1).join("\n"));
     } else {
       // Equal character split at paragraph boundaries
       const paragraphs = content.split(/\n\n+/);
@@ -440,7 +519,7 @@ export function registerPublicBlogRoutes(app: App, prefix: ApiPrefix, ctx: AppCo
     const totalPages = Math.ceil(totalPosts / limit);
 
     const html = renderBlogIndexHtml(posts, settings, baseUrl, { lang: "ko", page, totalPages, totalPosts });
-    return c.html(html);
+    return c.html(html, 200, { "Cache-Control": "public, max-age=60" });
   });
 
   // GET /en/blog — blog index (English)
@@ -467,7 +546,7 @@ export function registerPublicBlogRoutes(app: App, prefix: ApiPrefix, ctx: AppCo
     const totalPages = Math.ceil(totalPosts / limit);
 
     const html = renderBlogIndexHtml(posts, settings, baseUrl, { lang: "en", page, totalPages, totalPosts });
-    return c.html(html);
+    return c.html(html, 200, { "Cache-Control": "public, max-age=60" });
   });
 
   // GET /p/:slug — single post (Korean)
@@ -475,7 +554,7 @@ export function registerPublicBlogRoutes(app: App, prefix: ApiPrefix, ctx: AppCo
     const readyErr = await ensureBlogTables();
     if (readyErr) return readyErr;
 
-    const slug = c.req.param("slug");
+    const slug = decodeURIComponent(c.req.param("slug"));
     const settings = await getBlogSettings();
     const baseUrl = getBaseUrl(c, settings);
 
@@ -496,17 +575,21 @@ export function registerPublicBlogRoutes(app: App, prefix: ApiPrefix, ctx: AppCo
       [post.id, today],
     ).catch(() => {});
 
-    // Fetch series siblings if applicable
-    let seriesPosts: Array<{ part: number; slug: string; title: string }> = [];
-    if (post.series_id) {
-      seriesPosts = await deps.storage.query(
-        `SELECT series_part AS part, slug, title FROM public_posts WHERE series_id = ? AND status = 'normal' ORDER BY series_part`,
-        [post.series_id],
-      );
-    }
+    const [seriesPosts, recentPosts] = await Promise.all([
+      post.series_id
+        ? deps.storage.query<{ part: number; slug: string; title: string }>(
+            `SELECT series_part AS part, slug, title FROM public_posts WHERE series_id = ? AND status = 'normal' ORDER BY series_part`,
+            [post.series_id],
+          )
+        : Promise.resolve([]),
+      deps.storage.query<{ slug: string; title: string }>(
+        `SELECT slug, title FROM public_posts WHERE status = 'normal' AND slug != ? ORDER BY published_at DESC LIMIT 5`,
+        [slug],
+      ),
+    ]);
 
-    const html = renderBlogPostHtml(post, settings, baseUrl, { lang: "ko", seriesPosts });
-    return c.html(html);
+    const html = renderBlogPostHtml(post, settings, baseUrl, { lang: "ko", seriesPosts, recentPosts });
+    return c.html(html, 200, { "Cache-Control": "public, max-age=60" });
   });
 
   // GET /en/p/:slug — single post (English)
@@ -514,7 +597,7 @@ export function registerPublicBlogRoutes(app: App, prefix: ApiPrefix, ctx: AppCo
     const readyErr = await ensureBlogTables();
     if (readyErr) return readyErr;
 
-    const slug = c.req.param("slug");
+    const slug = decodeURIComponent(c.req.param("slug"));
     const settings = await getBlogSettings();
     const baseUrl = getBaseUrl(c, settings);
 
@@ -534,16 +617,21 @@ export function registerPublicBlogRoutes(app: App, prefix: ApiPrefix, ctx: AppCo
       [post.id, today],
     ).catch(() => {});
 
-    let seriesPosts: Array<{ part: number; slug: string; title: string }> = [];
-    if (post.series_id) {
-      seriesPosts = await deps.storage.query(
-        `SELECT series_part AS part, slug, title FROM public_posts WHERE series_id = ? AND status = 'normal' ORDER BY series_part`,
-        [post.series_id],
-      );
-    }
+    const [seriesPosts, recentPosts] = await Promise.all([
+      post.series_id
+        ? deps.storage.query<{ part: number; slug: string; title: string }>(
+            `SELECT series_part AS part, slug, title FROM public_posts WHERE series_id = ? AND status = 'normal' ORDER BY series_part`,
+            [post.series_id],
+          )
+        : Promise.resolve([]),
+      deps.storage.query<{ slug: string; title: string }>(
+        `SELECT slug, title FROM public_posts WHERE status = 'normal' AND slug != ? ORDER BY published_at DESC LIMIT 5`,
+        [slug],
+      ),
+    ]);
 
-    const html = renderBlogPostHtml(post, settings, baseUrl, { lang: "en", seriesPosts });
-    return c.html(html);
+    const html = renderBlogPostHtml(post, settings, baseUrl, { lang: "en", seriesPosts, recentPosts });
+    return c.html(html, 200, { "Cache-Control": "public, max-age=60" });
   });
 
   // GET /sitemap.xml
@@ -616,45 +704,52 @@ export function registerPublicBlogRoutes(app: App, prefix: ApiPrefix, ctx: AppCo
     return c.text(txt, 200, { "Content-Type": "text/plain; charset=utf-8" });
   });
 
-  // POST /api/v1/blog/subscribe — newsletter subscription (public)
+  // POST /api/v1/blog/subscribe — newsletter subscription (public, supports JSON & HTML form-urlencoded)
   app.post(`${prefix}/blog/subscribe`, async (c) => {
     const readyErr = await ensureBlogTables();
     if (readyErr) return readyErr;
 
-    const body = ((await readJsonBody(c, 128 * 1024)).value ?? {}) as Record<string, any>;
-    const email = body?.email?.trim().toLowerCase();
+    const contentType = c.req.header("content-type") ?? "";
+    let rawEmail = "";
+    let rawSource = "";
+    if (contentType.includes("application/x-www-form-urlencoded")) {
+      const formText = await c.req.text();
+      const params = new URLSearchParams(formText);
+      rawEmail = (params.get("email") ?? "").trim().toLowerCase();
+      rawSource = (params.get("source_url") ?? "").trim();
+    } else {
+      const body = ((await readJsonBody(c, 128 * 1024)).value ?? {}) as Record<string, any>;
+      rawEmail = typeof body?.email === "string" ? body.email.trim().toLowerCase() : "";
+      rawSource = typeof body?.source_url === "string" ? body.source_url.trim() : "";
+    }
 
-    if (!email || !EMAIL_RE.test(email)) {
+    if (!rawEmail || !EMAIL_RE.test(rawEmail)) {
       return c.json({ ok: false, error: "ERR|invalid_email" }, 400);
     }
 
     const existing = await deps.storage.first<{ email: string; confirmed: number }>(
       "SELECT email, confirmed FROM blog_subscribers WHERE email = ?",
-      [email],
+      [rawEmail],
     );
 
     if (existing) {
-      if (existing.confirmed) {
-        return c.json({ ok: true, already_subscribed: true });
+      if (!existing.confirmed) {
+        const confirmToken = `sub_${randomHex(16)}`;
+        await deps.storage.execute(
+          "UPDATE blog_subscribers SET confirm_token = ? WHERE email = ?",
+          [confirmToken, rawEmail],
+        );
       }
-      // Resend confirmation token
-      const confirmToken = `sub_${randomHex(16)}`;
-      await deps.storage.execute(
-        "UPDATE blog_subscribers SET confirm_token = ? WHERE email = ?",
-        [confirmToken, email],
-      );
-      // TODO: send confirmation email
-      return c.json({ ok: true, confirmation_sent: true });
+      return c.json({ ok: true, subscribed: true });
     }
 
     const confirmToken = `sub_${randomHex(16)}`;
     const now = new Date().toISOString();
     await deps.storage.execute(
       "INSERT INTO blog_subscribers (email, confirmed, confirm_token, created_at, source_url) VALUES (?, 0, ?, ?, ?)",
-      [email, confirmToken, now, body?.source_url?.trim() ?? null],
+      [rawEmail, confirmToken, now, rawSource || null],
     );
 
-    // TODO: send confirmation email with link to /api/v1/blog/confirm?token=...
     return c.json({ ok: true, subscribed: true }, 201);
   });
 

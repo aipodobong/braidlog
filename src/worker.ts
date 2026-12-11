@@ -229,11 +229,14 @@ export default {
     const isPublicBlogRoute =
       url.pathname === "/blog" ||
       url.pathname.startsWith("/blog/") ||
-      url.pathname.startsWith("/p/") ||
+      url.pathname === "/en/blog" ||
+      url.pathname.startsWith("/en/blog/") ||
+      (url.pathname.startsWith("/p/") && !url.pathname.startsWith("/p/shr_")) ||
       url.pathname.startsWith("/en/p/") ||
       url.pathname === "/sitemap.xml" ||
       url.pathname === "/robots.txt" ||
       url.pathname === "/rss.xml" ||
+      url.pathname === "/en/rss.xml" ||
       url.pathname === "/ads.txt";
     if (!url.pathname.startsWith("/api/") && url.pathname !== "/llms.txt" && !isPublicBlogRoute && env.ASSETS) {
       const assetResp = await env.ASSETS.fetch(request);

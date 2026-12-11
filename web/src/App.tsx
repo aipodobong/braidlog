@@ -426,13 +426,19 @@ export function App() {
               </>
             ) : (
               <>
-                <span
-                  className="inline-flex h-11 w-11 shrink-0 items-center justify-center"
-                  style={{ color: "var(--muted)" }}
-                  aria-hidden="true"
+                <a
+                  href="/"
+                  onClick={(e) => {
+                    if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
+                    e.preventDefault();
+                    goHome();
+                  }}
+                  aria-label={t("nav.home")}
+                  title={t("nav.home")}
+                  className="inline-flex h-11 w-11 shrink-0 items-center justify-center rounded-lg hover:opacity-80"
                 >
-                  <LayoutGrid className="size-[18px]" />
-                </span>
+                  <img src="/logo.png" alt="" width={22} height={22} className="size-[22px] object-contain" />
+                </a>
                 {/* The header names the screen that is actually open — a graph or activity view
                     titled "Notes" left the reader without a position indicator. */}
                 <span className="truncate text-[15px] font-semibold">
@@ -534,6 +540,7 @@ export function App() {
               <StatsView
                 t={t}
                 locale={locale}
+                token={token}
                 rows={statsRows}
                 error={statsError}
                 loading={statsLoading}
@@ -821,6 +828,7 @@ export function App() {
         <Modals
           t={t}
           locale={locale}
+          token={token}
           roleOf={(role) => roleLabel(role, t)}
           lightbox={lightbox}
           setLightbox={setLightbox}

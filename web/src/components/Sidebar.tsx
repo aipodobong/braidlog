@@ -500,10 +500,10 @@ export function Sidebar({
                 goHome();
                 onClose?.();
               }}
-              className="flex min-w-0 items-center gap-2 rounded-lg px-1 py-1 text-left transition-colors hover:bg-[var(--surface-2)]"
+              className="flex shrink-0 items-center gap-2 rounded-lg px-1 py-1 text-left transition-colors hover:bg-[var(--surface-2)]"
             >
               <img src="/logo.png" alt="" width={24} height={24} className="size-6 shrink-0 object-contain" />
-              <span className="truncate text-[13px] font-bold tracking-wide">{t("app.title")}</span>
+              <span className="whitespace-nowrap text-[13px] font-bold tracking-wide">{t("app.title")}</span>
             </a>
             <button
               type="button"
@@ -512,7 +512,7 @@ export function Sidebar({
                 setAccountMenuOpen((v) => !v);
                 setAccountSub("none");
               }}
-              className="hidden min-w-0 max-w-[54%] shrink items-center gap-1.5 rounded-lg px-1.5 py-1 text-left transition-colors hover:bg-[var(--surface-2)] md:inline-flex"
+              className="hidden min-w-0 flex-1 items-center justify-end gap-1.5 rounded-lg px-1.5 py-1 text-left transition-colors hover:bg-[var(--surface-2)] md:inline-flex"
             >
               <Avatar name={myActorId ?? myName ?? t("sidebar.owner")} kind="human" size={20} />
               <span className="truncate text-[12px] font-semibold">

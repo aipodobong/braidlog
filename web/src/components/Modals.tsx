@@ -20,6 +20,7 @@ import type { HistoryRow, MemoDetail, Role, TokenRow, TrashRow } from "../types"
 export interface ModalsProps {
   t: ReturnType<typeof createTranslator>;
   locale: Locale;
+  token: string;
 
   /** A role's localized name — used by the invite and token rows. */
   roleOf: (role: Role) => string;
@@ -123,6 +124,7 @@ export interface ModalsProps {
 export function Modals({
   t,
   locale,
+  token,
   roleOf,
   lightbox,
   setLightbox,
@@ -215,6 +217,88 @@ export function Modals({
   const [importFiles, setImportFiles] = useState<File[]>([]);
   // A clipboard call that the browser refused must not read as "copied!".
   const [shareCopyFailed, setShareCopyFailed] = useState(false);
+  const [blogPostState, setBlogPostState] = useState<{ published: boolean; slug: string; url: string } | null>(null);
+  const [blogSlugInput, setBlogSlugInput] = useState("");
+  const [blogBusy, setBlogBusy] = useState(false);
+  const [blogError, setBlogError] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!shareOpen || !detail?.id) {
+      setBlogPostState(null);
+      setBlogError(null);
+      return;
+    }
+    let active = true;
+    const headers: Record<string, string> = token ? { Authorization: `Bearer ${token}` } : {};
+    fetch(`/api/v1/public-posts/by-memo/${encodeURIComponent(detail.id)}`, { headers })
+      .then((r) => (r.ok ? r.json() : null))
+      .then((data) => {
+        if (!active || !data) return;
+        if (data.published && data.post?.slug) {
+          setBlogPostState({ published: true, slug: data.post.slug, url: `/p/${encodeURIComponent(data.post.slug)}` });
+          setBlogSlugInput(data.post.slug);
+        } else {
+          setBlogPostState({ published: false, slug: "", url: "" });
+          setBlogSlugInput("");
+        }
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, [shareOpen, detail?.id, token]);
+
+  const handlePublishBlog = async () => {
+    if (!detail?.id) return;
+    setBlogBusy(true);
+    setBlogError(null);
+    try {
+      const headers: Record<string, string> = { "Content-Type": "application/json" };
+      if (token) headers.Authorization = `Bearer ${token}`;
+      const res = await fetch("/api/v1/public-posts/publish", {
+        method: "POST",
+        headers,
+        body: JSON.stringify({ memo_id: detail.id, slug: blogSlugInput.trim() || undefined }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (res.ok && data.slug) {
+        setBlogPostState({ published: true, slug: data.slug, url: `/p/${encodeURIComponent(data.slug)}` });
+        setBlogSlugInput(data.slug);
+      } else if (data.error === "ERR|pii_detected") {
+        setBlogError(t("share.blogPiiBlocked"));
+      } else {
+        setBlogError(data.error || t("blog.error"));
+      }
+    } catch {
+      setBlogError(t("blog.error"));
+    } finally {
+      setBlogBusy(false);
+    }
+  };
+
+  const handleUnpublishBlog = async () => {
+    if (!detail?.id) return;
+    setBlogBusy(true);
+    setBlogError(null);
+    try {
+      const headers: Record<string, string> = { "Content-Type": "application/json" };
+      if (token) headers.Authorization = `Bearer ${token}`;
+      const res = await fetch("/api/v1/public-posts/unpublish", {
+        method: "POST",
+        headers,
+        body: JSON.stringify({ memo_id: detail.id }),
+      });
+      if (res.ok) {
+        setBlogPostState({ published: false, slug: "", url: "" });
+      } else {
+        setBlogError(t("blog.error"));
+      }
+    } catch {
+      setBlogError(t("blog.error"));
+    } finally {
+      setBlogBusy(false);
+    }
+  };
   const [importBusy, setImportBusy] = useState(false);
   const [importDropHot, setImportDropHot] = useState(false);
   const importInputRef = useRef<HTMLInputElement | null>(null);
@@ -473,6 +557,78 @@ export function Modals({
                   <p className="text-[12px] leading-relaxed" style={{ color: "var(--muted)" }}>
                     {t("share.offHint")}
                   </p>
+                )}
+
+                {detail?.id && !demoMode && (
+                  <div className="mt-4 border-t pt-3" style={{ borderColor: "var(--border)" }}>
+                    <div className="mb-1 flex items-center justify-between gap-2">
+                      <span className="flex items-center gap-1.5 text-[12px] font-semibold">
+                        <Globe className="size-3.5" /> {t("share.publicBlog")}
+                      </span>
+                      <a
+                        href="/blog"
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="text-[11px] underline"
+                        style={{ color: "var(--accent)" }}
+                      >
+                        {t("share.blogList")}
+                      </a>
+                    </div>
+                    <p className="mb-2 text-[11px] leading-relaxed" style={{ color: "var(--muted)" }}>
+                      {t("share.publicBlogHint")}
+                    </p>
+                    {blogPostState?.published ? (
+                      <div className="flex flex-col gap-2">
+                        <div className="flex items-center justify-between gap-2 rounded-lg border px-2.5 py-2 text-[12px]" style={{ borderColor: "var(--border)", backgroundColor: "var(--bg)" }}>
+                          <span className="truncate font-mono">{blogPostState.url}</span>
+                          <a
+                            href={blogPostState.url}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="shrink-0 font-semibold underline"
+                            style={{ color: "var(--accent)" }}
+                          >
+                            {t("share.blogOpen")}
+                          </a>
+                        </div>
+                        <button
+                          type="button"
+                          disabled={blogBusy}
+                          onClick={() => void handleUnpublishBlog()}
+                          className="stitch-btn h-9 w-full border text-xs disabled:opacity-50"
+                          style={{ borderColor: "var(--border)", backgroundColor: "var(--bg)", color: "var(--error-text)" }}
+                        >
+                          {t("share.unpublishBlog")}
+                        </button>
+                      </div>
+                    ) : (
+                      <div className="flex flex-col gap-2">
+                        <input
+                          value={blogSlugInput}
+                          onChange={(e) => setBlogSlugInput(e.target.value)}
+                          placeholder={t("share.publicSlug")}
+                          aria-label={t("share.publicSlug")}
+                          className="h-9 w-full rounded-lg border px-2.5 text-[12px] outline-none"
+                          style={{ borderColor: "var(--border)", backgroundColor: "var(--bg)", color: "var(--text)" }}
+                        />
+                        <button
+                          type="button"
+                          disabled={blogBusy}
+                          onClick={() => void handlePublishBlog()}
+                          className="stitch-btn h-9 w-full text-xs text-white disabled:opacity-50"
+                          style={{ backgroundColor: "var(--accent)" }}
+                        >
+                          {t("share.publishBlog")}
+                        </button>
+                      </div>
+                    )}
+                    {blogError && (
+                      <p role="alert" className="mt-1.5 text-[11px]" style={{ color: "var(--error-text)" }}>
+                        {blogError}
+                      </p>
+                    )}
+                  </div>
                 )}
               </>
             )}

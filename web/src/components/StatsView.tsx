@@ -22,6 +22,7 @@ export interface StatsRow {
 export interface StatsViewProps {
   t: ReturnType<typeof createTranslator>;
   locale: string;
+  token: string;
   rows: StatsRow[];
   error: "forbidden" | "error" | null;
   loading: boolean;
@@ -36,7 +37,7 @@ interface TopPostStat {
   views: number;
 }
 
-export function StatsView({ t, locale, rows, error, loading, onRefresh, onBack }: StatsViewProps) {
+export function StatsView({ t, locale, token, rows, error, loading, onRefresh, onBack }: StatsViewProps) {
   const numberFormat = new Intl.NumberFormat(locale);
   const formatBytes = (bytes: number): string => {
     const value = Number(bytes) || 0;
@@ -61,9 +62,10 @@ export function StatsView({ t, locale, rows, error, loading, onRefresh, onBack }
     let active = true;
     (async () => {
       try {
+        const headers: Record<string, string> = token ? { Authorization: `Bearer ${token}` } : {};
         const [settingsRes, analyticsRes] = await Promise.all([
-          fetch("/api/v1/blog/settings"),
-          fetch("/api/v1/blog/analytics"),
+          fetch("/api/v1/blog/settings", { headers }),
+          fetch("/api/v1/blog/analytics", { headers }),
         ]);
         if (!active) return;
         if (settingsRes.ok) {
@@ -72,15 +74,17 @@ export function StatsView({ t, locale, rows, error, loading, onRefresh, onBack }
             if (sData.settings.skin === "magazine" || sData.settings.skin === "docs" || sData.settings.skin === "minimal") {
               setSkin(sData.settings.skin);
             }
-            setAdsensePubId(sData.settings.adsensePubId || "");
-            setIndexNowKey(sData.settings.indexNowKey || "");
+            setAdsensePubId(sData.settings.adsense_pub_id || sData.settings.adsensePubId || "");
+            setIndexNowKey(sData.settings.indexnow_key || sData.settings.indexNowKey || "");
           }
         }
         if (analyticsRes.ok) {
           const aData = await analyticsRes.json().catch(() => ({}));
-          setTotalViews(Number(aData.totalViews ?? 0));
-          setActiveSubscribers(Number(aData.activeSubscribers ?? 0));
-          setTopPosts(Array.isArray(aData.topPosts) ? aData.topPosts : []);
+          const items = Array.isArray(aData.items) ? aData.items : Array.isArray(aData.topPosts) ? aData.topPosts : [];
+          const computedViews = items.reduce((sum: number, item: { views?: number }) => sum + (Number(item?.views) || 0), 0);
+          setTotalViews(Number(aData.totalViews ?? aData.total_views ?? computedViews));
+          setActiveSubscribers(Number(aData.activeSubscribers ?? aData.active_subscribers ?? 0));
+          setTopPosts(items);
         }
       } catch {
         // Ignore network errors on optional blog section
@@ -89,19 +93,21 @@ export function StatsView({ t, locale, rows, error, loading, onRefresh, onBack }
     return () => {
       active = false;
     };
-  }, []);
+  }, [token]);
 
   const handleSaveBlogSettings = async () => {
     setBlogSaving(true);
     setBlogStatus(null);
     try {
+      const headers: Record<string, string> = { "Content-Type": "application/json" };
+      if (token) headers.Authorization = `Bearer ${token}`;
       const res = await fetch("/api/v1/blog/settings", {
         method: "PUT",
-        headers: { "Content-Type": "application/json" },
+        headers,
         body: JSON.stringify({
           skin,
-          adsensePubId: adsensePubId.trim() || null,
-          indexNowKey: indexNowKey.trim() || null,
+          adsense_pub_id: adsensePubId.trim() || null,
+          indexnow_key: indexNowKey.trim() || null,
         }),
       });
       if (res.ok) {
@@ -128,7 +134,8 @@ export function StatsView({ t, locale, rows, error, loading, onRefresh, onBack }
           <button
             type="button"
             onClick={onRefresh}
-            className="inline-flex items-center gap-1 rounded border border-border px-2.5 py-1 text-xs hover:bg-muted"
+            aria-label={t("stats.refresh")}
+            className="inline-flex min-h-[36px] items-center gap-1 rounded border border-border px-2.5 py-1 text-xs hover:bg-muted"
           >
             <RefreshCw className={`size-3.5 ${loading ? "animate-spin" : ""}`} />
             {t("stats.refresh")}
@@ -136,7 +143,8 @@ export function StatsView({ t, locale, rows, error, loading, onRefresh, onBack }
           <button
             type="button"
             onClick={onBack}
-            className="inline-flex items-center gap-1 rounded border border-border px-2.5 py-1 text-xs hover:bg-muted"
+            aria-label={t("note.backToList")}
+            className="inline-flex min-h-[36px] items-center gap-1 rounded border border-border px-2.5 py-1 text-xs hover:bg-muted"
           >
             <ArrowLeft className="size-3.5"/>
             {t("note.backToList")}
@@ -171,17 +179,17 @@ export function StatsView({ t, locale, rows, error, loading, onRefresh, onBack }
                 </tr>
               ) : (
                 rows.map((row) => (
-                  <tr key={row.agent_id} className="border-b border-border/60 last:border-b-0">
-                    <td className="px-3 py-2">
+                  <tr key={row.agent_id} className="h-[34px] border-b border-border/60 last:border-b-0">
+                    <td className="px-3 py-1.5">
                       <div className="flex items-center gap-2">
                         <Avatar kind="agent" name={actorName(row.agent_id)} size={18} />
                         <span>{actorName(row.agent_id)}</span>
                       </div>
                     </td>
-                    <td className="px-3 py-2 text-right tabular-nums">
+                    <td className="px-3 py-1.5 text-right tabular-nums">
                       {numberFormat.format(Number(row.calls) || 0)}
                     </td>
-                    <td className="px-3 py-2 text-right tabular-nums">
+                    <td className="px-3 py-1.5 text-right tabular-nums">
                       {formatBytes(row.res_bytes)}
                     </td>
                   </tr>
@@ -259,7 +267,8 @@ export function StatsView({ t, locale, rows, error, loading, onRefresh, onBack }
             type="button"
             disabled={blogSaving}
             onClick={handleSaveBlogSettings}
-            className="inline-flex items-center gap-1 rounded bg-primary px-2.5 py-1 text-xs font-medium text-primary-foreground"
+            aria-label={blogSaving ? t("note.saving") : t("note.save")}
+            className="inline-flex min-h-[36px] items-center gap-1 rounded bg-primary px-2.5 py-1 text-xs font-medium text-primary-foreground"
           >
             <Save className="size-3.5"/>
             {blogSaving ? t("note.saving") : t("note.save")}

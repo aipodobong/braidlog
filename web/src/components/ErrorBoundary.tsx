@@ -11,9 +11,10 @@
  */
 
 import { Component, type ErrorInfo, type ReactNode } from "react";
+import type { createTranslator } from "../i18n";
 
 interface ErrorBoundaryProps {
-  t: (key: string) => string;
+  t: ReturnType<typeof createTranslator>;
   children: ReactNode;
 }
 
