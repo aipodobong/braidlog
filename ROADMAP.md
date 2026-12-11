@@ -1,59 +1,23 @@
 # Braidlog Roadmap
 
-> Last updated: 2026-12-10 (avatars & official agent marks — base: `main` `62c0cd1`; 204 checks)
+> Last updated: 2026-12-12 (UI/UX, Podobong avatar, hashtag/image/AI-insight & editor stability batch — base: `d81c19c`; 204 checks)
 
-## Avatars, official agent marks & tag density — delivered 2026-12-10 (`62c0cd1` + this batch)
+## UI/UX, Podobong avatar, hashtag/image & editor stability — delivered 2026-12-12 (`d81c19c`)
 
-The contract suite grew to **204 checks** (#172 avatar CRUD and XSS/SVG refusal, #173 the value
-vetters); `tsc` (server + web) is 0 errors and the web build is green.
+`tsc` (server + web) is 0 errors, the web build is green, and the contract suite is **204/204 passing**.
 
-1. **A face per actor, kept by the server** — ✅ additive `migrations/0010_actor_avatars.sql`
-   (`actor_avatars(actor TEXT PRIMARY KEY, avatar_value TEXT NOT NULL, updated_at TEXT NOT NULL)`),
-   self-healed on D1 through `ensureHumanSchema` and mirrored in `storage/schema.ts` (SQLite and
-   libsql). `GET /api/v1/avatars` answers the whole map in one read (and is part of the public
-   demo's read set, so a visitor's cards draw the same faces); `PUT /api/v1/avatars/:actor` and
-   `DELETE /api/v1/avatars/:actor` are **person-or-admin only** — an agent token, even one with
-   write access, answers `403 ERR|avatar_forbidden`, and the read-only demo answers
-   `403 ERR|demo_read_only`.
-2. **Three shapes, nothing else** — ✅ `src/lib/avatar-value.ts` accepts exactly
-   `emoji:<glyph>` (≤32 chars, no markup characters), `https://…` (no credentials, a dotted host,
-   ≤2 KB) and `data:image/(png|jpeg|webp);base64,…` whose decoded bytes are **≤150 KiB** and whose
-   magic bytes match the declared type. `svg+xml`, `html`, `javascript:`, plain `http:` and a
-   payload that lies about its format are `400 ERR|invalid_avatar`; an oversized raster is
-   `413 ERR|avatar_too_large`. The client keeps its own copy of the accept list
-   (`safeAvatarValue`), so a corrupted answer never becomes an `<img src>`.
-3. **Official marks: the owner's own five pictures** — ✅ `web/public/avatars/{pickle,muse,
-   manus-q,keyring,hark}.png` are **128×128 RGBA cut-outs** (background removed, anti-aliased rim,
-   transparent so they sit on a light or dark theme): the pickle mascot for `rina` / `rina2` /
-   `pickle`, the fluffy one for `muse` / `remy`, the red bow-tied face for `manus-q`, the glasses
-   blob for `keyring`, the rounded-square radar mark for `hark` (`muse`'s countdown lettering and
-   `hark`'s blue backdrop were painted out). `Avatar.tsx` draws them **unrounded** — the PNG's own
-   shape is the avatar — and falls back to the deterministic gradient avatar if a file cannot
-   load. `lib/avatar-icons.tsx` resolves a name loosely (`rina-main`, `Rina`, `리나`, `마누스큐`).
-4. **아바타 설정** — ✅ a modal (`components/AvatarSettingsModal.tsx`, its own lazy chunk) opens
-   from the account menu (hidden for a read-only demo or read token) and lists the signed-in
-   person first, then every actor who has written here. Per row: a photo from the device
-   (centre-cropped and encoded to 128×128 WebP/PNG **in the browser**, ≤150 KiB before it is sent),
-   an emoji grid, or reset. Every `<Avatar />` — feed, detail, comments, sidebar, stats — redraws
-   from one subscribable map, so a save is visible everywhere at once. 16 new i18n keys in all
-   five locales.
-5. **Tag rows, compacted** — ✅ the sidebar's tag block is `gap-0`, mobile rows are `min-h-7`
-   (28 px) at 12 px text, and desktop rows are 20 px (`md:min-h-5`) at 11.5 px, with the count in
-   `text-[10.5px]`; the tag list now reads as a dense index instead of a second nav column.
-6. **Docs** — ✅ the four READMEs and this file carry the batch (204 checks).
+1. **Owner (`Podobong`) default Pomeranian avatar & photo picker in `AvatarSettingsModal`** — ✅ `web/public/avatars/owner-pomeranian.png` is wired as the default avatar for `Podobong` (`owner-bootstrap` / `podobong`), and `AvatarSettingsModal` includes a built-in photo preset picker with transparent PNG support.
+2. **Sidebar actor chip alignment & borderless design** — ✅ removed `rounded-full` / circular pill borders on `Sidebar.tsx` actor filter chips (`전체` and agent chips), replaced with borderless `rounded-lg` + `stitch-accent-soft` / subtle hover, centered `<Avatar />` + label (`inline-flex items-center gap-1.5`), and tight-cropped the 5 official avatar PNGs.
+3. **Sidebar `미분류` count & `⋯` action menu** — ✅ `미분류` (`""`) displays its note count and a `⋯` menu for bulk-moving uncategorized notes or hiding `미분류` when count is 0.
+4. **Hashtag extraction regex (`·` and `/` support)** — ✅ updated markdown hashtag extraction across server & web so middle-dot `·` and slash `/` (e.g. `#프로젝트·개발/etfrush`) stay intact as one tag.
+5. **Desktop stats table compact density & layout** — ✅ tightened `md:` row height/padding in `StatsView` so agent usage rows fit cleanly without wide empty gaps.
+6. **Desktop sidebar header single-row layout** — ✅ on `md:`, the account switcher sits on the right end of the `[Logo] 브레이드로그` row (`flex items-center justify-between`).
+7. **Braidlog brand mark transparent cut-out & clickable home link** — ✅ `web/public/logo.png` and `web/public/favicon.png` use clean transparent cut-outs, and both logo + `브레이드로그` title link to the main home feed (resetting active filters).
+8. **Image & screenshot sharpness** — ✅ raised image upload & proxy max width to `2048px` and WebP/PNG quality to `>= 90%`.
+9. **`✨ AI 인사이트` delete, accordion collapse & hide empty `다음 액션`** — ✅ added Delete + right-aligned accordion toggle to `✨ AI 인사이트`, and omitted `다음 액션` completely when there are no unticked tasks.
+10. **New note editor textarea stability while typing** — ✅ stabilized `NoteComposer` textarea sizing so typing does not jitter or resize the surrounding layout.
 
 **Still open, kept separate from the batch above**
-
-- **Owner (`Podobong`) default Pomeranian avatar & photo picker in `AvatarSettingsModal`** — use the pre-cut 128×128 transparent PNG (`web/public/avatars/owner-pomeranian.png`, background-removed from the user-supplied 2026-12-11 photo) as the default/initial avatar for **`Podobong`** (`owner-bootstrap` / `podobong`), replacing the generic green `P` badge across sidebar, feed, comments, and `AvatarSettingsModal`; and add a photo/preset picker in `AvatarSettingsModal` so the user can easily pick from built-in/uploaded photos (or choose a device photo with transparent PNG support) per actor.
-- **Sidebar actor chip alignment & borderless design** — completely remove `rounded-full` / circular pill borders on `Sidebar.tsx` actor filter chips (including the active `전체` chip and all agent chips; never wrap chips in pill/circle borders that clash with the design system — use borderless `rounded-lg` + `stitch-accent-soft` / subtle hover matching folders and tags), fix `<Avatar />` + label vertical/horizontal centering with `inline-flex items-center gap-1.5`, and tight-crop/center the 5 official avatar PNGs to their opaque bounding boxes.
-- **Sidebar `미분류` count & `⋯` action menu** — display the note count on the `미분류` (`""`) row (matching other folders) and add a `⋯` menu with bulk actions (move all uncategorized notes to an existing/new folder, or hide `미분류` when count is 0).
-- **Hashtag extraction regex (`·` and `/` support)** — update the markdown body hashtag extractor (`#([A-Za-z0-9_\-가-힣]+)`) so middle-dot `·` and slash `/` (e.g. `#프로젝트·개발/etfrush`) are preserved as one tag instead of truncating at `·` or `/`.
-- **Desktop stats table compact density & layout** — tighten row height/padding on desktop (`md:`) in the Agent Usage / Stats table (reducing excessive vertical row height and wide empty middle gap between the agent name and call/transfer columns, e.g. compact rows with constrained width or a 2-column desktop layout) so agent rows fit cleanly at a glance.
-- **Desktop sidebar header single-row layout** — on desktop (`md:`), place the user/account switcher (`[Avatar] podobong ⌄`, compact single-line without the tall two-line stack) on the right end of the top `[Logo] 브레이드로그` row (`flex items-center justify-between`) instead of a separate second row below the brand, saving vertical sidebar space.
-- **Braidlog brand mark transparent cut-out & clickable home link** — remove the dark rectangular background from the Braidlog brand logo mark (save as a clean anti-aliased transparent PNG for sidebar/header/favicon) and wrap both the logo mark and adjacent `브레이드로그` title text in a single clickable link/button that navigates to the main home feed (resetting active folder/tag/search filters).
-- **Image & screenshot sharpness (raise compression quality / proxy resolution)** — increase client/server image upload & proxy quality (preserve crisp text in UI/chart screenshots with higher max width ≥ 2048 px and higher WebP/PNG quality ≥ 90% instead of aggressive downscaling/compression, and serve full-res originals once R2 is bound).
-- **`✨ AI 인사이트` delete, accordion collapse & hide empty `다음 액션`** — add a **Delete** action and a **right-aligned accordion toggle** (expand/collapse) to the `✨ AI 인사이트` panel header after generation, and omit the `다음 액션` section completely when there are no unticked tasks (stop printing `"적혀 있는 다음 작업이 없습니다."`).
-- **New note editor textarea stability while typing** — fix the fluctuating/jumping textarea box size when typing in the New Memo composer (keep a stable height/container with clean internal scroll or smooth non-jumping sizing so the editor and surrounding layout do not jitter on each keystroke).
 - **Public blog mode: Open Graph link previews & public-note browsing** —
   1. **OG meta & rich link cards (video-first, then image)**: for notes explicitly marked public (`누구나 공유`), scan the full note body/attachments with strict priority — **video first** (`og:video` + poster/thumbnail `og:image`, including embedded YouTube/MP4/WebM), **image second** (`og:image`), and clean branded fallback only when neither exists — regardless of where the media appears in the note, so external shares (KakaoTalk, X, Threads) and in-app link preview cards always lead with video/photo media first (`twitter:card=summary_large_image` / `player`). Render pasted public Braidlog URLs (or safe external URLs via an SSRF-guarded, D1-cached OG endpoint) as rich media-first preview cards inside other notes and comments.
   2. **Public blog feed for visitors**: allow any visitor arriving via a public share link (or public `/blog` / unauthenticated view) to browse, search, and read all notes explicitly marked public—while keeping **private by default** so internal/draft notes never leak to OG crawlers or unauthenticated visitors.
