@@ -11,7 +11,7 @@
  */
 
 import type { ClipboardEvent as ReactClipboardEvent, Dispatch, DragEvent as ReactDragEvent, RefObject, SetStateAction } from "react";
-import { useMemo, useState } from "react";
+import { useMemo } from "react";
 import { Send } from "lucide-react";
 import type { createTranslator } from "../i18n";
 import { useDraftText } from "../lib/draft-store";
@@ -75,13 +75,8 @@ export function NoteComposer({
   // Read once per change instead of once per keystroke: the picture toggle only cares whether
   // the draft holds an image, not where it is.
   const hasImage = useMemo(() => /!\[[^\]]*\]\(/.test(draft), [draft]);
-  // An empty composer is a compact 76 px line so the feed stays the page; focusing it opens a
-  // 160 px writing box and the box then follows the text it holds, up to 60vh. Blurring an
-  // empty composer folds it back. Heights are measured in one animation frame per keystroke,
-  // and only `min-height` is transitioned — the content height must track typing instantly or
-  // the caret trails the text (the "글이 긴거 올리니 랙" class of complaint).
-  const [focused, setFocused] = useState(false);
-  const expanded = composerFull || focused || draft.trim().length > 0;
+  // Fixed compact height (92px, scrollable) when inline so focusing or typing never jumps the layout;
+  // tapping the expand button (composerFull) opens full-height editing.
 
   return (
     <fieldset disabled={readOnly} className={readOnly ? "hidden" : "contents"}>
@@ -159,8 +154,6 @@ export function NoteComposer({
             rows={composerFull ? 20 : 3}
             value={draft}
             onChange={(e) => setDraft(e.target.value)}
-            onFocus={() => setFocused(true)}
-            onBlur={() => setFocused(false)}
             onPaste={(e) => void handleEditorPaste("draft", e)}
             onDrop={(e) => void handleEditorDrop("draft", e)}
             placeholder={t("composer.placeholder")}
@@ -170,9 +163,8 @@ export function NoteComposer({
               ...(composerFull
                 ? {}
                 : {
-                    height: expanded ? 180 : 76,
-                    overflowY: expanded ? "auto" : "hidden",
-                    transition: "height 160ms ease",
+                    height: 92,
+                    overflowY: "auto",
                   }),
             }}
             className={`w-full resize-none rounded bg-transparent text-[14px] leading-relaxed outline-none focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)] ${
@@ -182,7 +174,7 @@ export function NoteComposer({
         ) : (
           <div
             className={`overflow-y-auto rounded-lg border p-2.5 ${
-              composerFull ? "min-h-0 flex-1" : "h-[180px]"
+              composerFull ? "min-h-0 flex-1" : "h-[92px]"
             }`}
             style={{ borderColor: "var(--border)", backgroundColor: "var(--bg)" }}
           >
