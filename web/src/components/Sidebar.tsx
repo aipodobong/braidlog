@@ -490,7 +490,7 @@ export function Sidebar({
   return (
     <div className="flex h-full min-h-0 flex-col">
       <div className="shrink-0">
-        <div className="relative mb-2.5 md:mb-2">
+        <div className="relative my-2.5 md:mt-0 md:mb-2">
           <div className="flex items-center justify-between gap-1.5 px-1">
             <a
               href="/"
