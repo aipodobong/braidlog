@@ -226,7 +226,16 @@ function ensureGuardrailSchema(db: D1Database): Promise<void> {
 export default {
   async fetch(request: Request, env: Env, ctx: ExecutionContext) {
     const url = new URL(request.url);
-    if (!url.pathname.startsWith("/api/") && url.pathname !== "/llms.txt" && env.ASSETS) {
+    const isPublicBlogRoute =
+      url.pathname === "/blog" ||
+      url.pathname.startsWith("/blog/") ||
+      url.pathname.startsWith("/p/") ||
+      url.pathname.startsWith("/en/p/") ||
+      url.pathname === "/sitemap.xml" ||
+      url.pathname === "/robots.txt" ||
+      url.pathname === "/rss.xml" ||
+      url.pathname === "/ads.txt";
+    if (!url.pathname.startsWith("/api/") && url.pathname !== "/llms.txt" && !isPublicBlogRoute && env.ASSETS) {
       const assetResp = await env.ASSETS.fetch(request);
       // A build asset that does not exist must not be answered with the SPA's index.html: the
       // browser would try to execute an HTML page as a module (`text/html`, "Expected a
