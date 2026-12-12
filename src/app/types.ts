@@ -30,6 +30,12 @@ export interface AppDeps {
    */
   ensureHumanSchema?: () => Promise<void>;
   /**
+   * Create the public-blog tables once for the deployment (`migrations/0011_public_blog.sql`).
+   * The Worker memoises this per isolate; without it every `/blog` request re-ran fifteen
+   * `CREATE TABLE IF NOT EXISTS` statements (E1).
+   */
+  ensureBlogSchema?: () => Promise<void>;
+  /**
    * Extra ids to treat as people (`HUMAN_ACTORS`, comma-separated or already split). Generic
    * words (`human`, `owner`, `admin`, `user`, `web`, `ui`) are always included; anyone who signs
    * in is added at runtime, so this is only for pre-seeding a deployment.

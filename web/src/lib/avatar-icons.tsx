@@ -16,7 +16,7 @@
  * mark — because an actor id is a token, not a name.
  */
 
-export type OfficialAvatarId = "owner" | "pickle" | "muse" | "manus" | "keyring" | "hark";
+export type OfficialAvatarId = "owner" | "pickle" | "muse" | "remy" | "manus" | "keyring" | "hark";
 
 export interface OfficialAvatar {
   id: OfficialAvatarId;
@@ -49,10 +49,17 @@ export const OFFICIAL_AVATARS: OfficialAvatar[] = [
   },
   {
     id: "muse",
-    names: ["muse", "remy", "뮤즈", "레미"],
-    label: "Muse / Remy",
-    ko: "뮤즈 · 레미",
+    names: ["muse", "뮤즈"],
+    label: "Muse",
+    ko: "뮤즈",
     image: "/avatars/muse.png",
+  },
+  {
+    id: "remy",
+    names: ["remy", "레미"],
+    label: "Remy",
+    ko: "레미",
+    image: "/avatars/remy.png",
   },
   {
     id: "manus",

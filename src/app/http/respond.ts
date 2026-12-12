@@ -1,6 +1,7 @@
 // Shaping a JSON answer: weak ETags/304 and the token-budget projection.
 import type { Context } from "hono";
 import { parseFieldsParam, projectFields, trimToTokenBudget } from "../../lib/search.js";
+import { intParam } from "../../lib/params.js";
   // --- Weak ETag / 304 conditional responses for list surfaces ---
   function weakEtagOf(text: string): string {
     let h1 = 0x811c9dc5;
@@ -51,7 +52,7 @@ import { parseFieldsParam, projectFields, trimToTokenBudget } from "../../lib/se
   } {
     const fields = parseFieldsParam(c.req.query("fields"));
     const projected = fields ? projectFields(rows, fields) : rows;
-    const rawMax = Number(c.req.query("max_tokens"));
+    const rawMax = intParam(c.req.query("max_tokens"), 0, 0, 200_000);
     const budget = trimToTokenBudget(projected, Number.isFinite(rawMax) && rawMax > 0 ? rawMax : 0);
     return { items: budget.items, truncated: budget.truncated, estimated_tokens: budget.estimated_tokens };
   }

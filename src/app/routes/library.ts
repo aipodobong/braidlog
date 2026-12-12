@@ -3,6 +3,8 @@ import { errText } from "../errors.js";
 import { escapeLike } from "../http/keys.js";
 import { respondJsonWithEtag } from "../http/respond.js";
 import { classifyActor, normalizeFolder } from "../../lib/note-utils.js";
+import { carriesScope } from "../notes/guardrails.js";
+import { intParam } from "../../lib/params.js";
 import type { AppContext } from "../context.js";
 import type { ApiPrefix, App, MemoRow } from "../types.js";
 
@@ -106,6 +108,12 @@ export function registerLibraryRoutes(app: App, prefix: ApiPrefix, ctx: AppConte
     app.post(`${prefix}/folders`, async (c) => {
       const authErr = await authenticate(c, true);
       if (authErr) return authErr;
+      // A scoped or comment-only token is a key to some notes, not to the workspace's shape:
+      // folder creation/renames were a side door around `allowed_folders` (QA 35회차).
+      const authGate = c.get("auth");
+      if (carriesScope(authGate)) {
+        return c.json({ ok: false, error: "ERR|folder_scope_denied", allowed_folders: authGate.allowedFolders ?? [] }, 403);
+      }
       const body = (await c.req.json().catch(() => null)) as { folder?: unknown } | null;
       const folder = normalizeFolder(typeof body?.folder === "string" ? body.folder : "");
       if (folder === null || folder === "") return c.text(errText("invalid_folder", 400).body, 400);
@@ -130,6 +138,12 @@ export function registerLibraryRoutes(app: App, prefix: ApiPrefix, ctx: AppConte
     app.patch(`${prefix}/folders`, async (c) => {
       const authErr = await authenticate(c, true);
       if (authErr) return authErr;
+      // A scoped or comment-only token is a key to some notes, not to the workspace's shape:
+      // folder creation/renames were a side door around `allowed_folders` (QA 35회차).
+      const authGate = c.get("auth");
+      if (carriesScope(authGate)) {
+        return c.json({ ok: false, error: "ERR|folder_scope_denied", allowed_folders: authGate.allowedFolders ?? [] }, 403);
+      }
       const body = (await c.req.json().catch(() => null)) as { from?: unknown; to?: unknown } | null;
       const from = normalizeFolder(typeof body?.from === "string" ? body.from : "");
       const to = normalizeFolder(typeof body?.to === "string" ? body.to : "");
@@ -213,6 +227,12 @@ export function registerLibraryRoutes(app: App, prefix: ApiPrefix, ctx: AppConte
     app.delete(`${prefix}/folders`, async (c) => {
       const authErr = await authenticate(c, true);
       if (authErr) return authErr;
+      // A scoped or comment-only token is a key to some notes, not to the workspace's shape:
+      // folder creation/renames were a side door around `allowed_folders` (QA 35회차).
+      const authGate = c.get("auth");
+      if (carriesScope(authGate)) {
+        return c.json({ ok: false, error: "ERR|folder_scope_denied", allowed_folders: authGate.allowedFolders ?? [] }, 403);
+      }
       const path = normalizeFolder(c.req.query("path") ?? "");
       if (path === null || path === "") return c.text(errText("invalid_folder", 400).body, 400);
       const mode = (c.req.query("mode") ?? "parent").trim().toLowerCase();
@@ -342,7 +362,7 @@ export function registerLibraryRoutes(app: App, prefix: ApiPrefix, ctx: AppConte
     app.get(`${prefix}/activity`, async (c) => {
       const authErr = await authenticate(c, false);
       if (authErr) return authErr;
-      const limit = Math.min(Math.max(Number(c.req.query("limit") ?? 50) || 50, 1), 200);
+      const limit = intParam(c.req.query("limit"), 50, 1, 200);
       const memoFilter = (c.req.query("memo_id") ?? "").trim();
       const actorFilter = (c.req.query("actor") ?? "").trim();
       const memoClause = memoFilter ? " AND s.memo_id = ?" : "";
@@ -415,7 +435,7 @@ export function registerLibraryRoutes(app: App, prefix: ApiPrefix, ctx: AppConte
       const id = c.req.param("id");
       const row = await deps.storage.first<MemoRow>("SELECT * FROM memos WHERE id = ? AND status != 'trashed'", [id]);
       if (!row) return c.text(errText("page_not_found", 404).body, 404);
-      const limit = Math.min(Math.max(Number(c.req.query("limit") ?? 50) || 50, 1), 200);
+      const limit = intParam(c.req.query("limit"), 50, 1, 200);
       // A public demo should not hand an anonymous visitor text that was deliberately
       // deleted from the current note: snapshot metadata stays, the old body does not.
       const presented = (c.req.header("authorization") ?? "").startsWith("Bearer ");

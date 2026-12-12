@@ -4,6 +4,7 @@
 // for me?" without listing the workspace. Mentions are stored (not re-parsed per request) so an
 // acknowledgement survives later edits to the same note.
 import { errText } from "../errors.js";
+import { intParam } from "../../lib/params.js";
 import type { AppContext } from "../context.js";
 import type { ApiPrefix, App } from "../types.js";
 
@@ -50,7 +51,7 @@ export function registerInboxRoutes(app: App, prefix: ApiPrefix, ctx: AppContext
       const authErr = await authenticate(c, false);
       if (authErr) return authErr;
       const auth = c.get("auth");
-      const limit = Math.min(Math.max(Number(c.req.query("limit") ?? 20) || 20, 1), 50);
+      const limit = intParam(c.req.query("limit"), 20, 1, 50);
       const format = c.req.query("format") === "toon" ? "toon" : "json";
       let mentions: MentionRow[] = [];
       let comments: CommentRow[] = [];

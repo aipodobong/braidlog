@@ -7,7 +7,7 @@
  * here decides to open anything on its own.
  */
 
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import type { Dispatch, RefObject, SetStateAction } from "react";
 import { Copy, Globe, Lock, RotateCcw, Share2, Sparkles, Trash2, UserPlus, X } from "lucide-react";
 import type { createTranslator, Locale } from "../i18n";
@@ -15,6 +15,7 @@ import { lineDiff } from "../lib/diff";
 import { MarkdownView } from "../lib/markdown";
 import { actorKind } from "../lib/actor";
 import { formatStamp } from "../lib/note-utils";
+import { seoRefinePrompt, seoSignals } from "../lib/seo-signal";
 import type { HistoryRow, MemoDetail, Role, TokenRow, TrashRow } from "../types";
 
 export interface ModalsProps {
@@ -221,6 +222,23 @@ export function Modals({
   const [blogSlugInput, setBlogSlugInput] = useState("");
   const [blogBusy, setBlogBusy] = useState(false);
   const [blogError, setBlogError] = useState<string | null>(null);
+  // The signal is computed from the note itself, so it costs nothing and needs no service.
+  const seoSignal = useMemo(
+    () => seoSignals({ title: detail?.title ?? "", content: detail?.content_md ?? "" }),
+    [detail?.title, detail?.content_md],
+  );
+  const [seoPromptCopied, setSeoPromptCopied] = useState(false);
+  const copySeoPrompt = async () => {
+    try {
+      await navigator.clipboard.writeText(
+        seoRefinePrompt({ title: detail?.title ?? "", content: detail?.content_md ?? "" }),
+      );
+      setSeoPromptCopied(true);
+      setTimeout(() => setSeoPromptCopied(false), 1600);
+    } catch {
+      setSeoPromptCopied(false);
+    }
+  };
 
   useEffect(() => {
     if (!shareOpen || !detail?.id) {
@@ -604,6 +622,63 @@ export function Modals({
                       </div>
                     ) : (
                       <div className="flex flex-col gap-2">
+                        <div
+                          className="rounded-lg border p-2.5"
+                          style={{ borderColor: "var(--border)", backgroundColor: "var(--bg)" }}
+                        >
+                          <div className="flex items-center justify-between gap-2">
+                            <span className="flex items-center gap-1.5 text-[12px] font-semibold">
+                              <span
+                                aria-hidden
+                                className="inline-block size-2 rounded-full"
+                                style={{
+                                  backgroundColor:
+                                    seoSignal.grade === "green"
+                                      ? "#16a34a"
+                                      : seoSignal.grade === "amber"
+                                      ? "#d97706"
+                                      : "#dc2626",
+                                }}
+                              />
+                              {t("seo.title")}
+                              <span className="font-normal" style={{ color: "var(--muted)" }}>
+                                {seoSignal.passed}/{seoSignal.total}
+                              </span>
+                            </span>
+                            <button
+                              type="button"
+                              onClick={() => void copySeoPrompt()}
+                              className="stitch-btn h-7 shrink-0 border px-2 text-[11px]"
+                              style={{ borderColor: "var(--border)", backgroundColor: "var(--bg)", color: "var(--text)" }}
+                            >
+                              {seoPromptCopied ? t("seo.copied") : t("seo.copyPrompt")}
+                            </button>
+                          </div>
+                          <ul className="mt-1.5 grid grid-cols-1 gap-1 text-[11px] sm:grid-cols-2">
+                            {seoSignal.checks.map((check) => (
+                              <li
+                                key={check.id}
+                                className="flex items-baseline gap-1.5"
+                                style={{ color: check.ok ? "var(--muted)" : "var(--error-text)" }}
+                              >
+                                <span aria-hidden>{check.ok ? "✓" : "!"}</span>
+                                <span>
+                                  {t(
+                                    check.id === "title"
+                                      ? "seo.titleChars"
+                                      : check.id === "description"
+                                      ? "seo.descChars"
+                                      : check.id === "body"
+                                      ? "seo.bodyChars"
+                                      : check.id === "headings"
+                                      ? "seo.headings"
+                                      : "seo.alt",
+                                  ).replace("{n}", String(check.value))}
+                                </span>
+                              </li>
+                            ))}
+                          </ul>
+                        </div>
                         <input
                           value={blogSlugInput}
                           onChange={(e) => setBlogSlugInput(e.target.value)}

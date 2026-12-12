@@ -4,6 +4,7 @@ import { errText } from "../errors.js";
 import { readTextWithLimit } from "../http/body.js";
 import { normalizeManifestTimestamp } from "../http/keys.js";
 import { tagsTooLong, parseMemoMeta } from "../notes/meta.js";
+import { carriesScope } from "../notes/guardrails.js";
 import { buildZip, extractFrontmatterTags, extractHeadingsL1, extractSummaryL0, extractTags, extractTitle, normalizeFolder, sanitizeZipEntryName, sha256Hex, stripFrontmatter, ZipLimitError, ZIP_LIMITS } from "../../lib/note-utils.js";
 import type { StatementSpec } from "../../storage/adapter.js";
 import type { AppContext } from "../context.js";
@@ -17,6 +18,11 @@ export function registerImportRoute(app: App, prefix: ApiPrefix, ctx: AppContext
       const authErr = await authenticate(c, true);
       if (authErr) return authErr;
       const auth = c.get("auth");
+      // Bulk import writes notes and folders the payload chooses: a scoped or comment-only
+      // token cannot bound where that lands, so it is refused outright (QA 70회차).
+      if (carriesScope(auth)) {
+        return c.json({ ok: false, error: "ERR|folder_scope_denied", allowed_folders: auth.allowedFolders ?? [] }, 403);
+      }
       // #5: the same capped reader as ingest, so a chunked import cannot buffer 500 MB first.
       const readImport = await readTextWithLimit(c, 6_291_456).catch(() => null);
       if (!readImport || !readImport.ok) {

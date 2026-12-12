@@ -5,6 +5,7 @@ import { OpenAPIHono } from "@hono/zod-openapi";
 import { createAppContext } from "./app/context.js";
 import { withSecurityHeaders } from "./app/http/security.js";
 import { registerDiscoveryRoutes } from "./app/routes/discovery.js";
+import { SHARE_SHELL_HTML, isSharePath } from "./lib/public-blog.js";
 import { registerApiRoutes } from "./app/routes/index.js";
 import type { AppDeps, AuthIdentity, Variables } from "./app/types.js";
 
@@ -101,6 +102,11 @@ export function createSupernoteApp(deps: AppDeps) {
   app.notFound((c) => {
     if (c.req.path === "/api" || c.req.path.startsWith("/api/")) {
       return c.text("ERR|not_found", 404);
+    }
+    // A share link is the SPA's page. `/p/shr_<token>/` (a trailing slash a chat client adds)
+    // did not match the exact route either, so every share path is answered here as well.
+    if (isSharePath(c.req.path)) {
+      return c.html(SHARE_SHELL_HTML, 200, { "Cache-Control": "no-store", "X-Robots-Tag": "noindex" });
     }
     return c.text("404 Not Found", 404);
   });

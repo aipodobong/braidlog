@@ -223,9 +223,51 @@ function ensureGuardrailSchema(db: D1Database): Promise<void> {
   return guardrailSchemaReady;
 }
 
+/**
+ * The public-blog tables from `migrations/0011_public_blog.sql`, ensured once per isolate.
+ *
+ * This ran on every request: five `PRAGMA table_info` reads plus the `CREATE TABLE IF NOT
+ * EXISTS` batch, which on `/blog` was 21 of the 24 D1 statements one page load cost (E1). The
+ * migration is still the normal path; this is only for a deploy-only token that cannot run one.
+ */
+let blogSchemaReady: Promise<void> | null = null;
+function ensureBlogSchema(db: D1Database): Promise<void> {
+  if (!blogSchemaReady) {
+    blogSchemaReady = Promise.resolve()
+      .then(() => ensurePublicBlogSchema(db as any))
+      .catch((err) => {
+        // Let the next request try again instead of caching a failure forever.
+        blogSchemaReady = null;
+        console.error("public_blog_schema_failed", err instanceof Error ? err.message : String(err));
+        throw err;
+      });
+  }
+  return blogSchemaReady;
+}
+
 export default {
   async fetch(request: Request, env: Env, ctx: ExecutionContext) {
     const url = new URL(request.url);
+
+    // `/p/shr_<token>` is a private share link and belongs to the SPA: the route layer only
+    // knows public posts, so it answered such a path with plain 404 text and the reader never
+    // reached the app. Serve the built `index.html` here, before the worker-first routes run.
+    const isSharePath = /^\/(?:en\/)?p\/shr_[A-Za-z0-9]+\/?$/.test(url.pathname);
+    if (isSharePath && env.ASSETS && (request.method === "GET" || request.method === "HEAD")) {
+      const shell = await env.ASSETS.fetch(new Request(new URL("/index.html", url).toString(), request));
+      if (shell.ok) {
+        return withSecurityHeaders(
+          new Response(request.method === "HEAD" ? null : shell.body, {
+            status: 200,
+            headers: {
+              "content-type": "text/html; charset=utf-8",
+              "cache-control": "no-store",
+              "x-robots-tag": "noindex",
+            },
+          }),
+        );
+      }
+    }
     const isPublicBlogRoute =
       url.pathname === "/blog" ||
       url.pathname.startsWith("/blog/") ||
@@ -261,7 +303,7 @@ export default {
     // Columns the routes below select unconditionally (`locked`, `allowed_folders`, ...) must
     // exist before the app runs a query; this is a memoised no-op after the first request.
     await ensureGuardrailSchema(env.DB);
-    await ensurePublicBlogSchema(env.DB as any);
+    await ensureBlogSchema(env.DB);
     const storage = new D1StorageAdapter(env.DB);
     const vector = env.VECTORIZE && env.AI ? new CloudflareVectorAdapter(env.VECTORIZE, env.AI) : undefined;
     const bootstrapTokens: Record<string, { agentId: string; role: "read" | "write" | "admin" }> = {};
@@ -286,6 +328,9 @@ export default {
       // The human sign-in tables are created on first use when `wrangler d1 migrations apply`
       // could not run (a deploy-only API token cannot touch D1). See storage/schema.ts.
       ensureHumanSchema: () => ensureHumanSchema(env.DB),
+      // The route layer's own `ensureBlogTables()` then costs one memoised promise instead of
+      // fifteen `CREATE TABLE IF NOT EXISTS` statements per request.
+      ensureBlogSchema: () => ensureBlogSchema(env.DB),
     });
     return app.fetch(request, env, ctx);
   },

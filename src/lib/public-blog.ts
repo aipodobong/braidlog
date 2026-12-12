@@ -140,11 +140,18 @@ export function extractOgMedia(markdown: string): OgMedia {
 
   // 1. og:video meta tag
   const ogVideoMatch = clean.match(/<meta\s+property=["']og:video["']\s+content=["']([^"']+)["']/i);
-  const ogVideoUrl = ogVideoMatch?.[1] ?? null;
+  const ogVideoUrl = mediaUrl(ogVideoMatch?.[1]);
 
   // 2. og:image meta tag (used as video poster or standalone image)
   const ogImageMatch = clean.match(/<meta\s+property=["']og:image["']\s+content=["']([^"']+)["']/i);
-  const ogImageUrl = ogImageMatch?.[1] ?? null;
+  const ogImageUrl = mediaUrl(ogImageMatch?.[1]);
+
+  // 2b. The first image the post itself shows — `![alt](src)` in markdown or an <img> tag.
+  // It used to be ignored: a post with one picture rendered that picture in the body while
+  // og:image, the JSON-LD `image` and the RSS enclosure all stayed empty (AF1/AF6).
+  const mdImage = clean.match(/!\[[^\]\n]*\]\(\s*<?([^)\s>]+)/);
+  const htmlImage = clean.match(/<img\b[^>]*\bsrc=["']([^"']+)["']/i);
+  const bodyImageUrl = mediaUrl(mdImage?.[1]) ?? mediaUrl(htmlImage?.[1]);
 
   // 3. YouTube URLs (youtube.com/watch, youtu.be, youtube.com/embed, youtube.com/shorts)
   const ytRe = /(?:https?:\/\/)?(?:www\.)?(?:youtube\.com\/(?:watch\?v=|embed\/|shorts\/)|youtu\.be\/)([A-Za-z0-9_-]{11})/g;
@@ -165,16 +172,16 @@ export function extractOgMedia(markdown: string): OgMedia {
     const srcMatch = tag.match(/\bsrc=["']([^"']+)["']/i);
     const posterMatch = tag.match(/\bposter=["']([^"']+)["']/i);
     if (srcMatch) {
-      htmlVideoUrl = srcMatch[1];
-      htmlVideoPoster = posterMatch?.[1] ?? null;
+      htmlVideoUrl = mediaUrl(srcMatch[1]);
+      htmlVideoPoster = mediaUrl(posterMatch?.[1]);
       break;
     }
     // Check for <source> children (simplified: look ahead a bit)
     const afterTag = clean.slice(tagMatch.index! + tag.length, tagMatch.index! + tag.length + 500);
     const sourceMatch = afterTag.match(/<source\b[^>]*\bsrc=["']([^"']+)["']/i);
     if (sourceMatch) {
-      htmlVideoUrl = sourceMatch[1];
-      htmlVideoPoster = posterMatch?.[1] ?? null;
+      htmlVideoUrl = mediaUrl(sourceMatch[1]);
+      htmlVideoPoster = mediaUrl(posterMatch?.[1]);
       break;
     }
   }
@@ -198,10 +205,26 @@ export function extractOgMedia(markdown: string): OgMedia {
     videoPosterUrl = htmlVideoPoster ?? ogImageUrl;
   }
 
-  // Final image URL (only used if no video)
-  const imageUrl = videoUrl ? null : ogImageUrl;
+  // Final image URL (only used if no video): the explicit og:image wins, otherwise the first
+  // picture in the post stands in for it.
+  const imageUrl = videoUrl ? null : (ogImageUrl ?? bodyImageUrl);
 
-  return { videoUrl, videoPosterUrl, imageUrl };
+  return { videoUrl, videoPosterUrl: videoPosterUrl ?? bodyImageUrl, imageUrl };
+}
+
+/**
+ * A URL that may be emitted into a meta tag or a JSON-LD field.
+ *
+ * `javascript:` and `data:` are refused here, at the extraction point, so every consumer —
+ * og:video, og:image, twitter:player, the JSON-LD image and the RSS enclosure — inherits the
+ * same answer. A media value that came from a post body used to reach `<meta content="...">`
+ * unfiltered; http(s) and a root-relative path are the only shapes that survive.
+ */
+export function mediaUrl(raw: string | null | undefined): string | null {
+  const text = String(raw ?? "").trim();
+  if (!text) return null;
+  if (/^(?:https?:\/\/|\/(?!\/))/i.test(text)) return text;
+  return null;
 }
 
 function extractYtId(url: string): string | null {
@@ -508,6 +531,13 @@ export function renderBlogIndexHtml(
 
   const pagination = totalPages > 1 ? renderPagination(page, totalPages, baseUrl, isEn) : "";
 
+  // The index page had no og:image at all, so a shared link rendered as a bare text card. The
+  // newest post's first picture is the honest stand-in for the blog's own cover.
+  const indexImage = posts
+    .map((post) => extractOgMedia(post.content_md))
+    .map((media) => media.imageUrl ?? media.videoPosterUrl)
+    .find((url): url is string => Boolean(url)) ?? null;
+
   return `<!DOCTYPE html>
 <html lang="${isEn ? "en" : "ko"}" class="${bodyClass}">
 <head>
@@ -525,9 +555,11 @@ export function renderBlogIndexHtml(
   <meta property="og:title" content="${escapeHtml(settings.site_title)}">
   <meta property="og:description" content="${escapeHtml(settings.site_description)}">
   <meta property="og:url" content="${escapeHtml(canonicalUrl)}">
-  <meta name="twitter:card" content="summary">
+  ${indexImage ? `<meta property="og:image" content="${escapeHtml(indexImage)}">` : ""}
+  <meta name="twitter:card" content="${indexImage ? "summary_large_image" : "summary"}">
   <meta name="twitter:title" content="${escapeHtml(settings.site_title)}">
   <meta name="twitter:description" content="${escapeHtml(settings.site_description)}">
+  ${indexImage ? `<meta name="twitter:image" content="${escapeHtml(indexImage)}">` : ""}
   ${adsenseHead}
   <style>${getSkinCss(settings.skin)}</style>
 </head>
@@ -548,7 +580,7 @@ export function renderBlogIndexHtml(
     </div>
   </header>
 
-  <main class="braidlog-main">
+  <main class="braidlog-main braidlog-main-index">
     <div class="braidlog-index-header">
       <h1>${isEn ? "Blog" : "블로그"}</h1>
       <p class="braidlog-index-description">${escapeHtml(settings.site_description)}</p>
@@ -564,6 +596,38 @@ export function renderBlogIndexHtml(
   </footer>
 </body>
 </html>`;
+}
+
+/**
+ * A share link (`/p/shr_<token>`) is opened by the SPA, not rendered by the public-blog routes.
+ *
+ * Those routes used to answer the browser with plain `404 Not Found` for every `shr_` slug,
+ * because the slug is not a public post: a reader who followed a share link saw text instead of
+ * the app. The Worker serves `dist-web/index.html` for that path; this document is the same
+ * answer when the route layer is reached without the asset binding (tests, a bare API host).
+ */
+export const SHARE_SHELL_HTML = `<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex">
+<title>Braidlog — 공유 링크</title>
+<style>body{font-family:system-ui,-apple-system,"Segoe UI",sans-serif;margin:0;display:grid;min-height:100vh;place-items:center;background:#fff;color:#1e293b}.card{max-width:28rem;padding:2rem;text-align:center}a{color:#2563eb}</style>
+</head>
+<body>
+<div class="card">
+<h1>Braidlog</h1>
+<p>공유된 노트를 여는 중입니다.</p>
+<p><a href="/">Braidlog 열기</a></p>
+</div>
+<script>window.location.replace("/?share=" + encodeURIComponent(location.pathname));</script>
+</body>
+</html>`;
+
+/** `/p/shr_<token>` or `/en/p/shr_<token>`, with or without a trailing slash. */
+export function isSharePath(pathname: string): boolean {
+  return /^\/(?:en\/)?p\/shr_[A-Za-z0-9]+\/?$/.test(pathname);
 }
 
 /** ============================================================
@@ -889,7 +953,7 @@ function escapeXml(s: string): string {
 }
 
 /** Skin-specific CSS (inlined for SSR) */
-function getSkinCss(skin: BlogSkin): string {
+function skinCssOnly(skin: BlogSkin): string {
   const base = `
     *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
     html { font-size: 16px; -webkit-text-size-adjust: 100%; }
@@ -983,6 +1047,33 @@ function getSkinCss(skin: BlogSkin): string {
       .braidlog-article-content code { background: #334155; color: #f8fafc; }
       .braidlog-newsletter input { background: #0f172a; border-color: #334155; color: #f8fafc; }
       .braidlog-newsletter button { background: #3b82f6; }
+      /* Small print that stayed #64748b on #1e293b (3.0:1) — under WCAG AA for body text. */
+      .braidlog-article-content figcaption, .braidlog-series-current, .braidlog-author-info p,
+      .braidlog-index-description, .braidlog-recent h3, .braidlog-share, .braidlog-series-prev.disabled,
+      .braidlog-series-next.disabled, .braidlog-card-media { color: #cbd5e1; }
+      .braidlog-card-media { background: #334155; }
+      .braidlog-lang-switch a { border-color: #334155; color: #cbd5e1; }
+      .braidlog-lang-switch a.active { background: #1e293b; color: #f8fafc; border-color: #334155; }
+      .braidlog-pagination a { border-color: #334155; color: #cbd5e1; }
+      .braidlog-pagination .current { background: #3b82f6; color: #fff; }
+      .braidlog-article-content blockquote { color: #e2e8f0; }
+      .braidlog-footer { border-color: #1e293b; }
+    }
+    /* A 320px phone: the grid children must be allowed to shrink, or the pre/table and the
+       newsletter row push the page wider than the viewport. */
+    .braidlog-main { min-width: 0; }
+    .braidlog-main > *, .braidlog-article, .braidlog-posts-grid, .braidlog-sidebar { min-width: 0; }
+    .braidlog-article-content table { display: block; width: 100%; overflow-x: auto; }
+    .braidlog-article-content pre { max-width: 100%; }
+    .braidlog-newsletter { flex-wrap: wrap; }
+    .braidlog-newsletter input { min-width: 0; }
+    .braidlog-author-card { flex-wrap: wrap; }
+    @media (max-width: 420px) {
+      .braidlog-main { padding: 1.25rem 1rem; }
+      .braidlog-header-inner { padding: 0.75rem 1rem; }
+      .braidlog-article-title { font-size: 1.75rem; }
+      .braidlog-index-header h1 { font-size: 2.25rem; }
+      .braidlog-card-body { padding: 1.125rem; }
     }
   `;
 
@@ -1010,4 +1101,21 @@ function getSkinCss(skin: BlogSkin): string {
   }
 
   return base; // magazine (default)
+}
+
+/**
+ * The index page has no sidebar, but it shares `main.braidlog-main`, whose magazine layout is
+ * `1fr 280px` (docs is `260px 1fr`). The header block, the posts grid and the pagination then
+ * filled those two columns, so the post list itself was laid out in the 280px column (QA L1).
+ * `braidlog-main-index` pins the index to one content column at every skin.
+ */
+const BLOG_INDEX_LAYOUT_CSS = `
+  .braidlog-main.braidlog-main-index { grid-template-columns: minmax(0, 1fr); max-width: 880px; }
+  .skin-docs .braidlog-main.braidlog-main-index { grid-template-columns: minmax(0, 1fr); }
+  .braidlog-main-index .braidlog-index-header { grid-column: 1 / -1; }
+`;
+
+/** Every skin's CSS, plus the index layout that overrides the two-column magazine grid. */
+function getSkinCss(skin: BlogSkin): string {
+  return skinCssOnly(skin) + BLOG_INDEX_LAYOUT_CSS;
 }

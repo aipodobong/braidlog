@@ -246,6 +246,10 @@ export function ensureCollabSchema(db: DatabaseSync): void {
       "CREATE INDEX IF NOT EXISTS idx_snapshots_created_at ON memo_snapshots(created_at DESC)",
       "CREATE INDEX IF NOT EXISTS idx_comments_created_at ON comments(created_at DESC)",
       "CREATE INDEX IF NOT EXISTS idx_stats_created ON agent_api_stats(created_at)",
+      // 0011 (graph read indexes).
+      "CREATE INDEX IF NOT EXISTS idx_edges_live_created ON edges(created_at DESC, id) WHERE valid_until IS NULL AND superseded_by IS NULL",
+      "CREATE INDEX IF NOT EXISTS idx_edges_valid_window ON edges(valid_from, valid_until)",
+      "CREATE INDEX IF NOT EXISTS idx_edges_dst_active ON edges(dst_id, valid_until, superseded_by)",
       // 0004 (real-time + indexed wikilink lookup), mirrored for a Node SQLite database.
       "CREATE TABLE IF NOT EXISTS wikilink_refs (src_id TEXT NOT NULL, title_key TEXT NOT NULL, PRIMARY KEY (src_id, title_key))",
       "CREATE INDEX IF NOT EXISTS idx_wikilink_refs_title ON wikilink_refs(title_key)",

@@ -224,16 +224,24 @@
 }
 
 /* iOS safe areas: only meaningful when `viewport-fit=cover` is set (index.html), so a notched
-   phone does not draw the header under the status bar or the toast under the home bar. */
-.sn2-safe-top {
-  padding-top: env(safe-area-inset-top, 0px);
-}
-.sn2-safe-bottom {
-  padding-bottom: env(safe-area-inset-bottom, 0px);
-}
-.sn2-safe-x {
-  padding-left: env(safe-area-inset-left, 0px);
-  padding-right: env(safe-area-inset-right, 0px);
+   phone does not draw the header under the status bar or the toast under the home bar.
+ 
+   These used to be plain (unlayered) rules, which beat every Tailwind padding utility: an
+   element with `p-4` got `padding-top: env(...)` = 0px, and the drawer's inset, the header's
+   side padding and the main column's bottom inset all computed to 0 (QA B1b). Inside
+   `@layer utilities` with `:where()` their specificity is zero, so the element's own spacing
+   utilities win, and the inset is applied where an element opted in with an env-aware value. */
+@layer utilities {
+  :where(.sn2-safe-top) {
+    padding-top: env(safe-area-inset-top, 0px);
+  }
+  :where(.sn2-safe-bottom) {
+    padding-bottom: env(safe-area-inset-bottom, 0px);
+  }
+  :where(.sn2-safe-x) {
+    padding-left: env(safe-area-inset-left, 0px);
+    padding-right: env(safe-area-inset-right, 0px);
+  }
 }
 
 @layer utilities {

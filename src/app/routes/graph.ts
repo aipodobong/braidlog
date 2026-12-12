@@ -1,6 +1,7 @@
 // The temporal graph: sync, the whole-workspace read and one note's edges.
 import { errText } from "../errors.js";
 import { classifyActor } from "../../lib/note-utils.js";
+import { intParam } from "../../lib/params.js";
 import type { StatementSpec } from "../../storage/adapter.js";
 import type { AppContext } from "../context.js";
 import type { ApiPrefix, App } from "../types.js";
@@ -57,8 +58,8 @@ export function registerGraphRoutes(app: App, prefix: ApiPrefix, ctx: AppContext
     app.get(`${prefix}/graph`, async (c) => {
       const authErr = await authenticate(c, false);
       if (authErr) return authErr;
-      const limit = Math.min(Math.max(Number(c.req.query("limit") ?? 400) || 400, 1), 1000);
-      const edgeLimit = Math.min(Math.max(Number(c.req.query("edge_limit") ?? 3000) || 3000, 1), 10_000);
+      const limit = intParam(c.req.query("limit"), 400, 1, 1000);
+      const edgeLimit = intParam(c.req.query("edge_limit"), 3000, 1, 10_000);
       const asOf = (c.req.query("as_of") ?? "").trim();
       // `history=1` shows edges that have already ended (`valid_until` in the past) so the graph
       // view can draw the temporal layer instead of only "true right now".
@@ -71,30 +72,45 @@ export function registerGraphRoutes(app: App, prefix: ApiPrefix, ctx: AppContext
       );
       const truncated = nodes.length > limit;
       if (truncated) nodes.length = limit;
-      // An edge whose endpoint is trashed or archived would draw a line to a node that is not
-      // on screen. The subqueries drop those here instead of leaving the client to hide them.
-      const liveEnds = `NOT EXISTS (SELECT 1 FROM memos ms WHERE ms.id = edges.src_id AND ms.status != 'normal')
-                AND NOT EXISTS (SELECT 1 FROM memos md WHERE md.id = edges.dst_id AND md.status != 'normal')`;
-      const edges = includeHistory
+      // Only edges between the nodes this answer actually carries. The old read returned the
+      // newest 3,000 edges of the whole workspace, most of them pointing at notes past the node
+      // limit (804 KB for 400 nodes): the client drew nothing with them and paid for every byte.
+      // The node set is the same bounded, ordered read as `nodes`, joined on both ends — three
+      // bound parameters, so the 100-parameter cap of D1 is never in play.
+      // An edge whose endpoint is not a live note is dropped, exactly as the per-edge NOT EXISTS
+      // checks did: a line to a trashed or archived note points at nothing the reader can open.
+      const nodeSet = `SELECT id FROM memos WHERE status = 'normal'
+                        ORDER BY updated_at DESC, id ASC LIMIT ?`;
+      const edges = nodes.length === 0
+        ? []
+        : includeHistory
         ? await deps.storage.query<Record<string, unknown>>(
-            `SELECT id, src_id, rel, dst_id, cardinality, valid_from, valid_until, superseded_by, memo_id, created_at
-               FROM edges WHERE ${liveEnds} ORDER BY created_at DESC LIMIT ?`,
-            [edgeLimit],
+            `SELECT e.id, e.src_id, e.rel, e.dst_id, e.cardinality, e.valid_from, e.valid_until,
+                    e.memo_id, e.created_at
+               FROM edges e
+               JOIN (${nodeSet}) ns ON ns.id = e.src_id
+               JOIN (${nodeSet}) nd ON nd.id = e.dst_id
+              ORDER BY e.created_at DESC LIMIT ?`,
+            [limit, limit, edgeLimit],
           )
         : asOf
         ? await deps.storage.query<Record<string, unknown>>(
-            `SELECT id, src_id, rel, dst_id, cardinality, valid_from, valid_until, superseded_by, memo_id, created_at
-               FROM edges
-              WHERE (valid_from IS NULL OR valid_from <= ?) AND (valid_until IS NULL OR valid_until > ?)
-                AND ${liveEnds}
-              ORDER BY created_at DESC LIMIT ?`,
-            [asOf, asOf, edgeLimit],
+            `SELECT e.id, e.src_id, e.rel, e.dst_id, e.cardinality, e.valid_from, e.valid_until, e.memo_id
+               FROM edges e
+               JOIN (${nodeSet}) ns ON ns.id = e.src_id
+               JOIN (${nodeSet}) nd ON nd.id = e.dst_id
+              WHERE (e.valid_from IS NULL OR e.valid_from <= ?) AND (e.valid_until IS NULL OR e.valid_until > ?)
+              ORDER BY e.created_at DESC LIMIT ?`,
+            [limit, limit, asOf, asOf, edgeLimit],
           )
         : await deps.storage.query<Record<string, unknown>>(
-            `SELECT id, src_id, rel, dst_id, cardinality, valid_from, valid_until, superseded_by, memo_id, created_at
-               FROM edges WHERE valid_until IS NULL AND superseded_by IS NULL AND ${liveEnds}
-              ORDER BY created_at DESC LIMIT ?`,
-            [edgeLimit],
+            `SELECT e.id, e.src_id, e.rel, e.dst_id, e.cardinality, e.valid_from, e.valid_until, e.memo_id
+               FROM edges e
+               JOIN (${nodeSet}) ns ON ns.id = e.src_id
+               JOIN (${nodeSet}) nd ON nd.id = e.dst_id
+              WHERE e.valid_until IS NULL AND e.superseded_by IS NULL
+              ORDER BY e.created_at DESC LIMIT ?`,
+            [limit, limit, edgeLimit],
           );
       const humans = await actorSet();
       return c.json({

@@ -1,6 +1,7 @@
 // Search or list notes (`GET /{prefix}/query`).
 import { errText } from "../errors.js";
 import { escapeLike, parseCursor } from "../http/keys.js";
+import { intParam } from "../../lib/params.js";
 import { respondJsonWithEtag, shapePage } from "../http/respond.js";
 import { classifyActor, normalizeFolder } from "../../lib/note-utils.js";
 import { reciprocalRankFusion } from "../../lib/search.js";
@@ -16,8 +17,8 @@ export function registerQueryRoute(app: App, prefix: ApiPrefix, ctx: AppContext)
       if (authErr) return authErr;
 
       const q = (c.req.query("q") ?? "").trim();
-      const limit = Math.min(Math.max(Number(c.req.query("limit") ?? 10) || 10, 1), 50);
-      const offset = Math.max(Number(c.req.query("offset") ?? 0) || 0, 0);
+      const limit = intParam(c.req.query("limit"), 10, 1, 50);
+      const offset = intParam(c.req.query("offset"), 0, 0, 1_000_000);
       const format = (c.req.query("format") ?? "json").toLowerCase();
       // One cursor parameter, two shapes: a keyset cursor pages the timestamp-ordered list,
       // an `off|<n>` cursor pages search results (relevance order has no stable key).

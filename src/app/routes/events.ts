@@ -1,6 +1,7 @@
 // Realtime: the change feed, the SSE stream and admin webhooks.
 import { TOKEN_PREFIX } from "../constants.js";
 import { errText } from "../errors.js";
+import { intParam, isoSinceParam } from "../../lib/params.js";
 import { randomHex } from "../http/keys.js";
 import { classifyActor, sha256Hex } from "../../lib/note-utils.js";
 import { CHANGE_EVENT_TYPES, changeFeed, isAllowedWebhookUrl, SubscriberLimitError, webhookSignature } from "../../lib/change-feed.js";
@@ -16,9 +17,10 @@ export function registerChangesRoute(app: App, prefix: ApiPrefix, ctx: AppContex
       const authErr = await authenticate(c, false);
       if (authErr) return authErr;
       const since = (c.req.query("since") ?? "").trim();
-      const limit = Math.min(Math.max(Number(c.req.query("limit") ?? 200) || 200, 1), 500);
+      const limit = intParam(c.req.query("limit"), 200, 1, 500);
       // Epoch milliseconds are accepted and compared as ISO, because that is what the rows store.
-      const sinceIso = /^\d+$/.test(since) ? new Date(Number(since)).toISOString() : since;
+      // A value outside Date's range is dropped, not thrown: `since=9e30` was a 500.
+      const sinceIso = isoSinceParam(since);
       const where = sinceIso ? "WHERE updated_at > ?" : "";
       const params = sinceIso ? [sinceIso, limit + 1] : [limit + 1];
       const rows = await deps.storage.query<Record<string, unknown>>(

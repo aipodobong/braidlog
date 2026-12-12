@@ -3,7 +3,7 @@ import { MAX_COMMENT_BYTES } from "../constants.js";
 import { errText } from "../errors.js";
 import { randomHex } from "../http/keys.js";
 import { classifyActor } from "../../lib/note-utils.js";
-import { clearMentions, knownMentionActors, syncMentions } from "../notes/guardrails.js";
+import { carriesScope, clearMentions, knownMentionActors, syncMentions } from "../notes/guardrails.js";
 import type { AppContext } from "../context.js";
 import type { ApiPrefix, App } from "../types.js";
 
@@ -203,6 +203,12 @@ export function registerCommentShareRoutes(app: App, prefix: ApiPrefix, ctx: App
     app.post(`${prefix}/pages/:id/share`, async (c) => {
       const authErr = await authenticate(c, true);
       if (authErr) return authErr;
+      // A public share link publishes the whole note body to anyone holding the URL. A scoped
+      // token is not the owner of that decision, and a comment-only token least of all.
+      const shareAuth = c.get("auth");
+      if (carriesScope(shareAuth)) {
+        return c.json({ ok: false, error: "ERR|folder_scope_denied", allowed_folders: shareAuth.allowedFolders ?? [] }, 403);
+      }
       const readyErr = await ensureExtraTables();
       if (readyErr) return readyErr;
       const id = c.req.param("id");

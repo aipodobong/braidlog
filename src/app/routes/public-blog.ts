@@ -4,6 +4,7 @@ import { MAX_INGEST_BYTES } from "../constants.js";
 import { errText, batchChanges } from "../errors.js";
 import { readJsonBody } from "../http/body.js";
 import { randomHex } from "../http/keys.js";
+import { intParam, safeDecode } from "../../lib/params.js";
 import {
   scanPublicPii,
   extractOgMedia,
@@ -19,6 +20,9 @@ import {
   generateAdsTxt,
   pingIndexNow,
   extractSummaryL0,
+  mediaUrl,
+  SHARE_SHELL_HTML,
+  isSharePath,
 } from "../../lib/public-blog.js";
 import { BLOG_DDL, BLOG_SQL } from "../../storage/schema.js";
 import type { AppContext } from "../context.js";
@@ -27,6 +31,24 @@ import type { ApiPrefix, App, AuthIdentity } from "../types.js";
 const SLUG_RE = /^[\p{L}\p{N}]+(?:-[\p{L}\p{N}]+)*$/u;
 const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 const DOMAIN_RE = /^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,}$/i;
+/** A setting that holds one identifier, not free text: no newline, no protocol. */
+const IDENT_RE = /^[A-Za-z0-9_-]{0,80}$/;
+/** Query strings and path segments that arrive already percent-encoded twice must not throw. */
+function decodeSlug(raw: string): string | null {
+  const once = safeDecode(raw);
+  if (once === null) return null;
+  // `%2520` decodes to `%20`; a second pass is what a double-encoded link needs, and a value
+  // that still holds a stray `%` after it is refused instead of thrown.
+  return once.includes("%") ? safeDecode(once) : once;
+}
+
+/** `series_part` / `series_total`: a plain integer in 1..10000, null when absent, "invalid". */
+function seriesNumber(raw: unknown): number | null | "invalid" {
+  if (raw === undefined || raw === null || raw === "") return null;
+  const n = typeof raw === "number" ? raw : Number(String(raw).trim());
+  if (!Number.isInteger(n) || n < 1 || n > 10000) return "invalid";
+  return n;
+}
 
 const SETTINGS_FIELD_MAP: Record<string, string> = {
   skin: "skin",
@@ -70,6 +92,10 @@ export function registerPublicBlogRoutes(app: App, prefix: ApiPrefix, ctx: AppCo
   /** Ensure blog tables exist (idempotent). */
   async function ensureBlogTables(): Promise<Response | null> {
     try {
+      if (typeof deps.ensureBlogSchema === "function") {
+        await deps.ensureBlogSchema();
+        return null;
+      }
       if (typeof (deps.storage as any)?.prepare === "function") {
         ensurePublicBlogSchema(deps.storage as any);
       } else {
@@ -205,6 +231,26 @@ export function registerPublicBlogRoutes(app: App, prefix: ApiPrefix, ctx: AppCo
       return c.text(errText("page_not_found", 404).body, 404);
     }
 
+    // Body shapes are checked before any of them reaches SQL: `excerpt_md: {}` used to be bound
+    // as "[object Object]", and `series_part: "x"` reached an INTEGER column as text.
+    if (body.excerpt_md !== undefined && body.excerpt_md !== null && typeof body.excerpt_md !== "string") {
+      return c.json({ ok: false, error: "ERR|invalid_excerpt" }, 400);
+    }
+    if (body.slug !== undefined && body.slug !== null && typeof body.slug !== "string") {
+      return c.json({ ok: false, error: "ERR|invalid_slug" }, 400);
+    }
+    if (body.series_id !== undefined && body.series_id !== null && typeof body.series_id !== "string") {
+      return c.json({ ok: false, error: "ERR|invalid_series" }, 400);
+    }
+    const seriesPart = seriesNumber(body.series_part);
+    const seriesTotal = seriesNumber(body.series_total);
+    if (seriesPart === "invalid" || seriesTotal === "invalid") {
+      return c.json({ ok: false, error: "ERR|invalid_series_number", range: "1..10000" }, 400);
+    }
+    if (seriesPart !== null && seriesTotal !== null && seriesPart > seriesTotal) {
+      return c.json({ ok: false, error: "ERR|invalid_series_number", detail: "series_part > series_total" }, 400);
+    }
+
     // PII scan on title, excerpt, and full content
     const pii = scanPublicPii([memo.title, body.excerpt_md ?? "", memo.content].join("\n"));
     if (!pii.ok) {
@@ -219,8 +265,6 @@ export function registerPublicBlogRoutes(app: App, prefix: ApiPrefix, ctx: AppCo
     if (!SLUG_RE.test(baseSlug) || baseSlug.startsWith("shr_")) {
       return c.json({ ok: false, error: "ERR|invalid_slug" }, 400);
     }
-    const slug = await ensureUniqueSlug(baseSlug);
-
     // Check if already published
     const existing = await deps.storage.first<{ id: string }>("SELECT id FROM public_posts WHERE memo_id = ?", [memo.id]);
     if (existing) {
@@ -232,35 +276,70 @@ export function registerPublicBlogRoutes(app: App, prefix: ApiPrefix, ctx: AppCo
     const settings = await getBlogSettings();
     const baseUrl = getBaseUrl(c, settings);
 
-    const encodedSlug = encodeURIComponent(slug);
-    const canonicalUrl = `${baseUrl}/p/${encodedSlug}`;
-    const hreflangEnUrl = body.hreflang_en_slug?.trim()
-      ? `${baseUrl}/en/p/${encodeURIComponent(body.hreflang_en_slug.trim())}`
-      : `${baseUrl}/en/p/${encodedSlug}`;
+    // An alternate-language slug is a slug, not a path: `../../admin` used to become a
+    // canonical link pointing anywhere on the deployment.
+    const altSlug = typeof body.hreflang_en_slug === "string" ? body.hreflang_en_slug.trim() : "";
+    if (altSlug && (!SLUG_RE.test(altSlug) || altSlug.startsWith("shr_"))) {
+      return c.json({ ok: false, error: "ERR|invalid_slug", field: "hreflang_en_slug" }, 400);
+    }
 
-    // Insert public post snapshot
-    await deps.storage.execute(
-      `INSERT INTO public_posts (id, memo_id, slug, title, content_md, excerpt_md, og_video_url, og_image_url, series_id, series_part, series_total, status, published_at, published_by, last_synced_at, canonical_url, hreflang_en_url)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'normal', ?, ?, ?, ?, ?)`,
-      [
-        postId,
-        memo.id,
-        slug,
-        memo.title,
-        memo.content,
-        body.excerpt_md?.trim() ?? null,
-        ogMedia.videoUrl,
-        ogMedia.imageUrl,
-        body.series_id?.trim() ?? null,
-        body.series_part ?? null,
-        body.series_total ?? null,
-        now,
-        auth.agentId,
-        now,
-        canonicalUrl,
-        hreflangEnUrl,
-      ],
-    );
+    // Insert public post snapshot. The read above answered 409 for an already published note;
+    // two publish calls landing together both passed that read and the second INSERT hit the
+    // UNIQUE(memo_id) index — a 500 for a race the caller did not cause. `DO NOTHING` turns the
+    // loser into a 409, and a slug the other request took gets one fresh suffix.
+    const urlsFor = (value: string) => {
+      const encoded = encodeURIComponent(value);
+      return {
+        canonicalUrl: `${baseUrl}/p/${encoded}`,
+        hreflangEnUrl: `${baseUrl}/en/p/${encodeURIComponent(altSlug || value)}`,
+      };
+    };
+    let slug = await ensureUniqueSlug(baseSlug);
+    let { canonicalUrl, hreflangEnUrl } = urlsFor(slug);
+    let inserted = { changes: 0 };
+    for (let attempt = 0; attempt < 3; attempt += 1) {
+      try {
+        inserted = await deps.storage.execute(
+          `INSERT INTO public_posts (id, memo_id, slug, title, content_md, excerpt_md, og_video_url, og_image_url, series_id, series_part, series_total, status, published_at, published_by, last_synced_at, canonical_url, hreflang_en_url)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'normal', ?, ?, ?, ?, ?)
+           ON CONFLICT(memo_id) DO NOTHING`,
+          [
+            postId,
+            memo.id,
+            slug,
+            memo.title,
+            memo.content,
+            typeof body.excerpt_md === "string" && body.excerpt_md.trim() ? body.excerpt_md.trim() : null,
+            ogMedia.videoUrl,
+            ogMedia.imageUrl,
+            typeof body.series_id === "string" && body.series_id.trim() ? body.series_id.trim() : null,
+            seriesPart,
+            seriesTotal,
+            now,
+            auth.agentId,
+            now,
+            canonicalUrl,
+            hreflangEnUrl,
+          ],
+        );
+        break;
+      } catch (err) {
+        // Another request took this slug between `ensureUniqueSlug` and the INSERT.
+        const detail = err instanceof Error ? err.message : String(err);
+        if (attempt < 2 && /unique/i.test(detail) && /slug/i.test(detail)) {
+          slug = `${baseSlug}-${randomHex(4)}`;
+          ({ canonicalUrl, hreflangEnUrl } = urlsFor(slug));
+          continue;
+        }
+        throw err;
+      }
+    }
+    // Only a write that reports zero rows means the other request won. An adapter that reports
+    // no count at all (`undefined`) is not evidence of a conflict.
+    const insertedChanges = (inserted as { changes?: unknown } | undefined)?.changes;
+    if (typeof insertedChanges === "number" && insertedChanges === 0) {
+      return c.json({ ok: false, error: "ERR|already_published" }, 409);
+    }
 
     // Emit change event
     await (emitChange as any)(c, "public_post.published", { id: memo.id, version: null }, auth.agentId, { post_id: postId, slug });
@@ -361,6 +440,38 @@ export function registerPublicBlogRoutes(app: App, prefix: ApiPrefix, ctx: AppCo
     }
     if (body.newsletter_enabled !== undefined && ![0, 1].includes(Number(body.newsletter_enabled))) {
       return c.json({ ok: false, error: "ERR|invalid_newsletter_enabled" }, 400);
+    }
+
+    // Link/identifier settings are validated here: `author_avatar_url: "javascript:alert(1)"`
+    // and `adsense_pub_id: "ca-pub-1\nads"` used to be stored verbatim and emitted into the
+    // public page (and into ads.txt, where a newline is a new record).
+    const URL_SETTING_COLUMNS = new Set([
+      "author_avatar_url",
+      "social_twitter",
+      "social_github",
+      "social_linkedin",
+    ]);
+    for (const [rawKey, rawValue] of Object.entries(body)) {
+      const column = SETTINGS_FIELD_MAP[rawKey];
+      if (!column || rawValue === undefined || rawValue === null) continue;
+      if (column === "adsense_auto_ads" || column === "newsletter_enabled") continue;
+      if (typeof rawValue !== "string") {
+        return c.json({ ok: false, error: "ERR|invalid_setting_value", field: column }, 400);
+      }
+      if (column === "skin" && rawValue !== "" && !["magazine", "docs", "minimal"].includes(rawValue)) {
+        return c.json({ ok: false, error: "ERR|invalid_skin" }, 400);
+      }
+      if (URL_SETTING_COLUMNS.has(column) && rawValue.trim() !== "") {
+        if (!mediaUrl(rawValue.trim())) {
+          return c.json({ ok: false, error: "ERR|invalid_setting_url", field: column }, 400);
+        }
+      }
+      if ((column === "adsense_pub_id" || column === "adsense_slot_id" || column === "indexnow_key") && !IDENT_RE.test(rawValue.trim())) {
+        return c.json({ ok: false, error: "ERR|invalid_setting_value", field: column }, 400);
+      }
+      if ((column === "site_title" || column === "site_description" || column === "author_name" || column === "author_bio") && rawValue.length > 4000) {
+        return c.json({ ok: false, error: "ERR|invalid_setting_value", field: column }, 400);
+      }
     }
 
     const now = new Date().toISOString();
@@ -495,6 +606,15 @@ export function registerPublicBlogRoutes(app: App, prefix: ApiPrefix, ctx: AppCo
   // PUBLIC READ ROUTES (no auth, never query private `notes`)
   // ============================================================
 
+  // Share links: `/p/shr_<token>` (and its English, trailing-slash forms) belong to the SPA. They
+  // are registered before `/p/:slug` so the SPA shell wins for every share path a browser sends.
+  const shareShell = (c: { html: (body: string, status: 200, headers: Record<string, string>) => Response | Promise<Response> }) =>
+    c.html(SHARE_SHELL_HTML, 200, { "Cache-Control": "no-store", "X-Robots-Tag": "noindex" });
+  app.get("/p/shr_:token", shareShell);
+  app.get("/p/shr_:token/", shareShell);
+  app.get("/en/p/shr_:token", shareShell);
+  app.get("/en/p/shr_:token/", shareShell);
+
   // GET /blog — blog index (Korean)
   app.get("/blog", async (c) => {
     const readyErr = await ensureBlogTables();
@@ -503,7 +623,7 @@ export function registerPublicBlogRoutes(app: App, prefix: ApiPrefix, ctx: AppCo
     const settings = await getBlogSettings();
     const baseUrl = getBaseUrl(c, settings);
 
-    const page = Math.max(1, parseInt(c.req.query("page") ?? "1", 10));
+    const page = intParam(c.req.query("page"), 1, 1, 100000);
     const limit = 10;
     const offset = (page - 1) * limit;
 
@@ -530,7 +650,7 @@ export function registerPublicBlogRoutes(app: App, prefix: ApiPrefix, ctx: AppCo
     const settings = await getBlogSettings();
     const baseUrl = getBaseUrl(c, settings);
 
-    const page = Math.max(1, parseInt(c.req.query("page") ?? "1", 10));
+    const page = intParam(c.req.query("page"), 1, 1, 100000);
     const limit = 10;
     const offset = (page - 1) * limit;
 
@@ -551,10 +671,22 @@ export function registerPublicBlogRoutes(app: App, prefix: ApiPrefix, ctx: AppCo
 
   // GET /p/:slug — single post (Korean)
   app.get("/p/:slug", async (c) => {
+    const slug = decodeSlug(c.req.param("slug"));
+    // A malformed percent escape is a bad link, not a server fault: it used to throw URIError
+    // out of `decodeURIComponent` and answer 500.
+    if (slug === null) return c.text("Not Found", 404);
+    // `/p/shr_<token>` belongs to the SPA (share view). The route answered plain 404 text here,
+    // so a reader who followed a share link never reached the app.
+    if (slug.startsWith("shr_")) {
+      return c.html(SHARE_SHELL_HTML, 200, {
+        "Cache-Control": "no-store",
+        "X-Robots-Tag": "noindex",
+      });
+    }
+
     const readyErr = await ensureBlogTables();
     if (readyErr) return readyErr;
 
-    const slug = decodeURIComponent(c.req.param("slug"));
     const settings = await getBlogSettings();
     const baseUrl = getBaseUrl(c, settings);
 
@@ -594,10 +726,18 @@ export function registerPublicBlogRoutes(app: App, prefix: ApiPrefix, ctx: AppCo
 
   // GET /en/p/:slug — single post (English)
   app.get("/en/p/:slug", async (c) => {
+    const slug = decodeSlug(c.req.param("slug"));
+    if (slug === null) return c.text("Not Found", 404);
+    if (slug.startsWith("shr_")) {
+      return c.html(SHARE_SHELL_HTML, 200, {
+        "Cache-Control": "no-store",
+        "X-Robots-Tag": "noindex",
+      });
+    }
+
     const readyErr = await ensureBlogTables();
     if (readyErr) return readyErr;
 
-    const slug = decodeURIComponent(c.req.param("slug"));
     const settings = await getBlogSettings();
     const baseUrl = getBaseUrl(c, settings);
 
@@ -804,7 +944,7 @@ export function registerPublicBlogRoutes(app: App, prefix: ApiPrefix, ctx: AppCo
     const readyErr = await ensureBlogTables();
     if (readyErr) return readyErr;
 
-    const days = Math.min(90, Math.max(1, parseInt(c.req.query("days") ?? "30", 10)));
+    const days = intParam(c.req.query("days"), 30, 1, 90);
     const since = new Date(Date.now() - days * 86400000).toISOString().slice(0, 10);
 
     const posts = await deps.storage.query<PublicPostRow>(

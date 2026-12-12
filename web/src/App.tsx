@@ -274,7 +274,7 @@ export function App() {
           <div ref={drawerOverlayRef} className="fixed inset-0 bg-black/45" onClick={() => setDrawerOpen(false)} />
           <div
             ref={drawerPanelRef}
-            className="sn2-safe-top sn2-safe-bottom stitch-sidebar relative z-10 flex h-full w-[84%] max-w-[320px] flex-col border-r p-4 shadow-xl"
+            className="stitch-sidebar relative z-10 flex h-full w-[84%] max-w-[320px] flex-col border-r p-4 pt-[calc(1rem+env(safe-area-inset-top,0px))] pb-[calc(1rem+env(safe-area-inset-bottom,0px))] shadow-xl"
             style={{
               transform: dragX !== 0 ? `translateX(${dragX}px)` : undefined,
               transition: dragging ? "none" : "transform 220ms cubic-bezier(0.22, 1, 0.36, 1)",
@@ -387,7 +387,7 @@ export function App() {
       {/* Main Column */}
       <div className="flex min-w-0 flex-1 flex-col">
         <header
-          className="sn2-safe-top sn2-safe-x flex h-14 shrink-0 items-center justify-between gap-2 border-b px-3 sm:px-4"
+          className="flex h-14 shrink-0 items-center justify-between gap-2 border-b px-3 pt-[env(safe-area-inset-top,0px)] pl-[calc(0.75rem+env(safe-area-inset-left,0px))] pr-[calc(0.75rem+env(safe-area-inset-right,0px))] sm:px-4"
           style={{ backgroundColor: "var(--bg)", borderColor: "var(--border)" }}
         >
           <div className="flex min-w-0 items-center gap-1">
@@ -514,7 +514,7 @@ export function App() {
         </header>
 
         {/* Edge to edge on a phone (the memo fills the screen), a comfortable gutter from `sm` up. */}
-        <main ref={mainRef} className="sn2-safe-bottom min-h-0 flex-1 overflow-y-auto px-0 py-3 sm:px-6 sm:py-5">
+        <main ref={mainRef} className="min-h-0 flex-1 overflow-y-auto px-0 py-3 pb-[calc(0.75rem+env(safe-area-inset-bottom,0px))] sm:px-6 sm:py-5 sm:pb-[calc(1.25rem+env(safe-area-inset-bottom,0px))]">
           {viewerTestRoute ? (
             <ErrorBoundary t={t}>
             <Suspense fallback={<p className="text-xs" style={{ color: "var(--muted)" }}>{t("common.loadingMore")}</p>}>

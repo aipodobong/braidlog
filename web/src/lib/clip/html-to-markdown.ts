@@ -8,6 +8,17 @@ interface ConverterModules {
   TurndownService: typeof import("turndown").default;
 }
 
+/** An image source a note may keep: http(s), a same-origin path, or an inline raster data URI. */
+const SAFE_IMAGE_SOURCE = /^(?:https?:\/\/|\/(?!\/)|data:image\/(?:png|jpe?g|gif|webp|avif);base64,)/i;
+
+function pickImageSource(image: Element): string | null {
+  for (const attribute of ["src", "data-src", "data-original"]) {
+    const value = (image.getAttribute(attribute) ?? "").trim();
+    if (value && SAFE_IMAGE_SOURCE.test(value)) return value;
+  }
+  return null;
+}
+
 let converterModulesPromise: Promise<ConverterModules> | undefined;
 
 function loadConverterModules(): Promise<ConverterModules> {
@@ -38,8 +49,8 @@ export async function convertHtmlToMarkdown(rawHtml: string): Promise<HtmlClipRe
   // Reading source URLs lets callers proxy remote images and move data URIs to blob storage.
   const imageSources = [...new Set(
     Array.from(document.querySelectorAll("img"))
-      .map((image) => image.getAttribute("src") || image.getAttribute("data-src") || image.getAttribute("data-original"))
-      .filter((source): source is string => Boolean(source)),
+      .map(pickImageSource)
+      .filter((source): source is string => source !== null),
   )];
 
   const turndown = new TurndownService({
@@ -64,8 +75,10 @@ export async function convertHtmlToMarkdown(rawHtml: string): Promise<HtmlClipRe
   turndown.addRule("image", {
     filter: "img",
     replacement: (_content, node) => {
-      const source =
-        node.getAttribute("src") || node.getAttribute("data-src") || node.getAttribute("data-original");
+      // `data-src` / `data-original` are not URI attributes to DOMPurify, so a lazy-loading
+      // attribute carrying `javascript:` used to be written into the note's markdown verbatim
+      // (QA P1/Q5). Only http(s), a same-origin path, or an inline image data URI is kept.
+      const source = pickImageSource(node);
       if (!source) return "";
       const alt = (node.getAttribute("alt") ?? "").replace(/\[/g, "\\[").replace(/\]/g, "\\]");
       return `![${alt}](${source})`;

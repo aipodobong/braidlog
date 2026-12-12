@@ -6,6 +6,18 @@ export function isAgentActor(auth: AuthIdentity): boolean {
   return auth.kind !== "human" && auth.role !== "admin";
 }
 
+/**
+ * A token that carries a scope — `allowed_folders` or `comment_only`.
+ *
+ * `isAgentActor` exempts `admin` because an admin token is the owner's own key and may unlock
+ * notes. That exemption silently also dropped the scope: an `admin` token issued with
+ * `allowed_folders: ["work"]` or `comment_only: true` wrote anywhere (QA 88회차). A scope is a
+ * promise made to whoever holds that token, so it binds at every role. A person is never bound.
+ */
+export function carriesScope(auth: AuthIdentity): boolean {
+  return auth.kind !== "human" && (auth.allowedFolders != null || auth.commentOnly === true);
+}
+
 export type GuardFailure = { status: 403 | 423; body: string; json?: Record<string, unknown> };
 
 export function checkNoteWrite(
@@ -13,9 +25,11 @@ export function checkNoteWrite(
   row: MemoRow,
   opts?: { targetFolder?: string | null },
 ): GuardFailure | null {
-  if (!isAgentActor(auth)) return null;
+  // A scoped admin token is still bound by its scope, but the human-lock is a freeze the owner
+  // set: an admin key may write over it, exactly as `isAgentActor` said before.
+  if (!isAgentActor(auth) && !carriesScope(auth)) return null;
 
-  if (row.locked) {
+  if (isAgentActor(auth) && row.locked) {
     return {
       status: 423,
       body: "ERR|note_locked",
@@ -68,7 +82,7 @@ export function checkTokenWrite(
   auth: AuthIdentity,
   opts: { targetFolder?: string | null; bodyWrite: boolean },
 ): GuardFailure | null {
-  if (!isAgentActor(auth)) return null;
+  if (!isAgentActor(auth) && !carriesScope(auth)) return null;
 
   if (auth.commentOnly && opts.bodyWrite) {
     return {
