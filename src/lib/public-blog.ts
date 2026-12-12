@@ -621,7 +621,7 @@ export const SHARE_SHELL_HTML = `<!DOCTYPE html>
 <p>공유된 노트를 여는 중입니다.</p>
 <p><a href="/">Braidlog 열기</a></p>
 </div>
-<script>window.location.replace("/?share=" + encodeURIComponent(location.pathname));</script>
+<script>var m=location.pathname.match(/shr_[A-Za-z0-9]+/);window.location.replace(m?"/p/"+m[0]:"/");</script>
 </body>
 </html>`;
 
