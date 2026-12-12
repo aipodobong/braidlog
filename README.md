@@ -436,7 +436,7 @@ Batch 2 turns the flat note list into a small workspace without adding a second 
 | `PATCH /api/v1/pages/:id` · `POST …/pin\|/unpin\|/archive\|/unarchive` | Organise a note (folder, pinned, status) |
 | `POST /api/v1/tokens { …, expires_in_days }` | Expiring token; expired → `401 ERR\|token_expired` |
 | `GET /api/v1/graph?limit=400&history=1&as_of=<iso>` | Whole-workspace link map (nodes + edges) for the graph view |
-| `GET /api/v1/events/stream?types=note.created&memo_id=<id>` | SSE change stream (`Last-Event-ID` replay) |
+| `GET /api/v1/events/stream?types=note.created&memo_id=<id>` | SSE change stream (`Last-Event-ID` replay; survives a write handled by another isolate through a 1s D1 cursor poll — those frames carry `data.via: "poll"`) |
 | `GET\|POST /api/v1/webhooks` · `DELETE /api/v1/webhooks/:id` · `POST /api/v1/webhooks/:id/test` | Admin webhooks, signed `X-Braidlog-Signature` (secret shown once) |
 
 ## Local Run & Contract Tests

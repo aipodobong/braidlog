@@ -291,6 +291,13 @@ is done and covered by the contract suite (149 checks; #139–#149 are this batc
    - SSE streams are bound to `sessionId`/`tokenHash` and closed by `/auth/logout` and by a
      password change; a per-isolate subscriber cap (100) answers `503 ERR|subscriber_limit`.
      Replay is still sent to the caller's own filter only (no cross-scope replay by design).
+   - Cross-isolate delivery (`fbd04aa`): an open stream also reads `memos` by an
+     `(updated_at, id)` cursor every 1,000ms (`migrations/0012_event_cursor_index.sql`), so a write
+     the router sent to another isolate still arrives (an E2E run that used to time out at 5s now
+     lands in 0.35–1.0s); a `(memo_id, version)` the local push already sent is dropped, `cancel`
+     clears the timer, and a fallback frame carries `data.via: "poll"`. Still open: a comment
+     event and a purge (`note.purged`) leave no row to poll, and a cross-isolate pin/folder move
+     arrives as `note.updated` rather than `note.organized`.
    - `/auth/login` answers `Cache-Control: no-store`; the throttle is one process-wide map and
      reserves its slot *before* PBKDF2; `X-Forwarded-For` is read only with `TRUST_PROXY`;
      a NULL/unparseable session expiry is refused; an unknown human `role` is `400
