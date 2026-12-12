@@ -235,18 +235,19 @@ describe("SSE cross-isolate fallback: the D1 1s cursor poll", () => {
 
   it("7. maps a row to the event its writer would have pushed", () => {
     const base = { id: "m1", title: "T", last_actor: "rina", created_at: "2026-12-13T00:00:00.000Z", status: "normal" };
-    const created = rowToChangeEvent({ ...base, version: 1, updated_at: "2026-12-13T00:00:00.000Z" });
+    const created = rowToChangeEvent({ ...base, version: 1, updated_at: "2026-12-13T00:00:00.000Z", folder: "업무" });
     expect(created.type).toBe("note.created");
     expect(created.id).toBe("poll-m1-1");
     expect(created.memo_id).toBe("m1");
-    expect(created.data).toEqual({ via: "poll", status: "normal" });
+    expect(created.data).toEqual({ via: "poll", folder: "업무", status: "normal" });
 
-    const updated = rowToChangeEvent({ ...base, version: 4, updated_at: "2026-12-13T00:00:09.000Z" });
+    const updated = rowToChangeEvent({ ...base, version: 4, updated_at: "2026-12-13T00:00:09.000Z", folder: null });
     expect(updated.type).toBe("note.updated");
     expect(updated.at).toBe("2026-12-13T00:00:09.000Z");
+    expect(updated.data).toEqual({ via: "poll", folder: "", status: "normal" });
 
-    const deleted = rowToChangeEvent({ ...base, version: 5, status: "trashed", updated_at: "2026-12-13T00:00:10.000Z" });
+    const deleted = rowToChangeEvent({ ...base, version: 5, status: "trashed", folder: "", updated_at: "2026-12-13T00:00:10.000Z" });
     expect(deleted.type).toBe("note.deleted");
-    expect(deleted.data).toEqual({ via: "poll", status: "trashed" });
+    expect(deleted.data).toEqual({ via: "poll", folder: "", status: "trashed" });
   });
 });

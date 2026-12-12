@@ -22,6 +22,7 @@ interface CursorRow {
   last_actor: string | null;
   created_at: string | null;
   updated_at: string;
+  folder: string | null;
   status: string | null;
 }
 
@@ -44,7 +45,9 @@ export function rowToChangeEvent(row: CursorRow): ChangeEvent {
     version,
     actor: String(row.last_actor ?? ""),
     at: String(row.updated_at),
-    data: { via: "poll", status: row.status ?? "normal" },
+    // `folder`/`status` are what the writer's own payload carried, so a client that redraws from
+    // the event does not have to fetch the note again just to know where it lives.
+    data: { via: "poll", folder: row.folder ?? "", status: row.status ?? "normal" },
   };
   if (row.title) event.title = String(row.title);
   return event;
@@ -57,7 +60,7 @@ export function rowToChangeEvent(row: CursorRow): ChangeEvent {
  * in the same millisecond would otherwise skip one of them at a page boundary.
  */
 export function cursorPageQuery(): string {
-  return `SELECT id, title, version, last_actor, created_at, updated_at, status
+  return `SELECT id, title, version, last_actor, created_at, updated_at, folder, status
             FROM memos
            WHERE updated_at > ? OR (updated_at = ? AND id > ?)
            ORDER BY updated_at ASC, id ASC
