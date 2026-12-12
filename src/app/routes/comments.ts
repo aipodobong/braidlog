@@ -3,7 +3,7 @@ import { MAX_COMMENT_BYTES } from "../constants.js";
 import { errText } from "../errors.js";
 import { randomHex } from "../http/keys.js";
 import { classifyActor } from "../../lib/note-utils.js";
-import { carriesScope, clearMentions, knownMentionActors, syncMentions } from "../notes/guardrails.js";
+import { carriesScope, checkNoteScope, clearMentions, knownMentionActors, syncMentions } from "../notes/guardrails.js";
 import type { AppContext } from "../context.js";
 import type { ApiPrefix, App } from "../types.js";
 
@@ -41,8 +41,17 @@ export function registerCommentShareRoutes(app: App, prefix: ApiPrefix, ctx: App
       if (authErr) return authErr;
       const auth = c.get("auth");
       const id = c.req.param("id");
-      const memo = await deps.storage.first<{ id: string }>("SELECT id FROM memos WHERE id = ? AND status != 'trashed'", [id]);
+      const memo = await deps.storage.first<{ id: string; folder: string | null }>(
+        "SELECT id, folder FROM memos WHERE id = ? AND status != 'trashed'",
+        [id],
+      );
       if (!memo) return c.text(errText("page_not_found", 404).body, 404);
+      // A comment leaves a mark on the note's discussion and can @mention an inbox, so the
+      // folder promise binds here too — a token issued for `work` cannot comment in `secret`
+      // (QA keyring P1). The lock and comment_only rules stay out of this: a comment is exactly
+      // how an agent asks a human about a locked note.
+      const scopeErr = checkNoteScope(auth, memo.folder);
+      if (scopeErr) return c.json(scopeErr.json ?? { ok: false, error: scopeErr.body }, scopeErr.status);
       const body = (await c.req.json().catch(() => null)) as {
         content?: unknown;
         author?: unknown;
@@ -107,13 +116,16 @@ export function registerCommentShareRoutes(app: App, prefix: ApiPrefix, ctx: App
         author: string;
         created_at: string;
         memo_status: string;
+        memo_folder: string | null;
       }>(
-        `SELECT c.id, c.memo_id, c.author, c.created_at, m.status AS memo_status
+        `SELECT c.id, c.memo_id, c.author, c.created_at, m.status AS memo_status, m.folder AS memo_folder
            FROM comments c JOIN memos m ON m.id = c.memo_id
           WHERE c.id = ?`,
         [cid],
       );
       if (!row || row.memo_status === "trashed") return c.text(errText("comment_not_found", 404).body, 404);
+      const scopeErr = checkNoteScope(auth, row.memo_folder);
+      if (scopeErr) return c.json(scopeErr.json ?? { ok: false, error: scopeErr.body }, scopeErr.status);
       // An agent may edit its own words; only an admin may edit someone else's.
       if (row.author !== auth.agentId && auth.role !== "admin") {
         return c.text(errText("comment_forbidden", 403).body, 403);
@@ -163,13 +175,15 @@ export function registerCommentShareRoutes(app: App, prefix: ApiPrefix, ctx: App
       if (authErr) return authErr;
       const auth = c.get("auth");
       const cid = c.req.param("cid");
-      const row = await deps.storage.first<{ id: string; memo_id: string; author: string; memo_status: string }>(
-        `SELECT c.id, c.memo_id, c.author, m.status AS memo_status
+      const row = await deps.storage.first<{ id: string; memo_id: string; author: string; memo_status: string; memo_folder: string | null }>(
+        `SELECT c.id, c.memo_id, c.author, m.status AS memo_status, m.folder AS memo_folder
            FROM comments c JOIN memos m ON m.id = c.memo_id
           WHERE c.id = ?`,
         [cid],
       );
       if (!row || row.memo_status === "trashed") return c.text(errText("comment_not_found", 404).body, 404);
+      const scopeErr = checkNoteScope(auth, row.memo_folder);
+      if (scopeErr) return c.json(scopeErr.json ?? { ok: false, error: scopeErr.body }, scopeErr.status);
       if (row.author !== auth.agentId && auth.role !== "admin") {
         return c.text(errText("comment_forbidden", 403).body, 403);
       }
@@ -186,6 +200,15 @@ export function registerCommentShareRoutes(app: App, prefix: ApiPrefix, ctx: App
     app.get(`${prefix}/pages/:id/share`, async (c) => {
       const authErr = await authenticate(c, false);
       if (authErr) return authErr;
+      // Reading the link back is as privileged as creating one: the token in the answer is an
+      // unauthenticated read of the whole note body. A scoped or comment-only token that may not
+      // turn the link on must not learn the token that is on, and a read-only token is given the
+      // state without the key (QA keyring/muse P1: the token leaked to every identity).
+      const readAuth = c.get("auth");
+      if (carriesScope(readAuth)) {
+        return c.json({ ok: false, error: "ERR|folder_scope_denied", allowed_folders: readAuth.allowedFolders ?? [] }, 403);
+      }
+      const mayReadToken = readAuth.kind === "human" || readAuth.role !== "read";
       const readyErr = await ensureExtraTables();
       if (readyErr) return readyErr;
       const id = c.req.param("id");
@@ -196,7 +219,7 @@ export function registerCommentShareRoutes(app: App, prefix: ApiPrefix, ctx: App
         ok: true,
         id,
         shared: Boolean(row),
-        ...(row ? { token: row.token, path: `/p/${row.token}`, created_at: row.created_at } : {}),
+        ...(row && mayReadToken ? { token: row.token, path: `/p/${row.token}`, created_at: row.created_at } : {}),
       });
     });
 
@@ -223,16 +246,35 @@ export function registerCommentShareRoutes(app: App, prefix: ApiPrefix, ctx: App
       }
       const token = shareToken();
       const now = new Date().toISOString();
-      await deps.storage.execute(
-        "INSERT INTO public_shares (memo_id, token, created_at, updated_at) VALUES (?, ?, ?, ?)",
+      // Two presses (or two devices) on the same note passed the read above and the second INSERT
+      // hit `memo_id` as a PRIMARY KEY: a 500 for a race the caller did not cause. `DO NOTHING`
+      // turns the loser into the winner's token, so the answer is the same link either way.
+      const created = await deps.storage.execute(
+        "INSERT INTO public_shares (memo_id, token, created_at, updated_at) VALUES (?, ?, ?, ?) ON CONFLICT(memo_id) DO NOTHING",
         [id, token, now, now],
       );
+      if (created.changes === 0) {
+        const raced = await deps.storage.first<{ token: string; created_at: string }>(
+          "SELECT token, created_at FROM public_shares WHERE memo_id = ?",
+          [id],
+        );
+        if (raced) {
+          return c.json({ ok: true, id, shared: true, token: raced.token, path: `/p/${raced.token}`, created_at: raced.created_at });
+        }
+        return c.json({ ok: false, error: "ERR|internal_error" }, 500);
+      }
       return c.json({ ok: true, id, shared: true, token, path: `/p/${token}`, created_at: now }, 201);
     });
 
     app.delete(`${prefix}/pages/:id/share`, async (c) => {
       const authErr = await authenticate(c, true);
       if (authErr) return authErr;
+      // Turning a public link off is the same decision as turning it on: a scoped or comment-only
+      // token did not get to create it, so it does not get to revoke it either (QA muse P2).
+      const revokeAuth = c.get("auth");
+      if (carriesScope(revokeAuth)) {
+        return c.json({ ok: false, error: "ERR|folder_scope_denied", allowed_folders: revokeAuth.allowedFolders ?? [] }, 403);
+      }
       const readyErr = await ensureExtraTables();
       if (readyErr) return readyErr;
       const id = c.req.param("id");

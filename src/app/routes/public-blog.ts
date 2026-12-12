@@ -117,9 +117,13 @@ export function registerPublicBlogRoutes(app: App, prefix: ApiPrefix, ctx: AppCo
     let row = await deps.storage.first<BlogSettingsRow>("SELECT * FROM blog_settings WHERE id = 1");
     if (!row) {
       const now = new Date().toISOString();
+      // Two first visitors at once (a cold start, `/blog` and `/en/blog` together) both saw no row
+      // and both inserted id = 1: the loser got a UNIQUE error and answered 500 (QA muse P2).
+      // `DO NOTHING` makes the second a no-op, and the re-read returns the winner's row.
       await deps.storage.execute(
         `INSERT INTO blog_settings (id, skin, custom_domain, adsense_pub_id, adsense_slot_id, adsense_auto_ads, indexnow_key, newsletter_enabled, site_title, site_description, author_name, author_bio, author_avatar_url, social_twitter, social_github, social_linkedin, updated_at)
-         VALUES (1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+         VALUES (1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+         ON CONFLICT(id) DO NOTHING`,
         [
           DEFAULT_BLOG_SETTINGS.skin,
           DEFAULT_BLOG_SETTINGS.custom_domain,
@@ -141,7 +145,9 @@ export function registerPublicBlogRoutes(app: App, prefix: ApiPrefix, ctx: AppCo
       );
       row = await deps.storage.first<BlogSettingsRow>("SELECT * FROM blog_settings WHERE id = 1");
     }
-    return row!;
+    // Even a storage that lost both writes answers with the defaults instead of throwing at the
+    // first `settings.skin` read.
+    return row ?? { id: 1, ...DEFAULT_BLOG_SETTINGS, updated_at: new Date().toISOString() };
   }
 
   /** Get base URL for canonical links (ignore untrusted X-Forwarded-Host). */
@@ -189,12 +195,14 @@ export function registerPublicBlogRoutes(app: App, prefix: ApiPrefix, ctx: AppCo
   }
 
   /** Ensure slug is unique by appending -2, -3, etc. */
-  async function ensureUniqueSlug(baseSlug: string): Promise<string> {
+  async function ensureUniqueSlug(baseSlug: string, ignoreId?: string): Promise<string> {
     let slug = baseSlug;
     let suffix = 2;
     while (true) {
       const exists = await deps.storage.first<{ id: string }>("SELECT id FROM public_posts WHERE slug = ?", [slug]);
-      if (!exists) return slug;
+      // Reviving a `deleted` post keeps its own slug: the row that holds it is the one being
+      // written, so its own address is not taken.
+      if (!exists || (ignoreId !== undefined && exists.id === ignoreId)) return slug;
       slug = `${baseSlug}-${suffix++}`;
     }
   }
@@ -266,13 +274,19 @@ export function registerPublicBlogRoutes(app: App, prefix: ApiPrefix, ctx: AppCo
       return c.json({ ok: false, error: "ERR|invalid_slug" }, 400);
     }
     // Check if already published
-    const existing = await deps.storage.first<{ id: string }>("SELECT id FROM public_posts WHERE memo_id = ?", [memo.id]);
-    if (existing) {
+    // A post that went through the trash is `deleted`, not gone: restoring the note brings it
+    // back (`POST /pages/:id/restore`), and publishing it again revives the same row here. Only an
+    // actually live post answers 409 (QA muse P2: restore then republish used to be a dead end).
+    const existing = await deps.storage.first<{ id: string; status: string }>(
+      "SELECT id, status FROM public_posts WHERE memo_id = ?",
+      [memo.id],
+    );
+    if (existing && existing.status !== "deleted") {
       return c.json({ ok: false, error: "ERR|already_published", post_id: existing.id }, 409);
     }
 
     const now = new Date().toISOString();
-    const postId = crypto.randomUUID();
+    let postId = existing ? existing.id : crypto.randomUUID();
     const settings = await getBlogSettings();
     const baseUrl = getBaseUrl(c, settings);
 
@@ -294,37 +308,65 @@ export function registerPublicBlogRoutes(app: App, prefix: ApiPrefix, ctx: AppCo
         hreflangEnUrl: `${baseUrl}/en/p/${encodeURIComponent(altSlug || value)}`,
       };
     };
-    let slug = await ensureUniqueSlug(baseSlug);
+    let slug = await ensureUniqueSlug(baseSlug, existing?.id);
     let { canonicalUrl, hreflangEnUrl } = urlsFor(slug);
     let inserted = { changes: 0 };
+    const excerpt = typeof body.excerpt_md === "string" && body.excerpt_md.trim() ? body.excerpt_md.trim() : null;
+    const seriesId = typeof body.series_id === "string" && body.series_id.trim() ? body.series_id.trim() : null;
     for (let attempt = 0; attempt < 3; attempt += 1) {
       try {
-        inserted = await deps.storage.execute(
-          `INSERT INTO public_posts (id, memo_id, slug, title, content_md, excerpt_md, og_video_url, og_image_url, series_id, series_part, series_total, status, published_at, published_by, last_synced_at, canonical_url, hreflang_en_url)
+        inserted = existing
+          ? // The row a trip through the trash left behind: revive it in place, with the text the
+            // note has now, so the link and the post id stay the same.
+            await deps.storage.execute(
+              `UPDATE public_posts
+                  SET slug = ?, title = ?, content_md = ?, excerpt_md = ?, og_video_url = ?, og_image_url = ?,
+                      series_id = ?, series_part = ?, series_total = ?, status = 'normal',
+                      published_by = ?, last_synced_at = ?, canonical_url = ?, hreflang_en_url = ?
+                WHERE id = ? AND status = 'deleted'`,
+              [
+                slug,
+                memo.title,
+                memo.content,
+                excerpt,
+                ogMedia.videoUrl,
+                ogMedia.imageUrl,
+                seriesId,
+                seriesPart,
+                seriesTotal,
+                auth.agentId,
+                now,
+                canonicalUrl,
+                hreflangEnUrl,
+                existing.id,
+              ],
+            )
+          : await deps.storage.execute(
+              `INSERT INTO public_posts (id, memo_id, slug, title, content_md, excerpt_md, og_video_url, og_image_url, series_id, series_part, series_total, status, published_at, published_by, last_synced_at, canonical_url, hreflang_en_url)
            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'normal', ?, ?, ?, ?, ?)
            ON CONFLICT(memo_id) DO NOTHING`,
-          [
-            postId,
-            memo.id,
-            slug,
-            memo.title,
-            memo.content,
-            typeof body.excerpt_md === "string" && body.excerpt_md.trim() ? body.excerpt_md.trim() : null,
-            ogMedia.videoUrl,
-            ogMedia.imageUrl,
-            typeof body.series_id === "string" && body.series_id.trim() ? body.series_id.trim() : null,
-            seriesPart,
-            seriesTotal,
-            now,
-            auth.agentId,
-            now,
-            canonicalUrl,
-            hreflangEnUrl,
-          ],
-        );
+              [
+                postId,
+                memo.id,
+                slug,
+                memo.title,
+                memo.content,
+                excerpt,
+                ogMedia.videoUrl,
+                ogMedia.imageUrl,
+                seriesId,
+                seriesPart,
+                seriesTotal,
+                now,
+                auth.agentId,
+                now,
+                canonicalUrl,
+                hreflangEnUrl,
+              ],
+            );
         break;
       } catch (err) {
-        // Another request took this slug between `ensureUniqueSlug` and the INSERT.
+        // Another request took this slug between `ensureUniqueSlug` and the write.
         const detail = err instanceof Error ? err.message : String(err);
         if (attempt < 2 && /unique/i.test(detail) && /slug/i.test(detail)) {
           slug = `${baseSlug}-${randomHex(4)}`;
@@ -335,9 +377,10 @@ export function registerPublicBlogRoutes(app: App, prefix: ApiPrefix, ctx: AppCo
       }
     }
     // Only a write that reports zero rows means the other request won. An adapter that reports
-    // no count at all (`undefined`) is not evidence of a conflict.
+    // no count at all (`undefined`) is not evidence of a conflict. A revive that matched nothing
+    // (another request already revived it) is the same answer: it is published.
     const insertedChanges = (inserted as { changes?: unknown } | undefined)?.changes;
-    if (typeof insertedChanges === "number" && insertedChanges === 0) {
+    if (!existing && typeof insertedChanges === "number" && insertedChanges === 0) {
       return c.json({ ok: false, error: "ERR|already_published" }, 409);
     }
 
@@ -361,15 +404,31 @@ export function registerPublicBlogRoutes(app: App, prefix: ApiPrefix, ctx: AppCo
     const auth = c.get("auth");
     const body = ((await readJsonBody(c, 128 * 1024)).value ?? {}) as Record<string, any>;
 
-    if (!body?.memo_id && !body?.post_id && !body?.slug) {
+    // Every selector is a string or it is not a request. A boolean reached the SQL binder and
+    // answered 500 `ERR|internal_error` (`{"memo_id": true}`), and `{}`/`1.5` fell through to 404;
+    // a bad body is a 400 for all of them (QA hark F2).
+    const pick = (value: unknown): string | null =>
+      typeof value === "string" && value.trim() ? value.trim() : null;
+    const badField = (["memo_id", "post_id", "slug"] as const).some((key) => {
+      const raw = body?.[key];
+      return raw !== undefined && raw !== null && pick(raw) === null;
+    });
+    if (badField) {
+      return c.json({ ok: false, error: "ERR|invalid_body" }, 400);
+    }
+    const memoId = pick(body?.memo_id);
+    const postId = pick(body?.post_id);
+    const slugTarget = pick(body?.slug);
+
+    if (!memoId && !postId && !slugTarget) {
       return c.text(errText("bad_request", 400).body, 400);
     }
 
     let where = "";
     const params: string[] = [];
-    if (body.memo_id) { where = "memo_id = ?"; params.push(body.memo_id); }
-    else if (body.post_id) { where = "id = ?"; params.push(body.post_id); }
-    else { where = "slug = ?"; params.push(body.slug!); }
+    if (memoId) { where = "memo_id = ?"; params.push(memoId); }
+    else if (postId) { where = "id = ?"; params.push(postId); }
+    else { where = "slug = ?"; params.push(slugTarget!); }
 
     const res = await deps.storage.execute(`DELETE FROM public_posts WHERE ${where}`, params);
 
@@ -377,7 +436,7 @@ export function registerPublicBlogRoutes(app: App, prefix: ApiPrefix, ctx: AppCo
       return c.text(errText("page_not_found", 404).body, 404);
     }
 
-    await (emitChange as any)(c, "public_post.unpublished", { id: body.memo_id ?? "", version: null }, auth.agentId, { post_id: body.post_id, slug: body.slug });
+    await (emitChange as any)(c, "public_post.unpublished", { id: memoId ?? "", version: null }, auth.agentId, { post_id: postId, slug: slugTarget });
 
     return c.json({ ok: true, unpublished: true });
   });
@@ -885,10 +944,26 @@ export function registerPublicBlogRoutes(app: App, prefix: ApiPrefix, ctx: AppCo
 
     const confirmToken = `sub_${randomHex(16)}`;
     const now = new Date().toISOString();
-    await deps.storage.execute(
-      "INSERT INTO blog_subscribers (email, confirmed, confirm_token, created_at, source_url) VALUES (?, 0, ?, ?, ?)",
+    // Two presses of the same form at once both saw no row and both inserted the email, which is
+    // the PRIMARY KEY: the loser answered 500 `ERR|internal_error` (QA muse P3). `DO NOTHING`
+    // turns the loser into the same `subscribed: true` answer as the winner.
+    const created = await deps.storage.execute(
+      "INSERT INTO blog_subscribers (email, confirmed, confirm_token, created_at, source_url) VALUES (?, 0, ?, ?, ?) ON CONFLICT(email) DO NOTHING",
       [rawEmail, confirmToken, now, rawSource || null],
     );
+    if (batchChanges(created) === 0) {
+      const raced = await deps.storage.first<{ confirmed: number }>(
+        "SELECT confirmed FROM blog_subscribers WHERE email = ?",
+        [rawEmail],
+      );
+      if (raced && !raced.confirmed) {
+        await deps.storage.execute(
+          "UPDATE blog_subscribers SET confirm_token = ? WHERE email = ?",
+          [confirmToken, rawEmail],
+        );
+      }
+      return c.json({ ok: true, subscribed: true });
+    }
 
     return c.json({ ok: true, subscribed: true }, 201);
   });

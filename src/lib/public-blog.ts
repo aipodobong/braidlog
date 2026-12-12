@@ -706,10 +706,10 @@ export function generateRssXml(
 
       return `
     <item>
-      <title><![CDATA[${safeCdata(post.title)}]]></title>
+      <title><![CDATA[${safeCdata(plainFeedText(post.title))}]]></title>
       <link>${escapeXml(postUrl)}</link>
       <guid isPermaLink="true">${escapeXml(postUrl)}</guid>
-      <description><![CDATA[${safeCdata(excerpt)}]]></description>
+      <description><![CDATA[${safeCdata(plainFeedText(excerpt))}]]></description>
       <content:encoded><![CDATA[${safeCdata(contentHtml)}]]></content:encoded>
       ${ogMedia.imageUrl ? `<media:content url="${escapeXml(ogMedia.imageUrl)}" medium="image" />` : ""}
       ${ogMedia.videoUrl ? `<media:content url="${escapeXml(ogMedia.videoUrl)}" medium="video" />` : ""}
@@ -916,6 +916,24 @@ function safeJsonLd(data: unknown): string {
     .replace(/</g, "\\u003c")
     .replace(/>/g, "\\u003e")
     .replace(/&/g, "\\u0026");
+}
+
+/**
+ * The words of a string, not its markup.
+ *
+ * A feed reader renders `<description>` as HTML when the feed says so, and a title is a line of
+ * text everywhere. SSR escapes both (`&lt;script&gt;`), but these two fields went into CDATA with
+ * their tags intact, so the same post read differently in a reader than on the page (QA muse P3).
+ * Stripping the markup — not escaping it — is what keeps CDATA honest: `&amp;` inside CDATA would
+ * reach the reader as those five characters.
+ */
+function plainFeedText(s: unknown): string {
+  return String(s ?? "")
+    .replace(/<script\b[\s\S]*?<\/script\s*>/gi, " ")
+    .replace(/<style\b[\s\S]*?<\/style\s*>/gi, " ")
+    .replace(/<[^>]*>/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
 }
 
 function safeCdata(s: unknown): string {

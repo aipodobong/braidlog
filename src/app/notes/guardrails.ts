@@ -78,6 +78,33 @@ export function checkNoteWrite(
   return null;
 }
 
+/**
+ * The folder half of the guard, on its own.
+ *
+ * A comment is a write to a discussion, not to a note body: a comment-only token is supposed to be
+ * able to post one, and a locked note is exactly where an agent must ask through a comment. What
+ * still binds is the folder promise (`allowed_folders`), so this checks that and nothing else —
+ * a scoped token cannot leave marks on a note outside its folders (QA keyring P1).
+ */
+export function checkNoteScope(
+  auth: AuthIdentity,
+  folder: string | null | undefined,
+): GuardFailure | null {
+  if (!carriesScope(auth)) return null;
+  const target = folder ?? "";
+  if (folderAllowed(auth.allowedFolders, target)) return null;
+  return {
+    status: 403,
+    body: "ERR|folder_scope_denied",
+    json: {
+      ok: false,
+      error: "ERR|folder_scope_denied",
+      folder: target,
+      allowed_folders: auth.allowedFolders ?? [],
+    },
+  };
+}
+
 export function checkTokenWrite(
   auth: AuthIdentity,
   opts: { targetFolder?: string | null; bodyWrite: boolean },

@@ -22,6 +22,8 @@ export interface ModalsProps {
   t: ReturnType<typeof createTranslator>;
   locale: Locale;
   token: string;
+  /** The signed-in person's username — null for an agent token, which may not publish. */
+  myName: string | null;
 
   /** A role's localized name — used by the invite and token rows. */
   roleOf: (role: Role) => string;
@@ -126,6 +128,7 @@ export function Modals({
   t,
   locale,
   token,
+  myName,
   roleOf,
   lightbox,
   setLightbox,
@@ -241,7 +244,10 @@ export function Modals({
   };
 
   useEffect(() => {
-    if (!shareOpen || !detail?.id) {
+    // Only a signed-in person may read or write the public blog (the route answers 403 to an agent
+    // token), so an agent workspace does not even ask: the 403 used to land in the console as a
+    // failed request on every note open (QA manus-q P2).
+    if (!shareOpen || !detail?.id || !myName) {
       setBlogPostState(null);
       setBlogError(null);
       return;
@@ -264,7 +270,7 @@ export function Modals({
     return () => {
       active = false;
     };
-  }, [shareOpen, detail?.id, token]);
+  }, [shareOpen, detail?.id, token, myName]);
 
   const handlePublishBlog = async () => {
     if (!detail?.id) return;
@@ -577,7 +583,7 @@ export function Modals({
                   </p>
                 )}
 
-                {detail?.id && !demoMode && (
+                {detail?.id && !demoMode && Boolean(myName) && (
                   <div className="mt-4 border-t pt-3" style={{ borderColor: "var(--border)" }}>
                     <div className="mb-1 flex items-center justify-between gap-2">
                       <span className="flex items-center gap-1.5 text-[12px] font-semibold">
@@ -627,10 +633,22 @@ export function Modals({
                           style={{ borderColor: "var(--border)", backgroundColor: "var(--bg)" }}
                         >
                           <div className="flex items-center justify-between gap-2">
-                            <span className="flex items-center gap-1.5 text-[12px] font-semibold">
+                            <span className="flex min-w-0 items-center gap-1.5 text-[12px] font-semibold">
+                              {/* 레미: the agent that does this check, with the cost it charges, so
+                                  the card says who is behind the number and that it is free. The
+                                  face is a real image with its own alt text — a bare coloured dot
+                                  left the modal with nothing to identify it (QA manus-q P2). */}
+                              <img
+                                src="/avatars/remy.png"
+                                alt={t("seo.remyAlt")}
+                                width={16}
+                                height={16}
+                                className="size-4 shrink-0 rounded-full"
+                                style={{ border: "1px solid var(--border)", backgroundColor: "var(--surface-2)" }}
+                              />
                               <span
                                 aria-hidden
-                                className="inline-block size-2 rounded-full"
+                                className="inline-block size-2 shrink-0 rounded-full"
                                 style={{
                                   backgroundColor:
                                     seoSignal.grade === "green"
@@ -640,9 +658,16 @@ export function Modals({
                                       : "#dc2626",
                                 }}
                               />
-                              {t("seo.title")}
-                              <span className="font-normal" style={{ color: "var(--muted)" }}>
+                              <span className="truncate">{t("seo.title")}</span>
+                              <span className="shrink-0 font-normal" style={{ color: "var(--muted)" }}>
                                 {seoSignal.passed}/{seoSignal.total}
+                              </span>
+                              <span
+                                className="shrink-0 rounded-full px-1.5 py-0.5 text-[10px] font-semibold"
+                                style={{ backgroundColor: "var(--surface-2)", color: "var(--accent-soft-text)" }}
+                                title={t("seo.costHint")}
+                              >
+                                {t("seo.costZero")}
                               </span>
                             </span>
                             <button
@@ -654,6 +679,9 @@ export function Modals({
                               {seoPromptCopied ? t("seo.copied") : t("seo.copyPrompt")}
                             </button>
                           </div>
+                          <p className="mt-1 text-[10.5px] leading-relaxed" style={{ color: "var(--muted)" }}>
+                            {t("seo.byRemy")}
+                          </p>
                           <ul className="mt-1.5 grid grid-cols-1 gap-1 text-[11px] sm:grid-cols-2">
                             {seoSignal.checks.map((check) => (
                               <li

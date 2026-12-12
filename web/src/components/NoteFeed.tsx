@@ -503,8 +503,6 @@ export function NoteFeed({
                     return (
                       <article
                         key={item.id}
-                        role="button"
-                        tabIndex={0}
                         draggable
                         onDragStart={(e) => {
                           setDragMemoId(item.id);
@@ -529,12 +527,6 @@ export function NoteFeed({
                           // tap that lands on one must not also open the note behind it.
                           if ((e.target as HTMLElement).closest("button, a, input, select")) return;
                           void openDetail(item.id);
-                        }}
-                        onKeyDown={(e) => {
-                          if (e.key === "Enter" || e.key === " ") {
-                            e.preventDefault();
-                            void openDetail(item.id);
-                          }
                         }}
                         className="stitch-card sn2-card flex cursor-pointer flex-col p-3.5 hover:opacity-90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)]"
                         style={{
@@ -587,7 +579,26 @@ export function NoteFeed({
                               : "truncate text-[15px] font-semibold"
                           }
                         >
-                          {item.title}
+                          {/* The card itself is a container, not a button: a `role="button"` around
+                              the edit and drag controls was a serious nested-interactive axe
+                              finding (QA manus-q P1). The title is the keyboard door into the
+                              note — one focus stop, the same press the card answers to. */}
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              void openDetail(item.id);
+                            }}
+                            onFocus={() => prefetchDetail(item.id)}
+                            title={item.title}
+                            className={
+                              viewMode === "gallery"
+                                ? "block w-full text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)]"
+                                : "block w-full truncate text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)]"
+                            }
+                          >
+                            {item.title}
+                          </button>
                         </h3>
                         <div className="my-2 h-px shrink-0" style={{ backgroundColor: "var(--border)" }} />
                         <p

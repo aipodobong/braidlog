@@ -3,8 +3,9 @@ import { AGENT_GUIDE } from "../constants.js";
 import { errText } from "../errors.js";
 import { readTextWithLimit } from "../http/body.js";
 import { buildLocalInsight, extractHeadingsL1, extractSummaryL0, extractTags, extractTitle, sha256Hex, stripFrontmatter } from "../../lib/note-utils.js";
+import { carriesScope, checkNoteWrite } from "../notes/guardrails.js";
 import type { AppContext } from "../context.js";
-import type { ApiPrefix, App } from "../types.js";
+import type { ApiPrefix, App, MemoRow } from "../types.js";
 
 /**
  * MCP behaviour hints (MCP 2025-03-26, `Tool.annotations`). All four are declared on every tool,
@@ -71,21 +72,40 @@ export function registerInsightRoute(app: App, prefix: ApiPrefix, ctx: AppContex
     app.post(`${prefix}/app/insights`, async (c) => {
       const authErr = await authenticate(c, true);
       if (authErr) return authErr;
-      const body = (await c.req.json().catch(() => null)) as
-        | { content?: string; prompt?: string; memo_id?: string }
-        | null;
+      const auth = c.get("auth");
+      const body = (await c.req.json().catch(() => null)) as Record<string, unknown> | null;
+      // Every field is a string or it is not a request. `{"memo_id": -1}` (and a boolean, an
+      // array, an object) used to reach `.trim()` on a number and answer 500 `ERR|internal_error`
+      // for what is plainly a bad body (QA hark F1).
+      const field = (key: string): string | null => {
+        const raw = body?.[key];
+        if (raw === undefined || raw === null) return null;
+        return typeof raw === "string" ? raw.trim() : null;
+      };
+      const malformed = (["memo_id", "content", "prompt"] as const).some((key) => {
+        const raw = body?.[key];
+        return raw !== undefined && raw !== null && typeof raw !== "string";
+      });
+      if (!body || Array.isArray(body) || malformed) {
+        return c.json({ ok: false, error: "ERR|invalid_body" }, 400);
+      }
       // Either an explicit body or a note id. With a memo id the content and the version it was
       // generated from are read here, so the stored insight can say exactly what it summarises.
-      const target = (body?.memo_id ?? "").trim();
-      let content = body?.content?.trim() ?? "";
+      const target = field("memo_id") ?? "";
+      let content = field("content") ?? "";
       let memoId: string | null = null;
       let baseVersion: number | null = null;
       if (target) {
-        const row = await deps.storage.first<{ id: string; content: string; version: number; status: string }>(
-          "SELECT id, content, version, status FROM memos WHERE id = ?",
+        const row = await deps.storage.first<MemoRow>(
+          "SELECT * FROM memos WHERE id = ?",
           [target],
         );
         if (!row || row.status === "trashed") return c.text(errText("page_not_found", 404).body, 404);
+        // The insight is stored on the note (`insight_md`), so generating one for someone else's
+        // note is a write to it: the lock and folder scope apply exactly as they do to reindex
+        // (QA keyring P2). A person is never bound.
+        const guard = checkNoteWrite(auth, row);
+        if (guard) return c.json(guard.json ?? { ok: false, error: guard.body }, guard.status);
         memoId = row.id;
         baseVersion = row.version;
         if (!content) content = row.content;
@@ -94,7 +114,7 @@ export function registerInsightRoute(app: App, prefix: ApiPrefix, ctx: AppContex
 
       const result = deps.ai
         ? await deps.ai
-            .summarize(content, body?.prompt)
+            .summarize(content, field("prompt") ?? undefined)
             .catch((err: unknown) => {
               // A model failure is answered as its own error, with the model and the provider's
               // message, instead of the generic `ERR|internal_error` a thrown exception becomes:
@@ -144,11 +164,15 @@ export function registerInsightRoute(app: App, prefix: ApiPrefix, ctx: AppContex
       const authErr = await authenticate(c, true);
       if (authErr) return authErr;
       const id = c.req.param("id");
-      const row = await deps.storage.first<{ id: string; status: string }>(
-        "SELECT id, status FROM memos WHERE id = ?",
+      const row = await deps.storage.first<MemoRow>(
+        "SELECT * FROM memos WHERE id = ?",
         [id],
       );
       if (!row || row.status === "trashed") return c.text(errText("page_not_found", 404).body, 404);
+      // Clearing a note's insight is a write to the note: same lock and folder scope as the
+      // generation above (QA keyring P2).
+      const guard = checkNoteWrite(c.get("auth"), row);
+      if (guard) return c.json(guard.json ?? { ok: false, error: guard.body }, guard.status);
       const clear = () =>
         deps.storage.execute(
           "UPDATE memos SET insight_md = NULL, insight_version = NULL, insight_updated_at = NULL WHERE id = ?",
@@ -321,6 +345,16 @@ export function registerMcpRoute(app: App, prefix: ApiPrefix, ctx: AppContext): 
             const auth = c.get("auth");
             if (deps.readOnlyDemo) return rpcError(-32003, "Read-only demo: writes are disabled", "demo_read_only");
             if (auth.role === "read") return rpcError(-32003, "Read-only token cannot create notes", "forbidden_read_only_token");
+            // MCP is a write surface too: the REST ingest refuses a comment-only token and a
+            // token whose folders are scoped, and this tool had no such check, so it was the way
+            // around both (QA keyring P1). `ingest_note` takes no folder, so a scoped token could
+            // only land outside its scope — it is refused outright.
+            if (auth.commentOnly) {
+              return rpcError(-32003, "Comment-only token cannot create notes", "comment_only_token");
+            }
+            if (carriesScope(auth)) {
+              return rpcError(-32003, "A scoped token cannot create notes over MCP; use POST /api/v1/ingest with a folder", "folder_scope_denied");
+            }
             if (typeof args.content !== "string") {
               return rpcError(-32602, "Invalid params: content must be a string", "invalid_content");
             }

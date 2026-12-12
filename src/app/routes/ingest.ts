@@ -72,11 +72,19 @@ export function registerIngestRoute(app: App, prefix: ApiPrefix, ctx: AppContext
       }
 
       const ingestHash = await sha256Hex(cleanContent);
-      const existing = await deps.storage.first<{ id: string; version: number; status: string; content: string; tags_json: string }>(
-        "SELECT id, version, status, content, tags_json FROM memos WHERE ingest_hash = ?",
+      const existing = await deps.storage.first<{ id: string; version: number; status: string; content: string; tags_json: string; folder: string | null }>(
+        "SELECT id, version, status, content, tags_json, folder FROM memos WHERE ingest_hash = ?",
         [ingestHash],
       );
       if (existing) {
+        // A dedup hit is still a write to the note that already exists: the tag merge and the
+        // restore below touch it, so a token scoped to `allowed` must not reach a `secret` note
+        // just because the body matches (QA muse P2). Only the folder is checked — the body itself
+        // does not change, and a duplicate body is the same bytes either way.
+        const dedupGuard = checkTokenWrite(auth, { targetFolder: existing.folder ?? "", bodyWrite: false });
+        if (dedupGuard) {
+          return dedupGuard.json ? c.json(dedupGuard.json, dedupGuard.status) : c.text(dedupGuard.body, dedupGuard.status);
+        }
         // K2: an identical body can still carry new explicit tags; merge them instead of
         // returning a dedup hit that silently drops the caller's tags.
         let tagsApplied = 0;

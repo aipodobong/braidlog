@@ -1,5 +1,6 @@
 // The temporal graph: sync, the whole-workspace read and one note's edges.
 import { errText } from "../errors.js";
+import { carriesScope } from "../notes/guardrails.js";
 import { classifyActor } from "../../lib/note-utils.js";
 import { intParam } from "../../lib/params.js";
 import type { StatementSpec } from "../../storage/adapter.js";
@@ -13,6 +14,13 @@ export function registerGraphRoutes(app: App, prefix: ApiPrefix, ctx: AppContext
     app.post(`${prefix}/graph/sync`, async (c) => {
       const authErr = await authenticate(c, true);
       if (authErr) return authErr;
+      // An edge names any entity, so a scoped token could tie a note it cannot see to anything in
+      // the workspace: the graph read is workspace-wide, so the folder promise has no meaning here.
+      // The token is refused outright, like /import and public share links (QA keyring P2).
+      const auth = c.get("auth");
+      if (carriesScope(auth)) {
+        return c.json({ ok: false, error: "ERR|folder_scope_denied", allowed_folders: auth.allowedFolders ?? [] }, 403);
+      }
       const body = (await c.req.json().catch(() => null)) as {
         edges?: Array<{ src: string; rel: string; dst: string; cardinality?: "single" | "multi"; memo_id?: string; valid_from?: string; valid_until?: string }>;
       } | null;
@@ -29,6 +37,35 @@ export function registerGraphRoutes(app: App, prefix: ApiPrefix, ctx: AppContext
           (e.cardinality === undefined || e.cardinality === "single" || e.cardinality === "multi"),
       );
       if (!validEdges) return c.text(errText("invalid_graph_payload", 400).body, 400);
+
+      // An endpoint that is a note id must be a note that exists: a stale or merged UUID used to
+      // be written as a live edge and then vanish from every graph read (only a `memo_id` check
+      // was missing before). Custom entities (`car:101`, `1850`) stay legal — they are the whole
+      // point of the temporal graph — so only UUID-shaped ids are held to the `memos` table.
+      const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+      const noteIds = new Set<string>();
+      for (const e of body.edges) {
+        for (const value of [e.src, e.dst, typeof e.memo_id === "string" ? e.memo_id : null]) {
+          if (typeof value === "string" && UUID_RE.test(value.trim())) noteIds.add(value.trim());
+        }
+      }
+      if (noteIds.size > 0) {
+        const ids = [...noteIds];
+        const known = new Set<string>();
+        // Bounded chunks: D1 caps a statement at 100 bound parameters.
+        for (let i = 0; i < ids.length; i += 90) {
+          const chunk = ids.slice(i, i + 90);
+          const rows = await deps.storage.query<{ id: string }>(
+            `SELECT id FROM memos WHERE id IN (${chunk.map(() => "?").join(",")})`,
+            chunk,
+          );
+          for (const row of rows) known.add(row.id);
+        }
+        const missing = ids.filter((id) => !known.has(id));
+        if (missing.length > 0) {
+          return c.json({ ok: false, error: "ERR|unknown_graph_endpoint", missing }, 400);
+        }
+      }
 
       const now = new Date().toISOString();
       // One transaction for the whole batch: a `single` edge closes its predecessor and opens

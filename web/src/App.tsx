@@ -829,6 +829,7 @@ export function App() {
           t={t}
           locale={locale}
           token={token}
+          myName={myName}
           roleOf={(role) => roleLabel(role, t)}
           lightbox={lightbox}
           setLightbox={setLightbox}

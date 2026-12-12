@@ -462,6 +462,25 @@ export function registerExportRoute(app: App, prefix: ApiPrefix, ctx: AppContext
     app.get(`${prefix}/export/obsidian`, async (c) => {
       const authErr = await authenticate(c, false);
       if (authErr) return authErr;
+      // A ZIP is the whole workspace in one answer, which would undo a folder scope completely
+      // (QA keyring P2: a token issued for `work` exported every note). A scoped token gets its
+      // own subtree; a token with no scope still gets everything.
+      const auth = c.get("auth");
+      const scopeList = auth.allowedFolders ?? null;
+      const scopeClause = (column: string) => {
+        if (scopeList == null) return { sql: "", params: [] as string[] };
+        if (scopeList.length === 0) return { sql: " AND 1 = 0", params: [] as string[] };
+        const parts: string[] = [];
+        const params: string[] = [];
+        for (const raw of scopeList) {
+          const entry = raw.replace(/^\/+|\/+$/g, "");
+          // `folderAllowed` semantics in SQL: the folder itself, or a descendant of it.
+          parts.push(`(TRIM(COALESCE(${column}, ''), '/') = ? OR ${column} LIKE ?)`);
+          params.push(entry, `${entry}/%`);
+        }
+        return { sql: ` AND (${parts.join(" OR ")})`, params };
+      };
+      const scope = scopeClause("folder");
       // Page every table in keyset chunks: an export must not hold the whole workspace in one
       // unbounded SELECT (a big vault would blow the Worker's memory before the ZIP is built).
       const EXPORT_CHUNK = 200;
@@ -564,15 +583,15 @@ export function registerExportRoute(app: App, prefix: ApiPrefix, ctx: AppContext
       for (;;) {
         const page: MemoRow[] = lastKey
           ? await deps.storage.query<MemoRow>(
-              `SELECT * FROM memos WHERE status IN ('normal', 'archived')
+              `SELECT * FROM memos WHERE status IN ('normal', 'archived')${scope.sql}
                  AND (updated_at < ? OR (updated_at = ? AND id > ?))
                ORDER BY updated_at DESC, id ASC LIMIT ?`,
-              [lastKey.updated_at, lastKey.updated_at, lastKey.id, EXPORT_CHUNK],
+              [...scope.params, lastKey.updated_at, lastKey.updated_at, lastKey.id, EXPORT_CHUNK],
             )
           : await deps.storage.query<MemoRow>(
-              `SELECT * FROM memos WHERE status IN ('normal', 'archived')
+              `SELECT * FROM memos WHERE status IN ('normal', 'archived')${scope.sql}
                ORDER BY updated_at DESC, id ASC LIMIT ?`,
-              [EXPORT_CHUNK],
+              [...scope.params, EXPORT_CHUNK],
             );
         if (page.length === 0) break;
         for (const r of page) {

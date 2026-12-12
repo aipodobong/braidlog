@@ -25,8 +25,11 @@ export const CONTENT_SECURITY_POLICY = [
   "img-src 'self' data: https: blob:",
   "media-src 'self' https: blob:",
   // File Viewer renderers fetch their worker/WASM assets from the same origin and run workers
-  // from blob: URLs; a PDF may be opened from a blob: URL on the viewer-test page.
-  "connect-src 'self' blob:",
+  // from blob: URLs; a PDF may be opened from a blob: URL on the viewer-test page. Google Fonts is
+  // listed because the browser fetches the stylesheet it found in a `<link rel="preconnect">` /
+  // preload step over connect-src, and without it every page load logged 11 CSP errors while the
+  // fonts themselves were allowed (QA manus-q P2).
+  "connect-src 'self' blob: https://fonts.googleapis.com https://fonts.gstatic.com https://cdn.jsdelivr.net",
   "worker-src 'self' blob: data:",
   "frame-src 'self' blob:",
   "object-src 'none'",

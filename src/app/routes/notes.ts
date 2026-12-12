@@ -743,6 +743,11 @@ export function registerNoteDeleteRoutes(app: App, prefix: ApiPrefix, ctx: AppCo
         }
         const exists = await deps.storage.first<MemoRow>("SELECT * FROM memos WHERE id = ?", [id]);
         if (!exists) return c.text(errText("page_not_found", 404).body, 404);
+        // A purge is the most irreversible write there is, so the folder promise binds here too:
+        // an admin key issued for `allowed` must not destroy a note in `secret` (QA muse P1). The
+        // lock is not consulted — a purge is the owner's own decision, made with an admin key.
+        const purgeGuard = guardResponse(c, checkNoteWrite(auth, exists));
+        if (purgeGuard) return purgeGuard;
         // M4: remember which attachments this note pointed at before its body is gone.
         const fileKeys = new Set<string>();
         for (const m of exists.content.matchAll(FILE_REF_RE)) fileKeys.add(m[1]);
@@ -820,6 +825,10 @@ export function registerNoteDeleteRoutes(app: App, prefix: ApiPrefix, ctx: AppCo
       const id = c.req.param("id");
       const row = await deps.storage.first<MemoRow>("SELECT * FROM memos WHERE id = ? AND status = 'trashed'", [id]);
       if (!row) return c.text(errText("trashed_page_not_found", 404).body, 404);
+      // Restoring is a write like trashing: the same lock and folder scope decide it, so a scoped
+      // token cannot pull a note out of the trash outside its folders (QA muse P2).
+      const restoreGuard = guardResponse(c, checkNoteWrite(auth, row));
+      if (restoreGuard) return restoreGuard;
 
       const now = new Date().toISOString();
       const nextVersion = row.version + 1;
@@ -832,6 +841,13 @@ export function registerNoteDeleteRoutes(app: App, prefix: ApiPrefix, ctx: AppCo
       if (restored.changes !== 1 && !(await memoStatusApplied(id, "normal", nextVersion))) {
         return c.text(errText("version_conflict", 409).body, 409);
       }
+      // Trashing a published note marks its public post `deleted`; restoring it puts the post
+      // back, so the author does not find a dead link and a republish that answers 409
+      // `ERR|already_published` (QA muse P2). A post the author unpublished is a deleted row,
+      // not this one, so a deliberate unpublish is never revived.
+      await deps.storage
+        .execute("UPDATE public_posts SET status = 'normal', last_synced_at = ? WHERE memo_id = ? AND status = 'deleted'", [now, id])
+        .catch(() => {});
       await safeSyncWikilinkEdges(id, row.content);
       await syncInboundWikilinks(row.title, id).catch(() => 0);
       await syncNoteMentions(deps, actorSet, id, row.content, auth.agentId);
@@ -846,6 +862,10 @@ export function registerNoteDeleteRoutes(app: App, prefix: ApiPrefix, ctx: AppCo
       const id = c.req.param("id");
       const row = await deps.storage.first<MemoRow>("SELECT * FROM memos WHERE id = ? AND status = 'normal'", [id]);
       if (!row) return c.text(errText("page_not_found", 404).body, 404);
+      // Reindex rewrites title/summary/headings/tags and bumps `version`, so it is a write: a
+      // locked note stays and an agent may only reindex inside its folders (QA keyring P2).
+      const reindexGuard = guardResponse(c, checkNoteWrite(c.get("auth"), row));
+      if (reindexGuard) return reindexGuard;
 
       const clean = stripFrontmatter(row.content);
       const nextTitle = extractTitle(clean);
