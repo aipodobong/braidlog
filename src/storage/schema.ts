@@ -246,6 +246,8 @@ export function ensureCollabSchema(db: DatabaseSync): void {
       "CREATE INDEX IF NOT EXISTS idx_snapshots_created_at ON memo_snapshots(created_at DESC)",
       "CREATE INDEX IF NOT EXISTS idx_comments_created_at ON comments(created_at DESC)",
       "CREATE INDEX IF NOT EXISTS idx_stats_created ON agent_api_stats(created_at)",
+      // 0012 (the index the SSE cursor poll reads by `updated_at` alone).
+      "CREATE INDEX IF NOT EXISTS idx_memos_updated ON memos(updated_at, id)",
       // 0011 (graph read indexes).
       "CREATE INDEX IF NOT EXISTS idx_edges_live_created ON edges(created_at DESC, id) WHERE valid_until IS NULL AND superseded_by IS NULL",
       "CREATE INDEX IF NOT EXISTS idx_edges_valid_window ON edges(valid_from, valid_until)",

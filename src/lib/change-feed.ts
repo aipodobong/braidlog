@@ -4,7 +4,9 @@
  * Two transports, one event shape:
  *  - **SSE** (`GET /api/v1/events/stream`) is for a client that stays connected. Subscribers live
  *    in the isolate that accepted the connection, and a small ring buffer replays what a
- *    reconnecting client missed (`Last-Event-ID`).
+ *    reconnecting client missed (`Last-Event-ID`). A write handled by *another* isolate never
+ *    reaches that memory, so the stream also asks the database once a second for rows newer
+ *    than a cursor (`PollSource`) and sends what the local push missed.
  *  - **Webhooks** are for an agent that cannot hold a connection: a registered URL receives one
  *    signed POST per matching event, so "a note changed" arrives instead of polled
  *    `?since_version=`.
@@ -60,6 +62,40 @@ export interface EventFilter {
   memoId?: string;
 }
 
+/** Where a cursor poll resumes: the last `updated_at` it saw and, to break a tie, that row's id. */
+export interface PollCursor {
+  updatedAt: string;
+  id: string;
+}
+
+/**
+ * The cross-isolate fallback for one stream: read the change from shared storage.
+ *
+ * A Worker isolate keeps its subscribers in module memory, and Cloudflare may route the write
+ * (`POST /api/v1/ingest`) to a different isolate than the one holding the open stream — the
+ * local push then has nobody to push to and the client waits forever. `fetch` is asked for every
+ * change newer than `cursor` while the stream is open; the feed applies the stream's own
+ * `types`/`memo_id` filter and drops a `(memo_id, version)` the local push already delivered.
+ */
+export interface PollSource {
+  intervalMs: number;
+  initialCursor: PollCursor;
+  /** Events newer than `cursor`, oldest first, plus the cursor to ask from next. */
+  fetch: (cursor: PollCursor) => Promise<{ events: ChangeEvent[]; cursor: PollCursor }>;
+}
+
+/** `(memo, version)` is the identity of a state change; a polled copy of one already sent is a duplicate. */
+function eventKey(event: ChangeEvent): string | null {
+  if (event.version === null || event.version === undefined) return null;
+  return `${event.memo_id}|${event.version}`;
+}
+
+/** Node's timer handle has `unref`; a Worker's numeric id does not. */
+function unrefTimer(timer: unknown): void {
+  const maybe = timer as { unref?: () => void } | null;
+  if (maybe && typeof maybe.unref === "function") maybe.unref();
+}
+
 export function matchesFilter(event: ChangeEvent, filter: EventFilter): boolean {
   if (filter.types && filter.types.size > 0 && !filter.types.has(event.type)) return false;
   if (filter.memoId && event.memo_id !== filter.memoId) return false;
@@ -74,10 +110,20 @@ export function formatSseFrame(event: ChangeEvent): string {
 type Subscriber = {
   controller: ReadableStreamDefaultController<Uint8Array>;
   filter: EventFilter;
+  /** `(memo_id, version)` keys already written to this stream, so a polled copy is not sent twice. */
+  sent: Set<string>;
   /** The credential that opened the stream, so a sign-out can close exactly its streams. */
   sessionId?: string;
   tokenHash?: string;
 };
+
+/** A stream that sees more changes than this forgets its oldest keys; a rare duplicate beats unbounded memory. */
+export const MAX_SENT_KEYS = 2_000;
+
+function remember(sub: Subscriber, key: string): void {
+  if (sub.sent.size >= MAX_SENT_KEYS) sub.sent.clear();
+  sub.sent.add(key);
+}
 
 /** Nobody needs more than a handful of streams per deployment; the cap keeps an isolate's memory bounded. */
 export const MAX_SSE_SUBSCRIBERS = 100;
@@ -94,8 +140,9 @@ export class SubscriberLimitError extends Error {
  *
  * A module-level instance is shared by every `createSupernoteApp()` call in the same runtime:
  * on the Node server the app is built once, and in a Worker isolate a long-lived SSE response
- * keeps its isolate alive, so subscriptions do see writes handled there. Cross-isolate delivery
- * is exactly what webhooks are for, and the SSE route says so in its own documentation.
+ * keeps its isolate alive, so subscriptions do see writes handled there. What it cannot see is a
+ * write the router sent to *another* isolate; that gap is closed by the `PollSource` a stream may
+ * attach (the route polls D1 once a second for rows newer than a cursor).
  */
 export class ChangeFeed {
   private readonly subscribers = new Set<Subscriber>();
@@ -115,21 +162,31 @@ export class ChangeFeed {
     filter: EventFilter,
     lastId?: string,
     owner?: { sessionId?: string; tokenHash?: string },
+    poll?: PollSource,
   ): { stream: ReadableStream<Uint8Array>; close: () => void } {
     if (this.subscribers.size >= MAX_SSE_SUBSCRIBERS) throw new SubscriberLimitError();
     const encoder = new TextEncoder();
     let sub: Subscriber;
     let heartbeat: ReturnType<typeof setInterval> | undefined;
+    let pollTimer: ReturnType<typeof setInterval> | undefined;
     let closed = false;
     const cleanup = () => {
       if (closed) return;
       closed = true;
       if (heartbeat) clearInterval(heartbeat);
+      // A client that disconnects must not leave a query a second running for nobody.
+      if (pollTimer) clearInterval(pollTimer);
       this.subscribers.delete(sub);
     };
     const stream = new ReadableStream<Uint8Array>({
       start: (controller) => {
-        sub = { controller, filter, ...(owner?.sessionId ? { sessionId: owner.sessionId } : {}), ...(owner?.tokenHash ? { tokenHash: owner.tokenHash } : {}) };
+        sub = {
+          controller,
+          filter,
+          sent: new Set<string>(),
+          ...(owner?.sessionId ? { sessionId: owner.sessionId } : {}),
+          ...(owner?.tokenHash ? { tokenHash: owner.tokenHash } : {}),
+        };
         this.subscribers.add(sub);
         try {
           controller.enqueue(
@@ -151,6 +208,50 @@ export class ChangeFeed {
             cleanup();
           }
         }, 15_000);
+        unrefTimer(heartbeat);
+        // The cross-isolate fallback: ask shared storage once a second for rows the local push
+        // never saw, and send the ones this stream's filter and dedupe set still allow.
+        if (poll) {
+          let cursor = poll.initialCursor;
+          let busy = false;
+          let failures = 0;
+          const tick = async () => {
+            // A slow query must not stack the next tick behind it.
+            if (closed || busy) return;
+            busy = true;
+            try {
+              const page = await poll.fetch(cursor);
+              if (closed) return;
+              cursor = page.cursor;
+              for (const event of page.events) {
+                if (closed) return;
+                if (!matchesFilter(event, filter)) continue;
+                const key = eventKey(event);
+                if (key && sub.sent.has(key)) continue;
+                try {
+                  sub.controller.enqueue(encoder.encode(formatSseFrame(event)));
+                } catch {
+                  cleanup();
+                  return;
+                }
+                if (key) remember(sub, key);
+              }
+              failures = 0;
+            } catch (err) {
+              // One line per outage, not one per second: the stream stays open and retries.
+              failures += 1;
+              if (failures === 1) {
+                console.warn(`sse_poll_failed ${err instanceof Error ? err.name : String(err)}`);
+              }
+            } finally {
+              busy = false;
+            }
+          };
+          pollTimer = setInterval(() => {
+            void (tick as () => Promise<void>)();
+          }, Math.max(200, poll.intervalMs));
+          unrefTimer(pollTimer);
+        }
       },
       cancel: cleanup,
     });
@@ -191,10 +292,13 @@ export class ChangeFeed {
     this.recent.push(event);
     if (this.recent.length > this.maxRecent) this.recent.splice(0, this.recent.length - this.maxRecent);
     const frame = new TextEncoder().encode(formatSseFrame(event));
+    const key = eventKey(event);
     for (const sub of [...this.subscribers]) {
       if (!matchesFilter(event, sub.filter)) continue;
       try {
         sub.controller.enqueue(frame);
+        // Remember what went out so the cursor poll does not send the same change again.
+        if (key) remember(sub, key);
       } catch {
         this.subscribers.delete(sub);
       }

@@ -5,9 +5,64 @@ import { intParam, isoSinceParam } from "../../lib/params.js";
 import { randomHex } from "../http/keys.js";
 import { classifyActor, sha256Hex } from "../../lib/note-utils.js";
 import { CHANGE_EVENT_TYPES, changeFeed, isAllowedWebhookUrl, SubscriberLimitError, webhookSignature } from "../../lib/change-feed.js";
-import type { ChangeEvent } from "../../lib/change-feed.js";
+import type { ChangeEvent, ChangeEventType, PollCursor, PollSource } from "../../lib/change-feed.js";
 import type { AppContext } from "../context.js";
 import type { ApiPrefix, App } from "../types.js";
+
+/** How often an open stream asks the database for rows the local push never saw (cross-isolate). */
+export const SSE_POLL_INTERVAL_MS = 1_000;
+/** Rows per poll: a burst is drained over the next ticks instead of in one heavy query. */
+export const SSE_POLL_LIMIT = 20;
+
+/** The columns the cursor poll reads — no bodies, so the once-a-second query stays cheap. */
+interface CursorRow {
+  id: string;
+  title: string | null;
+  version: number | null;
+  last_actor: string | null;
+  created_at: string | null;
+  updated_at: string;
+  status: string | null;
+}
+
+/**
+ * One row of `memos` as the change event its writer would have pushed.
+ *
+ * The event type has to come from the row alone: a trashed note is a deletion, a note still at
+ * version 1 was just created, and anything else moved. `id` is derived from the row so the same
+ * change keeps the same SSE id if the stream reconnects, and `data.via = "poll"` says which
+ * channel delivered it.
+ */
+export function rowToChangeEvent(row: CursorRow): ChangeEvent {
+  const version = Number(row.version ?? 1) || 1;
+  const type: ChangeEventType =
+    row.status === "trashed" ? "note.deleted" : version <= 1 ? "note.created" : "note.updated";
+  const event: ChangeEvent = {
+    id: `poll-${row.id}-${version}`,
+    type,
+    memo_id: row.id,
+    version,
+    actor: String(row.last_actor ?? ""),
+    at: String(row.updated_at),
+    data: { via: "poll", status: row.status ?? "normal" },
+  };
+  if (row.title) event.title = String(row.title);
+  return event;
+}
+
+/**
+ * The D1 cursor the stream polls: rows with `updated_at` newer than the last one sent.
+ *
+ * The pair `(updated_at, id)` is the cursor rather than the timestamp alone, because two writes
+ * in the same millisecond would otherwise skip one of them at a page boundary.
+ */
+export function cursorPageQuery(): string {
+  return `SELECT id, title, version, last_actor, created_at, updated_at, status
+            FROM memos
+           WHERE updated_at > ? OR (updated_at = ? AND id > ?)
+           ORDER BY updated_at ASC, id ASC
+           LIMIT ?`;
+}
 
 export function registerChangesRoute(app: App, prefix: ApiPrefix, ctx: AppContext): void {
   const { deps, actorSet, authenticate } = ctx;
@@ -75,6 +130,27 @@ export function registerEventStreamRoutes(app: App, prefix: ApiPrefix, ctx: AppC
       // can close it instead of letting a revoked token keep receiving events.
       let subscription: { stream: ReadableStream<Uint8Array>; close: () => void };
       const bearer = (c.req.header("authorization") ?? "").replace(/^Bearer\s+/i, "").trim();
+      // Cloudflare may route the write to another isolate, where `changeFeed.publish()` has no
+      // subscriber. The stream therefore also reads `memos` itself once a second from this
+      // moment on; the feed drops a `(memo_id, version)` the local push already sent.
+      const poll: PollSource = {
+        intervalMs: SSE_POLL_INTERVAL_MS,
+        initialCursor: { updatedAt: new Date().toISOString(), id: "" },
+        fetch: async (cursor: PollCursor) => {
+          const rows = await deps.storage.query<CursorRow>(cursorPageQuery(), [
+            cursor.updatedAt,
+            cursor.updatedAt,
+            cursor.id,
+            SSE_POLL_LIMIT,
+          ]);
+          if (rows.length === 0) return { events: [], cursor };
+          const last = rows[rows.length - 1];
+          return {
+            events: rows.map(rowToChangeEvent),
+            cursor: { updatedAt: String(last.updated_at), id: String(last.id) },
+          };
+        },
+      };
       try {
         subscription = changeFeed.subscribe(
           { types: types.size > 0 ? types : undefined, memoId },
@@ -84,6 +160,7 @@ export function registerEventStreamRoutes(app: App, prefix: ApiPrefix, ctx: AppC
             // The hash (never the token) lets a revocation close this stream by credential.
             ...(bearer ? { tokenHash: await sha256Hex(bearer) } : {}),
           },
+          poll,
         );
       } catch (err) {
         if (err instanceof SubscriberLimitError) return c.text(errText("subscriber_limit", 503).body, 503);

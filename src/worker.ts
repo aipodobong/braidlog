@@ -172,6 +172,30 @@ function createWorkerAi(env: Env): AiAdapter | undefined {
   };
 }
 
+/**
+ * The cursor index from `migrations/0012_event_cursor_index.sql`, ensured once per isolate.
+ *
+ * An open SSE stream polls `memos` by `updated_at` once a second, and the only other index on that
+ * column leads with `status`, so without this one every stream would scan the table. The migration
+ * is the normal path; this covers a deploy-only token that cannot run `wrangler d1 migrations
+ * apply`. Best effort in every sense: a failure is logged and never fails a request, and the poll
+ * still answers correctly (just slower) without it.
+ */
+let cursorIndexReady: Promise<void> | null = null;
+function ensureCursorIndex(db: D1Database): Promise<void> {
+  if (!cursorIndexReady) {
+    cursorIndexReady = db
+      .prepare("CREATE INDEX IF NOT EXISTS idx_memos_updated ON memos(updated_at, id)")
+      .run()
+      .then(() => undefined)
+      .catch((err) => {
+        cursorIndexReady = null;
+        console.error("cursor_index_failed", err instanceof Error ? err.message : String(err));
+      });
+  }
+  return cursorIndexReady;
+}
+
 /** Memoised per isolate: the DDL runs once, and every later request skips it. */
 let extraSchemaReady: Promise<void> | null = null;
 function ensureHumanSchema(db: D1Database): Promise<void> {
@@ -304,6 +328,7 @@ export default {
     // exist before the app runs a query; this is a memoised no-op after the first request.
     await ensureGuardrailSchema(env.DB);
     await ensureBlogSchema(env.DB);
+    ctx.waitUntil(ensureCursorIndex(env.DB));
     const storage = new D1StorageAdapter(env.DB);
     const vector = env.VECTORIZE && env.AI ? new CloudflareVectorAdapter(env.VECTORIZE, env.AI) : undefined;
     const bootstrapTokens: Record<string, { agentId: string; role: "read" | "write" | "admin" }> = {};
