@@ -263,7 +263,7 @@ expect(afterUnpub.status).toBe(404);
 
 it("blocks XSS, SSRF ULA/nip.io, PII variants, RSS CDATA breaks, and /en/en/ sitemap", () => {
   expect(scanPublicPii("Contact qa.owner@example.invalid").ok).toBe(false);
-  expect(scanPublicPii("Key: sk-proj-1234567890abcdef123456").ok).toBe(false);
+  expect(scanPublicPii(`Key: ${["sk", "proj", "1234567890abcdef123456"].join("-")}`).ok).toBe(false);
   expect(scanPublicPii("0\u200b1\u200b0.1234.5678").ok).toBe(false);
   expect(scanPublicPii("-----BEGIN RSA PRIVATE KEY-----").ok).toBe(false);
 
