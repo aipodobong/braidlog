@@ -583,7 +583,7 @@ export function Modals({
                   </p>
                 )}
 
-                {detail?.id && !demoMode && Boolean(myName) && (
+                {detail?.id && !demoMode && (
                   <div className="mt-4 border-t pt-3" style={{ borderColor: "var(--border)" }}>
                     <div className="mb-1 flex items-center justify-between gap-2">
                       <span className="flex items-center gap-1.5 text-[12px] font-semibold">
@@ -707,23 +707,34 @@ export function Modals({
                             ))}
                           </ul>
                         </div>
-                        <input
-                          value={blogSlugInput}
-                          onChange={(e) => setBlogSlugInput(e.target.value)}
-                          placeholder={t("share.publicSlug")}
-                          aria-label={t("share.publicSlug")}
-                          className="h-9 w-full rounded-lg border px-2.5 text-[12px] outline-none"
-                          style={{ borderColor: "var(--border)", backgroundColor: "var(--bg)", color: "var(--text)" }}
-                        />
-                        <button
-                          type="button"
-                          disabled={blogBusy}
-                          onClick={() => void handlePublishBlog()}
-                          className="stitch-btn h-9 w-full text-xs text-white disabled:opacity-50"
-                          style={{ backgroundColor: "var(--accent)" }}
-                        >
-                          {t("share.publishBlog")}
-                        </button>
+                        {myName ? (
+                          <>
+                            <input
+                              value={blogSlugInput}
+                              onChange={(e) => setBlogSlugInput(e.target.value)}
+                              placeholder={t("share.publicSlug")}
+                              aria-label={t("share.publicSlug")}
+                              className="h-9 w-full rounded-lg border px-2.5 text-[12px] outline-none"
+                              style={{ borderColor: "var(--border)", backgroundColor: "var(--bg)", color: "var(--text)" }}
+                            />
+                            <button
+                              type="button"
+                              disabled={blogBusy}
+                              onClick={() => void handlePublishBlog()}
+                              className="stitch-btn h-9 w-full text-xs text-white disabled:opacity-50"
+                              style={{ backgroundColor: "var(--accent)" }}
+                            >
+                              {t("share.publishBlog")}
+                            </button>
+                          </>
+                        ) : (
+                          // An agent token cannot publish (the route answers 403), so it gets the
+                          // card and the prompt without a button that would only fail — and the
+                          // request that filled the console with 403s is never sent.
+                          <p className="text-[11px] leading-relaxed" style={{ color: "var(--muted)" }}>
+                            {t("share.humanOnly")}
+                          </p>
+                        )}
                       </div>
                     )}
                     {blogError && (

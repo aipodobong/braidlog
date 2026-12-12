@@ -37,9 +37,11 @@ describe("Batch 5 — accessibility and console noise", () => {
     expect(modals).toContain('alt={t("seo.remyAlt")}');
     expect(modals).toContain('t("seo.costZero")');
     expect(modals).toContain('t("seo.byRemy")');
-    // The public-post call is human-only on the server; an agent workspace must not send it.
+    // The public-post call is human-only on the server; an agent workspace must not send it, and
+    // the publish button is replaced by a line saying a person's sign-in is needed.
     expect(modals).toContain("if (!shareOpen || !detail?.id || !myName)");
-    expect(modals).toContain("detail?.id && !demoMode && Boolean(myName)");
+    expect(modals).toContain("{myName ? (");
+    expect(modals).toContain('t("share.humanOnly")');
     const korean = read("../web/src/i18n.ts");
     expect(korean).toContain('"seo.costZero": "0원"');
     expect(korean).toContain('"seo.remyAlt": "레미"');
