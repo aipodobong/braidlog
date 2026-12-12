@@ -85,6 +85,8 @@ curl -s -X POST 'https://braidlog-demo.aipodobong.workers.dev/api/v1/ingest' -H 
 - **公开博客模式与物理隔离**：仅将明确公开的笔记快照写入独立的 `public_posts` 表并渲染为 `/blog`、`/p/:slug`、`/en/p/:slug`，与私有笔记彻底隔离（Agent Token 禁止发布并返回 `403 ERR|public_blog_forbidden`，发布前自动执行 PII/密钥扫描 `ERR|pii_detected`）。支持**视频优先、图片其次**的 Open Graph 预览、3 套可切换访客皮肤（**Modern Magazine** / **Tech / Docs** / **Minimal Editorial**）、Workers SSR + JSON-LD + `/sitemap.xml` + `/robots.txt` + `/rss.xml` + `IndexNow` 自动推送、`/ads.txt` 与 AdSense（仅限公开页面，工作区保持无广告）、邮件订阅及流量统计。
 - **UI/UX、Podobong 头像与编辑器稳定性**：为 `Podobong` 接入默认博美犬头像与预设选择器，移除侧边栏角色筛选芯片圆形边框，**统一移动端与桌面端单行侧边栏头部（Logo + 账号）**，补齐`未分类`计数与 `⋯` 菜单、Markdown 标签 `·`/`/` 识别、桌面端统计表、透明抠图品牌 Logo 首页跳转、图片/代理 `2048px` 高清规格、`✨ AI 洞察` 删除/折叠与空行动项隐藏、分享弹窗内**公开发布（博客）**开关、**拖放 `.html`/`.htm` 文件自动包装为沙盒预览块**，以及新建笔记输入框**平时单行（40px）→ 聚焦展开（180px）**。
 
+**×624 QA 巡检——仅作记录，尚未合并。** 另开的检出目录针对 `5b8ff6a` 跑了 624 轮测试、模糊测试、负载、可访问性与点击巡检，留下 **69 份补丁草案（均未应用）**。该 HEAD 的测试为 **210/210**，第 331 轮全量重跑 1,620 项检查，原有 210 项**零回归**；报出的失败大多是尚未实现的功能与低严重度重复项，归并后约 30〜40 个修复单元。草案已经带来的差距：图谱响应 1.9MB→580KB（-70%）、图谱 SQL 110ms→14ms（-87%）、第二轮模糊测试 5xx 126→0、三套访客皮肤在深色模式下通过 AA 对比度且 320px 下零溢出。点击巡检发现一个真正的缺陷：匿名浏览器打开 `/p/shr_<token>` 分享链接会得到纯文本 404，原因是博客路由先接管了该 slug，SPA 还来不及渲染（分享 API 本身仍返回 200）。该修复与 6 项小 UX 问题已排入下一批。
+
 `main`（2026-12-12）基准：测试 **210/210** 全部通过，`tsc`（服务端 + Web）0 错误，Web 构建通过。
 
 ## 2026-12-10 第三批更新
@@ -408,7 +410,7 @@ npm run dev:demo  # 带演示数据的只读实例 → http://localhost:8787
 npm run typecheck
 npm run build:server
 npm --prefix web install && npm --prefix web run build
-npm test          # 204/204 契约测试（tests/contract.test.ts）
+npm test          # 210/210 契约测试（tests/contract.test.ts）
 npm run bench
 ```
 

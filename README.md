@@ -81,6 +81,8 @@ Every image below is a live capture on seed data (no personal data). Five are th
 - **Public blog mode & physical isolation**: notes explicitly published as blog posts (`/blog`, `/p/:slug`, `/en/p/:slug`) are snapshotted into dedicated `public_posts` tables while private notes stay isolated (`403 ERR|public_blog_forbidden` for agent tokens, automatic PII/secret scan `ERR|pii_detected`). Includes **video-first, image-second** Open Graph previews, 3 switchable visitor skins (**Modern Magazine**, **Tech / Docs**, **Minimal Editorial**), Workers SSR with JSON-LD, `/sitemap.xml`, `/robots.txt`, `/rss.xml`, automatic `IndexNow` pings, `/ads.txt` & AdSense slots (public pages only; workspace stays 100% ad-free), newsletter sign-up, and public traffic analytics.
 - **UI/UX, Podobong avatar & editor polish**: wired the default Pomeranian avatar for `Podobong` (`AvatarSettingsModal` preset picker), removed circular pill borders from sidebar actor chips, unified the mobile & desktop sidebar header into a single row (logo + account switcher), added `미분류` count & `⋯` action menu, kept middle-dot `·` and `/` intact in markdown hashtags, tightened desktop stats rows, added a transparent cut-out brand logo home link, raised image/proxy max width to `2048px`, added delete/accordion collapse on `✨ AI 인사이트` (hiding empty Next Actions), added **public blog publishing** right inside the share modal, added **`.html`/`.htm` file drag-and-drop** wrapping into fenced sandbox preview blocks, and turned the new-note composer into a 1-line (`40px`) input that smoothly expands (`180px`) on focus/typing without jitter.
 
+**The ×624 QA sweep — recorded, not merged.** A separate checkout ran 624 rounds of tests, fuzzing, load, accessibility and click-through against `5b8ff6a` and left **69 patch drafts, none applied**. The suite is **210/210** at that HEAD, and re-running everything on round 331 produced 1,620 checks with **0 regressions in the original 210**; what it does report is mostly missing features and low-severity repeats that collapse into roughly 30–40 fix units. The drafts already take a 1.9 MB graph payload to 580 KB (-70%) and 110 ms of graph SQL to 14 ms (-87%), bring the second fuzz pass from 126 server errors to 0, and make the three visitor skins pass AA contrast in dark mode and fit a 320 px screen with no overflow. The click-through found one real bug: an anonymous browser opening a `/p/shr_<token>` share link gets a plain 404, because the blog route claims the slug before the SPA can render it, while the share API itself still answers 200. That fix and six small UX findings are queued for the next batch.
+
 At the head of this batch (`main`, 2026-12-12): **210/210** tests passing, `tsc` (server + web) 0 errors, web build green.
 
 ## What changed in the 2026-12-10 (third) batch
@@ -447,7 +449,7 @@ npm run dev:demo  # seeded, read-only instance on http://localhost:8787
 npm run typecheck
 npm run build:server
 npm --prefix web install && npm --prefix web run build
-npm test          # 204/204 contract checks (tests/contract.test.ts)
+npm test          # 210/210 contract checks (tests/contract.test.ts)
 npm run bench
 ```
 

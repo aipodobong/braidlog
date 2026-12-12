@@ -1,10 +1,107 @@
 # Braidlog Roadmap
 
-> Last updated: 2026-12-12 (UI/UX Batch 1 + Public Blog Mode Batch 2 — `tsc` 0 errors, web build green, **208/208 checks** passing)
+> Last updated: 2026-12-12 (Public Blog Mode Batch 2 + UI/UX Batch 1 + the ×624 QA sweep — `main` `5b8ff6a`, `tsc` 0 errors, web build green, **210/210** checks passing; the QA patches are recorded below and **not applied**)
+
+## QA sweep ×624, E2E click-through & the patch queue — recorded 2026-12-12 (nothing applied)
+
+`main` is still `5b8ff6a`. 624 QA rounds ran against that HEAD and a staging instance from a
+separate checkout and left **69 patch drafts** — 67 QA patches (1,582,123 B) plus two split drafts
+(5,897 B), **1,588,020 B in total** — none of them applied: no commit, push, deploy or D1 migration
+came out of that work. This section is the record, so the next batch starts from measured numbers
+instead of re-deriving them.
+
+**Where the suite stands**
+
+- At `5b8ff6a`: **210/210** checks, `tsc` (server + web) 0 errors, web entry 261,964 B (gzip 79,160 B).
+- Round 331 re-ran everything: 125 files, **1,620 checks → 870 pass / 750 fail**, with **0 regressions
+  in the original 210/210**. Most failures are missing features, low severity, or the same root
+  repeating, so they collapse into roughly **30–40 fix units** (an estimate, not a count).
+- The **105 failures (7 high / 40 medium / 58 low, 0 critical)** belong to **rounds 1–23 only** and are
+  not the sweep total; later rounds accumulated per-batch pass/fail without re-deduplicating.
+- Critical/blocker across all rounds: **0**.
+- Four repeating root patterns: check-then-insert races answering 500, missing NaN/type/integer guards
+  on query input, secondary input points that skip the URL-scheme check, and no validation on settings
+  or slug input.
+- Fixed per-request tax dominates performance: on `/blog`, 21 of 24 D1 operations were DDL.
+
+**What the drafts already measure (local rehearsal)**
+
+| Draft | Before → after |
+| --- | --- |
+| Second fuzz pass (1,263 requests) | 5xx **126 → 0** |
+| Graph payload · SQL · handler median | 1,906,914 → 580,594 B (**-70%**) · 110.5 → 14.4 ms (**-87%**) · 360 → 106 ms |
+| Blog SSR dark-mode contrast | 1.93–3.75 → **5.17–12.02** (all AA pairs) |
+| 320 px horizontal overflow, 3 skins | 12 / 88 / 121 px → **0 px** (390 and 1280 also 0) |
+| Blog warm request, schema memoization wired | SQL 12 / DDL 9 → **SQL 3 / DDL 0** |
+| `history` list response | 4.33 MB → 1,161 B |
+| Telemetry writes | 1 INSERT per request → **14 per batch, 1 statement** |
+
+The second fuzz pass pinned today's 500s to input that reached SQL or a decoder unchecked: publish
+and blog-settings payloads, an unauthenticated `/p/:slug` decoding twice, and oversized
+`series_part`/`total` values polluting rows so `/rss.xml` and `/sitemap.xml` failed downstream. The
+security-specific findings (agent-scope and URL-scheme gaps) stay in the internal QA report rather
+than being spelled out on a public repo before they are fixed.
+
+**Rehearsal numbers, cited separately** — A–E at the full max combo: 30 files **326/326** (the only
+honest citation for "all patches"); the earlier combo including 261–263: **299/299**; including 221:
+**282/282**. Apply either the single `576` on clean `5b8ff6a` **or** `A→B→C→D→E→583` (or
+`584+585+586`), never both — `141↔135~140`, `221↔212~214`, `268↔261~263`, `576↔A~E+583~586` and
+`583↔584~586` collide. Migration numbers need a rename (`0012` is claimed twice; `614`'s `0011`
+becomes `0014` in the full combo). None of it is verified against real D1 or a real deployment.
+
+**E2E click-through (Playwright, local `5b8ff6a`, 1280×800 and 390×844)** — rounds 2–5: 312 clicks,
+**349/356 checks pass**, 0 network 4xx/5xx. A signed-in staging pass: 104 clicks, 100/104.
+
+- **[P1] `/p/shr_<token>` answers 404 to an anonymous browser.** `GET /p/:slug`
+  (`src/app/routes/public-blog.ts`) looks the `shr_` slug up in `public_posts`, misses, and returns a
+  plain 404 before the SPA fallback, so the share view never loads — while
+  `GET /api/v1/public/pages/<token>` still answers 200, so token and data are fine and only the
+  browser path is broken. Fix: return the SPA shell (or `next()`) for `shr_`-prefixed slugs on both
+  `/p/:slug` and `/en/p/:slug`, plus a contract test that an anonymous `GET /p/shr_*` is 200 HTML.
+- **[P3 ×6]** `/blog` has no empty-state copy; `/p/*` 404 is bare `Not Found`; unknown paths are
+  soft-404s (200 + login screen); no loading indicator on first paint; the editor's collapse button
+  is missing after expanding; closing search with Esc drops focus to `<body>` instead of the search
+  button.
+- **Limits found, not bugs to patch blind:** a non-admin cannot hard-delete its own note ("완전 삭제는
+  관리자만 할 수 있습니다"), photo attach is disabled on staging for lack of an R2 binding, and one
+  staging test note sits in the trash until an admin purges it.
+
+**Retest gate** — 41 items / 42 rows, with `B1a` (header spacing, passing) and `B1b` (dead padding,
+3 points) scored separately. Gate 0: while GitHub `main` is `5b8ff6a`, judge nothing and only record
+the wait; on a new SHA, clone fresh and compare before → after. `build_sha` is a fixed string and is
+not evidence of what was deployed.
+
+**Still unverified** — 18 items (15 + 3, cited separately): the real environment (`npm audit`, real D1
+contention and latency, DNS rebinding, whether the deployed commit matches), real browser and device
+behaviour (non-PDF viewer, embeds, skin rendering, long Spanish labels, a full keyboard/screen-reader
+pass, notch safe-area, iOS input zoom), 7 intent questions (O4 read isolation, the single-tenant
+assumption, lock ≠ private, archived-post public-link policy, read-token history bodies, newsletter
+finished-vs-hidden, account deletion), and 3 extras (unflushed telemetry tail, Worker app cache on an
+env change, legacy plaintext share rows).
+
+**Queued next (2026-12-13 00:00 batch)** — grouped by blast radius; the first two change what a
+visitor or an admin can actually reach.
+
+1. **P1 share path + guardrails** — `/p/shr_` SPA passthrough, centralised guardrails behind one
+   URL-scheme gate, NaN/race hardening, `READ_ONLY` fail-closed, a `health` that no longer stays
+   silent, the AI-failure cache that does not bake in, and the CSP embed fix.
+2. **Performance & phone** — schema-memoization wiring (E1), deferred `katex` (-30.8% initial gzip),
+   `B1b` safe-area, magazine-skin overlap (L1), the mobile delete button off-screen, graph node
+   clipping, draft preservation.
+3. **Blog SEO, stage 1 (zero cost)** — an in-app JS signal light in the publish modal (title 25–30
+   Korean characters, meta description 70–80, body 1,500+, H2/H3, a first image with `alt`), a
+   `[Copy SEO prompt]` button, and first-body-image extraction for `og:image`.
+4. **E2E P3 ×6.**
+5. **Blog SEO, stage 2 (agent-assisted)** — a `#seo-todo` queue button so an external agent can polish
+   the text, generate a cover and fill `alt`, then mark `#seo-ready`; a generated SVG OG thumbnail for
+   image-less posts (no LLM); optional BYOK polish.
+6. **Platform** — one shared SSR Markdown parser (18/18 element parity), newsletter
+   confirm/send/unsubscribe on a `MailAdapter` + queue + Cron, `audit_log`, graph paging at 10k notes,
+   then the 58 low items.
 
 ## Public Blog Mode, SSR SEO, AdSense & Isolation — delivered 2026-12-12
 
-`tsc` (server + web) is 0 errors, the web build is green, and the contract + public-blog suites are **208/208 passing**.
+`tsc` (server + web) is 0 errors, the web build is green, and the contract + public-blog suites were **208/208 passing** when this batch landed (**210/210** on today's `main`).
 
 1. **Hard physical isolation & human-only publish (`public_posts`, `403`, PII guard)** — ✅ public blog routes (`/blog`, `/p/:slug`, `/en/p/:slug`, `/sitemap.xml`, `/robots.txt`, `/rss.xml`, `/ads.txt`) query only the dedicated `public_posts` / `blog_settings` / `blog_subscribers` / `blog_views` tables and never expose private `memos`. Only signed-in human owners can publish/unpublish (`403 ERR|public_blog_forbidden` for agent tokens), with an automatic PII/secret scan (`ERR|pii_detected`) before snapshotting.
 2. **Video-first, image-second OG previews & rich link cards** — ✅ scans full note body/attachments (`video` → `og:video` + poster `og:image`, then `og:image`, then clean fallback) and sets `twitter:card` accordingly, plus SSRF-guarded `/api/v1/og` preview metadata.
@@ -371,8 +468,8 @@ contract suite grew to **162 checks** (#157 `#tag`/code fences, #158 bracketed w
   (`web/src/lib/doc-viewer-impl.tsx:153`); `.hwpx`/`.pptx` still render. Show a render-failed
   notice with the file name instead of an empty pane.
 - **Refresh README screenshots & feature docs** — the four READMEs now describe this batch in
-  their own voice (2026-12-10, 204 checks); re-capturing the desktop/390px screenshots from the
-  demo instance after this polish is still open.
+  their own voice (2026-12-10, 210 checks on `main` today); re-capturing the desktop/390px
+  screenshots from the demo instance after this polish is still open.
 - Owner-approved cutover of `<v1-worker>` → Braidlog (DNS/custom domain,
   redirect, and a final delta import for notes written after 2026-12-08 23:00 KST).
 - Rebuild the 69 trashed v1 notes as a trashed folder if the owner wants them visible.
