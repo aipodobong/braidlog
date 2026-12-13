@@ -216,7 +216,7 @@ describe("SSE cross-isolate fallback: the D1 1s cursor poll", () => {
     let polls = 0;
     const original = storage.query.bind(storage);
     (storage as unknown as { query: typeof storage.query }).query = async (sql: string, params?: never) => {
-      if (sql.includes("updated_at > ?")) polls += 1;
+      if (sql.includes("(updated_at, id) > (?, ?)")) polls += 1;
       return original(sql, params as never);
     };
 

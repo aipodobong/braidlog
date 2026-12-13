@@ -385,9 +385,9 @@ curl -s -X POST "$BASE/api/v1/files" -H "Authorization: Bearer $TOKEN" -F "file=
 
 ## 다이어그램 · 변경 피드 · 저장 속도 (2026-12-14)
 
-- **`svg`·`d2` 코드블록이 그림으로 그려집니다.** SVG는 DOMPurify의 SVG 프로파일로 소독한 뒤 섀도 DOM에 그리고, `hardenSvgMarkup`이 `#id`가 아닌 `href`·`src`·CSS `url()`을 모두 지워 노트를 열어도 바깥 호스트를 부르지 않습니다. D2는 브라우저 WASM(`@d2lang/d2`, MPL-2.0)으로 배치하며 `d2-elk`·`d2-sketch` 변형과 페이지 테마(라이트/다크)를 따릅니다. 엔진은 약 6MB 청크라 동적 `import()`로만 받으므로 d2 블록이 없는 노트는 내려받지 않습니다.
-- **`GET /api/v1/changes`가 `304`로 답합니다.** 결과 전체를 덮는 weak `ETag`와 `If-None-Match`를 지원해, 폴링 미러는 가벼운 집계 한 번만 읽고 본문 0바이트를 받습니다(스테이징 웜 실측 79~90ms). 일반 호출은 **가벼운 50행**을 `has_more`·`next_since`·`next_since_id`와 함께 돌려주고, `?fields=full`이면 L0 요약과 `created_at`까지, `?limit=`은 최대 500까지입니다. 일시적인 D1 거절은 한 번 재시도하고, 그래도 실패하면 불투명한 `500` 대신 `503 ERR|storage_unavailable`과 `Retry-After`로 답합니다.
-- **짧은 ID로도 열립니다.** 채팅에 찍힌 8자 접두사(`a897fccc`)를 전체 UUID로 찾아 주며, 두 노트에 걸리는 접두사는 짐작하지 않고 `404 ERR|page_not_found`로 남깁니다.
+- **`svg`·`d2` 코드블록이 그림으로 그려집니다.** SVG는 DOMPurify의 SVG 프로파일로 소독한 뒤 섀도 DOM에 그리고, `hardenSvgMarkup`이 `#id`가 아닌 `href`·`src`·CSS `url()`을 모두 지워 노트를 열어도 바깥 호스트를 부르지 않습니다. 여기에 더해 `fill`·`stroke`·`filter`·`clip-path`·`mask`·`marker-start`·`marker-mid`·`marker-end`·`cursor`의 외부 `url()`까지 끊고, CSS 주석(`@im/**/port`)과 백슬래시 이스케이프(`\75rl(`)를 먼저 해독한 뒤 `image-set()`·`@font-face`의 `url()`까지 막습니다. 브라우저 DOM이 없는 곳에서는 검사할 수 없으므로 통과시키지 않고 빈 값으로 닫습니다(fail-closed). 같은 규칙이 D2 출력에까지 걸리도록 섀도 호스트가 스스로 한 번 더 적용합니다. D2는 브라우저 WASM(`@d2lang/d2`, MPL-2.0)으로 배치하며 `d2-elk`·`d2-sketch` 변형과 페이지 테마(라이트/다크)를 따릅니다. 엔진은 약 6MB 청크라 동적 `import()`로만 받으므로 d2 블록이 없는 노트는 내려받지 않습니다.
+- **`GET /api/v1/changes`가 `304`로 답합니다.** 결과 전체와 커서(`since`·`since_id`)를 덮는 weak `ETag`와 `If-None-Match`를 지원해, 폴링 미러는 가벼운 집계 한 번만 읽고 본문 0바이트를 받습니다(스테이징 웜 실측 79~90ms). 일반 호출은 **가벼운 50행**을 `has_more`·`next_since`·`next_since_id`와 함께 돌려주고, `?fields=full`이면 L0 요약과 `created_at`까지, `?limit=`은 최대 500까지입니다. 일시적인 D1 거절은 **최대 3회 재시도**하고, 그래도 실패하면 불투명한 `500` 대신 `503 ERR|storage_unavailable`과 `Retry-After`로 답합니다. 커서 비교는 `(updated_at, id) > (since, since_id)` 튜플 조건이라 인덱스 한 구간만 훑고, 토큰 검사는 조회보다 먼저 하므로 자격 증명이 없는 요청은 DB가 잠깐 거절하는 중에도 `503`이 아니라 `401`입니다.
+- **짧은 ID로도 열립니다.** 채팅에 찍힌 `a897fccc`는 물론 4~35자 아무 접두사나, 하이픈이 섞인 `a897fccc-487f`까지 전체 UUID와 똑같은 `ETag`로 열립니다. 접두사를 UUID 표준 자리(8-4-4-4-12)로 다시 맞춰 조회하므로 9자 이상도 기본키 인덱스 범위 조회로 풀립니다. 두 노트에 걸리는 접두사는 짐작하지 않고 `404 ERR|page_not_found`로 남깁니다.
 - **저장이 즉시 끝납니다.** `PUT` 응답의 본문으로 화면을 바로 다시 그리고, 버튼에는 *저장 중...*, 끝나면 *저장되었어요* 토스트가 뜹니다. 목록 갱신은 백그라운드로 미뤄 저장 버튼이 왕복 두 번을 기다리지 않습니다.
 
 ## API 요약 (v2)

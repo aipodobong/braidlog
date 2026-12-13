@@ -54,15 +54,17 @@ export function rowToChangeEvent(row: CursorRow): ChangeEvent {
 }
 
 /**
- * The D1 cursor the stream polls: rows with `updated_at` newer than the last one sent.
+ * The D1 cursor the stream polls: rows after the last one sent, in `(updated_at, id)` order.
  *
- * The pair `(updated_at, id)` is the cursor rather than the timestamp alone, because two writes
- * in the same millisecond would otherwise skip one of them at a page boundary.
+ * The pair is the cursor rather than the timestamp alone, because two writes in the same
+ * millisecond would otherwise skip one of them at a page boundary. Spelled as a row-value
+ * comparison rather than `updated_at > ? OR (updated_at = ? AND id > ?)`, so the planner reads
+ * one range of the `(updated_at, id)` index instead of two scans it has to de-duplicate.
  */
 export function cursorPageQuery(): string {
   return `SELECT id, title, version, last_actor, created_at, updated_at, folder, status
             FROM memos
-           WHERE updated_at > ? OR (updated_at = ? AND id > ?)
+           WHERE (updated_at, id) > (?, ?)
            ORDER BY updated_at ASC, id ASC
            LIMIT ?`;
 }
@@ -83,8 +85,10 @@ export function cursorPageQuery(): string {
 //     50 rows of *lean* items (id, title, tags, version, actor, time, folder, pin, status) with
 //     `has_more`/`next_since` paging; `?fields=full` restores the old payload (with `summary_l0`
 //     and `created_at`), and `?limit=` still goes up to 500.
-// The answer carries a weak `ETag` over the whole result set (count + newest `updated_at`), so a
-// 120-second poller that sends `If-None-Match` pays one cheap aggregate read and gets `304`.
+// The answer carries a weak `ETag` over the whole result set (count + newest `updated_at`) and
+// the cursor it was cut from, so a 120-second poller that sends `If-None-Match` pays one cheap
+// aggregate read and gets `304`. The token is checked before anything is read: a poll without a
+// credential is a `401`, whatever the database is doing at that moment.
 // ---------------------------------------------------------------------------------------------
 
 /** Rows per page when the caller does not ask: one screen of a mirror, not the whole workspace. */
@@ -93,11 +97,17 @@ export const DEFAULT_CHANGE_LIMIT = 50;
 /** A statement D1 refuses once because the isolate is still running its schema DDL. */
 const TRANSIENT_STORAGE_ERROR = /D1_ERROR|database is locked|SQLITE_BUSY|Network connection lost|internal error|timed out|too many subrequests/i;
 
+/** True for the failures a poll may retry; anything else is a bug and should surface as one. */
+export function isTransientStorageError(error: unknown): boolean {
+  const message = error instanceof Error ? error.message : String(error);
+  return TRANSIENT_STORAGE_ERROR.test(message);
+}
+
 /**
  * Retry a read the database refused for a transient reason.
  *
  * Authentication is a D1 read too (`agent_tokens`), and it was the first statement of a fresh
- * isolate — the same window. Wrapping both means a poll either answers with the data or with a
+ * isolate — the same window. Wrapping it means a poll either answers with the data or with a
  * retryable status, never with `500 ERR|internal_error`.
  */
 export async function withStorageRetry<T>(op: () => Promise<T>, attempts = 3, sleepMs = 60): Promise<T> {
@@ -143,12 +153,12 @@ export function registerChangesRoute(app: App, prefix: ApiPrefix, ctx: AppContex
       // rows in one millisecond, and `updated_at > since` would drop the rest of a page boundary.
       const pairCursor = Boolean(sinceIso && sinceId);
       const where = pairCursor
-        ? "WHERE updated_at > ? OR (updated_at = ? AND id > ?)"
+        ? "WHERE (updated_at, id) > (?, ?)"
         : sinceIso
           ? "WHERE updated_at > ?"
           : "";
       const rowParams: Array<string | number> = pairCursor
-        ? [sinceIso, sinceIso, sinceId, limit + 1]
+        ? [sinceIso, sinceId, limit + 1]
         : sinceIso
           ? [sinceIso, limit + 1]
           : [limit + 1];
@@ -156,12 +166,12 @@ export function registerChangesRoute(app: App, prefix: ApiPrefix, ctx: AppContex
       // The fingerprint covers every row the page is cut from, so it changes on any write that
       // could change the answer, and stays put while a poller has nothing to do.
       const fingerprintSql = pairCursor
-        ? "SELECT COUNT(*) AS n, MAX(updated_at) AS max_updated FROM memos WHERE updated_at > ? OR (updated_at = ? AND id > ?)"
+        ? "SELECT COUNT(*) AS n, MAX(updated_at) AS max_updated FROM memos WHERE (updated_at, id) > (?, ?)"
         : sinceIso
           ? "SELECT COUNT(*) AS n, MAX(updated_at) AS max_updated FROM memos WHERE updated_at > ?"
           : "SELECT COUNT(*) AS n, MAX(updated_at) AS max_updated, MAX(id) AS max_id FROM memos";
       const fingerprintParams: Array<string | number> = pairCursor
-        ? [sinceIso, sinceIso, sinceId]
+        ? [sinceIso, sinceId]
         : sinceIso
           ? [sinceIso]
           : [];
@@ -178,43 +188,49 @@ export function registerChangesRoute(app: App, prefix: ApiPrefix, ctx: AppContex
           ),
         );
 
-      // Auth and data are independent reads, and on D1 each is a round trip: run them together.
+      // The retry saw the same failure again: the workspace is readable in a moment, not never.
+      // Only a storage refusal becomes `503`; a bug in the route still surfaces as a `500`.
+      const answerStorageFailure = (error: unknown): Response => {
+        console.error(
+          "changes_read_failed",
+          error instanceof Error ? `${error.name}: ${error.message}` : String(error),
+        );
+        if (!isTransientStorageError(error)) throw error;
+        return c.text(errText("storage_unavailable", 503).body, 503, { "Retry-After": "2" });
+      };
+
+      // The token is checked before any row is read. Running the two together was faster on a
+      // warm isolate, but it turned a missing credential into a `503`: the data read failed first
+      // and the caller never heard that it was simply not authenticated.
+      let authErr: Response | null;
+      try {
+        authErr = await withStorageRetry(() => authenticate(c, false));
+      } catch (error) {
+        return answerStorageFailure(error);
+      }
+      if (authErr) return authErr;
+
       // A conditional poll asks only for the fingerprint first; a match answers 304 without ever
       // reading a row.
       const want304 = Boolean(ifNoneMatch);
       let fingerprint: { n: number; max_updated: string | null; max_id?: string | null } | null = null;
       let rows: Array<Record<string, unknown>> | null = null;
-      let authErr: Response | null;
       try {
         if (want304) {
-          [authErr, fingerprint] = await Promise.all([
-            withStorageRetry(() => authenticate(c, false)),
-            readFingerprint(),
-          ]);
+          fingerprint = await readFingerprint();
         } else {
-          // A plain GET pays no extra wall time for its validator: all three statements are
-          // in flight together, and the aggregate is the cheapest of them.
-          const [a, fp, r] = await Promise.all([
-            withStorageRetry(() => authenticate(c, false)),
-            readFingerprint(),
-            readRows(),
-          ]);
-          authErr = a;
+          // A plain GET pays no extra wall time for its validator: both statements are in flight
+          // together, and the aggregate is the cheapest of them.
+          const [fp, r] = await Promise.all([readFingerprint(), readRows()]);
           fingerprint = fp;
           rows = r;
         }
       } catch (error) {
-        // The retry saw the same failure again: the workspace is readable in a moment, not never.
-        console.error(
-          "changes_read_failed",
-          error instanceof Error ? `${error.name}: ${error.message}` : String(error),
-        );
-        return c.text(errText("storage_unavailable", 503).body, 503, { "Retry-After": "2" });
+        return answerStorageFailure(error);
       }
-      if (authErr) return authErr;
 
       const etagFor = (n: number | null, maxUpdated: string | null) =>
-        `W/"chg-${fields}-${limit}-${sinceIso || "all"}-${n ?? 0}-${maxUpdated ?? "none"}"`.replace(/\s+/g, "_");
+        `W/"chg-${fields}-${limit}-${sinceIso || "all"}-${sinceId || "head"}-${n ?? 0}-${maxUpdated ?? "none"}"`.replace(/\s+/g, "_");
       const fingerprintEtag = etagFor(fingerprint?.n ?? null, fingerprint?.max_updated ?? null);
       if (want304 && fingerprint && matchesEtag(ifNoneMatch, fingerprintEtag)) {
         return c.body(null, 304, { ETag: fingerprintEtag, "Cache-Control": "private, no-cache" });
@@ -224,11 +240,7 @@ export function registerChangesRoute(app: App, prefix: ApiPrefix, ctx: AppContex
         try {
           rows = await readRows();
         } catch (error) {
-          console.error(
-            "changes_read_failed",
-            error instanceof Error ? `${error.name}: ${error.message}` : String(error),
-          );
-          return c.text(errText("storage_unavailable", 503).body, 503, { "Retry-After": "2" });
+          return answerStorageFailure(error);
         }
         // A write may have landed between the two reads: the fingerprint read again keeps the
         // ETag honest for the rows that were actually returned.
@@ -239,7 +251,14 @@ export function registerChangesRoute(app: App, prefix: ApiPrefix, ctx: AppContex
       }
       const hasMore = rows.length > limit;
       const page = hasMore ? rows.slice(0, limit) : rows;
-      const humans = await actorSet();
+      // Who counts as a human is a storage read too: inside the retry, and answered `503` when
+      // the database keeps refusing, instead of escaping as an unhandled `500` from here.
+      let humans: Set<string>;
+      try {
+        humans = await withStorageRetry(() => actorSet());
+      } catch (error) {
+        return answerStorageFailure(error);
+      }
       const items: Array<Record<string, unknown>> = [];
       const deleted: string[] = [];
       for (const row of page) {
@@ -306,7 +325,6 @@ export function registerEventStreamRoutes(app: App, prefix: ApiPrefix, ctx: AppC
         initialCursor: { updatedAt: new Date().toISOString(), id: "" },
         fetch: async (cursor: PollCursor) => {
           const rows = await deps.storage.query<CursorRow>(cursorPageQuery(), [
-            cursor.updatedAt,
             cursor.updatedAt,
             cursor.id,
             SSE_POLL_LIMIT,

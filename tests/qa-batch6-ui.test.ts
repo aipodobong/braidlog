@@ -78,9 +78,45 @@ describe("Batch 6 — saving a note feels instant", () => {
     // The saved body is painted from the PUT answer, not from a second read of the note.
     expect(save).toContain("cache.setDetail(detail.id, savedDetail)");
     expect(save).toContain("setDetail((current) =>");
-    expect(save).toContain("void loadList(search)");
+    expect(save).toContain("void loadList(searchTermRef.current)");
     // The two serial round trips that made the button feel stuck are gone.
     expect(save).not.toContain("await openDetail(");
     expect(save).not.toContain("await loadList(");
+  });
+});
+
+describe("Batch 6 follow-up — the second QA pass", () => {
+  it("hardens the paint references and fails closed without a DOM", () => {
+    const block = read("../web/src/lib/svg-block.tsx");
+    for (const attr of ["fill", "stroke", "filter", "clip-path", "mask", "marker-start", "marker-mid", "marker-end", "cursor"]) {
+      expect(block, attr).toContain(`"${attr}"`);
+    }
+    // A CSS comment, a backslash escape and an image-set() are decoded before the rules run.
+    expect(block).toContain("decodeCssEscapes");
+    expect(block).toContain("image-set");
+    // No DOM means no inspection, so the markup is refused instead of passed through.
+    expect(block).toContain('if (typeof document === "undefined") return "";');
+    // The shadow host hardens as well, so a caller-built markup (D2) takes the same rule.
+    expect(block).toContain("canvas.innerHTML = hardenSvgMarkup(markup);");
+  });
+
+  it("saves once per press and closes only the editor of the note on screen", () => {
+    const workspace = read("../web/src/hooks/useWorkspace.ts");
+    expect(workspace).toContain("if (editSavingRef.current) return;");
+    const start = workspace.indexOf("const handleSaveEdit = async () => {");
+    const end = workspace.indexOf("const reloadLatestEdit", start);
+    const save = workspace.slice(start, end);
+    const guard = save.indexOf("if (openNoteIdRef.current === detail.id) {");
+    expect(guard).toBeGreaterThan(-1);
+    // `setEditing(false)` only inside the guard: a late save must not shut the next note's editor.
+    expect(save.indexOf("setEditing(false)")).toBeGreaterThan(guard);
+  });
+
+  it("reloads the list with the search term that is on screen now", () => {
+    const workspace = read("../web/src/hooks/useWorkspace.ts");
+    expect(workspace).toContain("const searchTermRef = useRef(search);");
+    expect(workspace).toContain("q = searchTermRef.current,");
+    // No call site hands `loadList` the term of the render that created the callback.
+    expect(workspace).not.toMatch(/\bloadList\(search(?!TermRef\.current)/);
   });
 });

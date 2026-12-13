@@ -13,8 +13,8 @@ export function registerDiscoveryRoutes(app: App): void {
       "- MCP JSON-RPC 2.0: POST /api/v1/mcp",
       "- Cheap search: GET /api/v1/query?q=<keyword>&limit=5 (L0 summaries)",
       "- Compact wire format: GET /api/v1/query?q=<keyword>&format=toon (also works for list mode without q)",
-      "- Layered read: GET /api/v1/pages/<id>?view=summary|outline|full (ETag/304; a unique short id prefix works)",
-      "- Change feed: GET /api/v1/changes?since=<iso>&since_id=<id> (weak ETag / 304, 50 lean rows, ?fields=full for L0 summaries)",
+      "- Layered read: GET /api/v1/pages/<id>?view=summary|outline|full (ETag/304; any unique short id prefix of 4–35 hex characters works, hyphens optional)",
+      "- Change feed: GET /api/v1/changes?since=<iso>&since_id=<id> — send both: `since` alone misses rows written in the same millisecond at a page boundary, `since_id` (the `next_since_id` you were given) makes the cursor `(updated_at, id) > (since, since_id)`. 50 lean rows + `has_more`/`next_since`/`next_since_id`, `?fields=full`, `?limit=` to 500, weak `ETag` over the cursor → `304`, transient D1 refusal → retried, then `503 ERR|storage_unavailable` + `Retry-After`",
       "- Incremental diff: GET /api/v1/pages/<id>?since_version=<N> (changed_blocks only)",
       "- Keyset paging: GET /api/v1/query?cursor=<updated_at>|<id> (list mode, returns next_cursor)",
       "- Wikilink graph: [[Title]] mentions auto-sync `wikilink` edges (read GET /api/v1/graph/<id>)",
@@ -106,11 +106,52 @@ export function registerDiscoveryRoutes(app: App): void {
           responses: { "200": { description: "Query results" } },
         },
       },
+      "/api/v1/changes": {
+        get: {
+          summary: "Change feed for a mirror: lean rows after a cursor, a weak ETag over the answer (304 on If-None-Match), and 503 + Retry-After for a transient D1 refusal",
+          parameters: [
+            {
+              name: "since",
+              in: "query",
+              required: false,
+              description: "ISO timestamp (or epoch milliseconds) of the last row you saw; omit for the first page. `since` alone compares `updated_at > ?`, so rows written in the same millisecond as the boundary are missed — send `since_id` too",
+              schema: { type: "string" },
+            },
+            {
+              name: "since_id",
+              in: "query",
+              required: false,
+              description: "The `next_since_id` your last page returned. With `since` it makes the cursor the pair `(updated_at, id) > (since, since_id)`, which is the same-millisecond-safe boundary; `since_id` without `since` is ignored",
+              schema: { type: "string" },
+            },
+            { name: "limit", in: "query", required: false, schema: { type: "integer", minimum: 1, maximum: 500 } },
+            {
+              name: "fields",
+              in: "query",
+              required: false,
+              description: "`lean` (default): id, title, tags, version, last_actor, updated_at, folder, pinned, status. `full` adds `summary_l0`, `created_at` and `deleted_at`",
+              schema: { type: "string", enum: ["lean", "full"] },
+            },
+          ],
+          responses: {
+            "200": { description: "`items`, `deleted`, `has_more`, `next_since`, `next_since_id`, plus a weak `ETag`" },
+            "304": { description: "Nothing changed since the `If-None-Match` ETag" },
+            "401": { description: "ERR|unauthorized — checked before any row is read" },
+            "503": { description: "ERR|storage_unavailable with `Retry-After` (a transient D1 refusal that survived the retry)" },
+          },
+        },
+      },
       "/api/v1/pages/{id}": {
         get: {
           summary: "Read note (ETag/304, view=summary|outline|full, `tags` included, ?since_version=<N> incremental block diff)",
           parameters: [
-            { name: "id", in: "path", required: true, schema: { type: "string" } },
+            {
+              name: "id",
+              in: "path",
+              required: true,
+              description: "A full UUID, or a unique prefix of it of 4–35 hex characters (`a897fccc`, `a897fccc-487f`, `a897fccc487f`); an ambiguous prefix answers 404",
+              schema: { type: "string" },
+            },
             { name: "view", in: "query", required: false, schema: { type: "string", enum: ["summary", "outline", "full"] } },
             {
               name: "since_version",

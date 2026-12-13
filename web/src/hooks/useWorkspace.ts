@@ -187,6 +187,18 @@ export function useWorkspace() {
   // #16: which note the pane is actually showing. An async answer (history, reload-latest) that
   // comes back after the user moved to another note is discarded instead of repainting that note.
   const openNoteIdRef = useRef<string | null>(null);
+  // The search term the screen is on, readable from a callback that was created in an earlier
+  // render: a save that answered 300 ms later used to reload the list with the term that was on
+  // screen when the button was pressed, not the one the reader has since typed.
+  const searchTermRef = useRef(search);
+  // Kept in an effect rather than assigned during render: a render React throws away must not
+  // leave the ref pointing at a term the screen never showed.
+  useEffect(() => {
+    searchTermRef.current = search;
+  }, [search]);
+  // One PUT per press: a double tap used to send the same save twice, and the second one raced
+  // the version the first one had already written.
+  const editSavingRef = useRef(false);
   // The session's note cache (bodies, discussion, prefetch, 304 revalidation). It also drops
   // everything when the credential changes, because a different reader is a different session.
   const cache = useNoteCache(token);
@@ -545,7 +557,7 @@ export function useWorkspace() {
     (a.insight_version ?? null) === (b.insight_version ?? null);
 
   const loadList = async (
-    q = search,
+    q = searchTermRef.current,
     opts?: { scope?: ViewScope; folder?: string | null; actor?: string | null; tag?: string | null },
   ) => {
     // Any list the reader navigates to replaces the viewer-test page.
@@ -1091,7 +1103,7 @@ export function useWorkspace() {
       }
       showToast(t("folder.renamed"));
       // The open list was filtered by the old path (or holds notes that just moved): read it again.
-      await loadList(search);
+      await loadList(searchTermRef.current);
       void loadFolders();
       if (folderFilter === from || (folderFilter && folderFilter.startsWith(`${from}/`))) {
         const next = folderFilter.replace(from, to);
@@ -1116,7 +1128,7 @@ export function useWorkspace() {
         return false;
       }
       showToast(t("folder.deleted"));
-      await loadList(search);
+      await loadList(searchTermRef.current);
       void loadFolders();
       if (folderFilter && (folderFilter === path || folderFilter.startsWith(`${path}/`))) {
         setFolderFilter(null);
@@ -1143,7 +1155,7 @@ export function useWorkspace() {
         return false;
       }
       showToast(t("folder.movedUncategorized"));
-      await loadList(search);
+      await loadList(searchTermRef.current);
       void loadFolders();
       if (folderFilter === "") {
         selectFolder(target);
@@ -1200,7 +1212,7 @@ export function useWorkspace() {
       }));
       showToast(folder ? t("drag.moved") : t("drag.movedRoot"));
       if (detail?.id === id) await openDetail(id);
-      await loadList(search);
+      await loadList(searchTermRef.current);
       void loadFolders();
     } catch {
       showToast(t("drag.failed"));
@@ -1220,7 +1232,7 @@ export function useWorkspace() {
       cache.forgetDetail(id);
       cache.forgetComments(id);
       if (detail?.id === id) closeDetail();
-      await loadList(search);
+      await loadList(searchTermRef.current);
       void loadFolders();
     } catch {
       showToast(t("drag.failed"));
@@ -1883,9 +1895,12 @@ export function useWorkspace() {
   };
 
   const handleSaveEdit = async () => {
+    // A second press while the first write is still on the wire is not a second save.
+    if (editSavingRef.current) return;
     // Read once, at the press: the textarea is no longer React state at this level.
     const body = getDraftText("edit");
     if (!detail || !body.trim() || demoMode) return;
+    editSavingRef.current = true;
     setEditSaving(true);
     setEditError(null);
     try {
@@ -1915,10 +1930,12 @@ export function useWorkspace() {
           updated_at: saved.updated_at ?? new Date().toISOString(),
         };
         cache.setDetail(detail.id, savedDetail);
-        setEditing(false);
         // The press feels instant: the read view paints the text that was just accepted (and the
         // version the server answered), so nothing waits for a re-read of the note it already has.
+        // Leaving the editor is part of that answer, so it only happens for the note on screen: a
+        // save that came back after the reader moved on must not close the editor they just opened.
         if (openNoteIdRef.current === detail.id) {
+          setEditing(false);
           setDetail((current) => (current && current.id === detail.id ? { ...current, ...savedDetail } : current));
           setDetailBodyPending(false);
           setDetailPreview(null);
@@ -1928,7 +1945,7 @@ export function useWorkspace() {
         // to re-open the note and then reload the list, back to back — two serial round trips on
         // the save button, while the note on screen was already correct. The detail is not
         // re-opened now: a re-read would close an editor the reader had already opened again.
-        void loadList(search);
+        void loadList(searchTermRef.current);
       } else if (res.status === 409) {
         // Optimistic lock lost: someone edited (or moved) this note first. Keep the draft and
         // pull the winning version in, so the difference is on screen next to the choice.
@@ -1949,6 +1966,7 @@ export function useWorkspace() {
     } catch {
       setEditError(t("note.editFailed"));
     } finally {
+      editSavingRef.current = false;
       setEditSaving(false);
     }
   };
@@ -2061,7 +2079,7 @@ export function useWorkspace() {
     const nextScope: ViewScope = scope === "activity" || scope === "graph" ? "all" : scope;
     if (nextScope !== scope) setScope(nextScope);
     // The filter is re-run on the server, so it applies to every matching note, not just this page.
-    void loadList(search, { scope: nextScope, tag: next });
+    void loadList(searchTermRef.current, { scope: nextScope, tag: next });
   };
 
   // --- Organisation views: every switch reloads the list with its own scope -------------
@@ -2081,7 +2099,7 @@ export function useWorkspace() {
       // The graph screen fetches the whole workspace itself; the note list stays as it was.
       return;
     }
-    void loadList(search, { scope: next, tag: null });
+    void loadList(searchTermRef.current, { scope: next, tag: null });
   };
 
   const selectFolder = (folder: string | null) => {
@@ -2090,7 +2108,7 @@ export function useWorkspace() {
     setFolderFilter(folder);
     setScope("all");
     setTagFilter(null);
-    void loadList(search, { scope: "all", folder, tag: null });
+    void loadList(searchTermRef.current, { scope: "all", folder, tag: null });
   };
 
   const selectActor = (actor: string | null) => {
@@ -2102,7 +2120,7 @@ export function useWorkspace() {
     // and nothing on screen (state-transition audit, 2026-12-09). Come back to the list.
     const nextScope: ViewScope = scope === "activity" || scope === "graph" ? "all" : scope;
     if (nextScope !== scope) setScope(nextScope);
-    void loadList(search, { scope: nextScope, actor });
+    void loadList(searchTermRef.current, { scope: nextScope, actor });
   };
 
   const toggleFolderCollapse = (path: string) => {
@@ -2147,7 +2165,7 @@ export function useWorkspace() {
         updated_at: saved.updated_at ?? prev.updated_at,
       }));
       if (openNoteIdRef.current === targetId) await openDetail(targetId);
-      await loadList(search);
+      await loadList(searchTermRef.current);
     } catch {
       showToast(t("error.actionFailed"));
     } finally {
@@ -2194,7 +2212,7 @@ export function useWorkspace() {
           updated_at: saved.updated_at ?? new Date().toISOString(),
         }));
         if (openNoteIdRef.current === targetId) await openDetail(targetId);
-        await loadList(search);
+        await loadList(searchTermRef.current);
       } else if (res.status === 409) {
         showToast(t("note.editConflict"));
       } else {
@@ -2385,7 +2403,7 @@ export function useWorkspace() {
       });
       if (res.ok) {
         setDraft("");
-        await loadList(search);
+        await loadList(searchTermRef.current);
       } else {
         // A silent failure left the draft looking saved-but-lost; say what happened (M9).
         showToast(statusMessage(res.status));
@@ -2415,7 +2433,7 @@ export function useWorkspace() {
       }));
       cache.forgetComments(targetId);
       closeDetail();
-      await loadList(search);
+      await loadList(searchTermRef.current);
       // A soft delete is reversible for as long as the toast lives: offer the way back instead
       // of making the reader open the trash dialog to undo a mis-tap.
       showToast(t("note.trashed"), { label: t("note.undo"), run: () => void restoreTrashed(targetId) });
@@ -2566,7 +2584,7 @@ export function useWorkspace() {
       });
       if (res.ok) {
         setImportOpen(false);
-        await loadList(search);
+        await loadList(searchTermRef.current);
         return true;
       }
       showToast(statusMessage(res.status));

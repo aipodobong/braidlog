@@ -1,6 +1,67 @@
 # Braidlog Roadmap
 
-> Last updated: 2026-12-14 (diagram rendering (`svg`/`d2`), change-feed `ETag/304` + lean paging, short-id reads and the instant-save batch — `tsc` 0 errors, web build green, **263/263** checks passing; the ×624 QA sweep record below stays **not applied**)
+> Last updated: 2026-12-14 (the six-agent QA patch: a 9–35 character short id, the SVG hardening
+> network escape closed, the change-feed boundary — auth before the read, the cursor in the `ETag`,
+> a row-value cursor — and the save/search races in the hook. `tsc` 0 errors, web build green,
+> **275/275** checks passing; the ×624 QA sweep record below stays **not applied**)
+
+## Six-agent QA patch — delivered 2026-12-14
+
+`tsc` (server + web) 0 errors, the web build is green, and the suites are **275/275 passing**
+(263 before this patch + 12 new checks: 5 backend, 4 DOM, 3 frontend source contracts). Deployed to
+`braidlog-staging` and verified with live HTTP against the deployed worker.
+
+1. **A short id works past eight characters (하크 P1)** — ✅ `resolveMemoId` used to compare the
+   prefix with the stored column as typed, so only the first 8 characters could ever match; the
+   ninth character of the stored id is a hyphen. The prefix is now re-spelled in the standard UUID
+   positions (`8-4-4-4-12`) after its dashes are dropped (`a897fccc487f` → `a897fccc-487f`), and read
+   as `id >= prefix AND id < prefix || U+FFFF` with a confirming `LIKE prefix%`: one range of the
+   primary key, for 4, 8, 9, 12, 20 and 35 characters alike, with or without hyphens, answering the
+   same `200` and the same `ETag` as the full UUID. An ambiguous prefix is still `404`.
+2. **An SVG note cannot phone home (네온 FAIL)** — ✅ the hardening pass now also cuts the external
+   `url()` of `fill`, `stroke`, `filter`, `clip-path`, `mask`, `marker-start`, `marker-mid`,
+   `marker-end` and `cursor` (a same-document `url(#g)` and a plain colour survive), and it decodes
+   CSS escapes and strips comments before the rules run, so `@im/**/port` and `\75rl(` are caught,
+   with `image-set()` neutralised whole (its quoted URL never says `url()`) and `@font-face`
+   sources killed by the same `url()` rule. Without a `document` it now answers `""` instead of
+   returning the markup unread, and `ShadowSvg` re-hardens what it is handed, so the D2 renderer
+   takes the same path. Pinned by 4 jsdom checks that drive the real functions.
+3. **The change-feed boundaries hold (네온 WARN)** — ✅ authentication is awaited **before** any row
+   is read, so a request without a credential is `401` even while D1 is refusing statements (it
+   used to surface as `503`); `actorSet()` is inside the retry boundary too; only a transient
+   storage error becomes `503` — anything else rethrows as the bug it is; `etagFor` carries
+   `since_id`, so two cursors with an empty page are two different validators; and the cursor is
+   the row value `(updated_at, id) > (?, ?)` in both the feed and the SSE poll, one index range
+   instead of an `OR` the planner has to de-duplicate.
+4. **The save and search races close (네온 WARN)** — ✅ `setEditing(false)` sits inside the
+   `openNoteIdRef` guard, so a save that answers after the reader opened another note no longer
+   shuts that editor; `editSavingRef` refuses a second `PUT` while one is on the wire; and
+   `loadList` reads `searchTermRef.current`, so the list reloads with the term on screen now, not
+   the one captured when the button was pressed.
+5. **Docs** — ✅ the retry wording in `README.md`, `README.ko.md`, `README.ja.md`, `README.zh.md`
+   says "up to three times" (the code's `attempts = 3`), the `ja`/`zh` change-feed sentences were
+   rewritten in native style (no more `预发热态`, no full-width `〜` in a number range), `/llms.txt`
+   names the same-millisecond boundary and the `since_id` rule, and `/api/v1/openapi.json` gained
+   a `/api/v1/changes` path (it had none) plus the short-id form of `{id}`.
+
+**Live on staging** (`braidlog-staging`, deployed 2026-12-14 04:45 KST):
+
+- `/api/v1/pages/` for the note `a897fccc-487f-…` answers **200** with the same
+  `ETag: "v1-2026-12-12T20:12:09.648Z-"` for all of `a897`, `a897fccc`, `a897fccc4`,
+  `a897fccc487f`, `a897fccc487f49c5a863`, the full 32 hex characters, `a897fccc-487f` and
+  `A897FCCC`.
+- `/api/v1/changes` without a credential is **401**; a plain read is 200 in **144 ms / 15,746 B**
+  (43 items), the same call with `If-None-Match` is **304 in 94 ms / 0 B**, two different
+  `since_id`s with an empty page carry different ETags, and the `(updated_at, id)` pair pages
+  rows that share one millisecond.
+- A staging note holding `fill="url(https://evil.example.com/fill)"`, `filter`, `@import`,
+  `\75rl(`, `image-set()` and an `@font-face` source was opened in the real browser (Chrome,
+  390 px-capable session, signed in as a temporary read-only token that was revoked afterwards):
+  the shadow markup came back as `fill="none"`, `filter="none"`, `style="fill: none"`,
+  `@font-face { … src: none }`, with `fill="url(#g)"` kept — and **0 of the page's 30 resource
+  requests** went to `evil.example.com`.
+- The six temporary QA notes (`2b64403a`, `c6ea42aa`, `8e849141`, `30d991f7`, `2bd777b5`,
+  `a09cdaed`) and the probe note were purged with `?hard=true`.
 
 ## Diagram rendering, change-feed `ETag` & instant save — delivered 2026-12-14
 
@@ -8,11 +69,12 @@
 (249 before this batch + 8 backend + 6 frontend source contracts). Deployed to
 `braidlog-staging` and verified live in a real browser.
 
-1. **`GET /api/v1/changes` stops failing intermittently** — ✅ authentication and the data read now
-   run in one `Promise.all`, a statement D1 refuses while a fresh isolate runs its schema DDL
-   (`D1_ERROR` / `database is locked` / a lost connection) is retried up to three times, and a
-   failure that survives the retry answers `503 ERR|storage_unavailable` with `Retry-After: 2`
-   instead of an opaque 41-byte `500`. The actual error is logged as `changes_read_failed`.
+1. **`GET /api/v1/changes` stops failing intermittently** — ✅ authentication is checked before the
+   data read (a missing credential is a `401`, never a `503`), a statement D1 refuses while a fresh
+   isolate runs its schema DDL (`D1_ERROR` / `database is locked` / a lost connection) is retried up
+   to three times, and a failure that survives the retry answers `503 ERR|storage_unavailable` with
+   `Retry-After: 2` instead of an opaque 41-byte `500`. The actual error is logged as
+   `changes_read_failed`.
 2. **The feed is smaller and conditional** — ✅ a weak `ETag` over `(count, MAX(updated_at))` plus
    `If-None-Match` answers `304` with no body; a conditional poll is one parallel
    auth+aggregate round trip. Live on staging: plain read **85,496 B → 15,809 B** (43 items,
@@ -22,9 +84,10 @@
    `created_at`, `?limit=` still goes to 500. `since_id` makes the cursor the `(updated_at, id)`
    pair, so a bulk import that writes one millisecond cannot drop rows at a page boundary.
 3. **A short note id resolves** — ✅ `GET /api/v1/pages/a897fccc` (the 8-char prefix a chat message
-   carries) is looked up once by `LIKE 'a897fccc%'` and served as its full UUID with the same
-   ETag; a full UUID never costs a query, and an ambiguous prefix stays `404 ERR|page_not_found`
-   instead of guessing. Live: `a897fccc` → **200** with `a897fccc-487f-…`.
+   carries) is looked up without a second query and served as its full UUID with the same ETag; a
+   full UUID never costs a query, and an ambiguous prefix stays `404 ERR|page_not_found` instead of
+   guessing. Live: `a897fccc` → **200** with `a897fccc-487f-…` (the 9–35 character forms came with
+   the QA patch above).
 4. **`svg` and `d2` fences render as pictures** — ✅ `DOMPurify` SVG profile
    (`USE_PROFILES: { svg: true, svgFilters: true }`, no `script`/`foreignObject`) →
    `hardenSvgMarkup` (only `#id` references survive; `@import` and non-fragment `url()` are

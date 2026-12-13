@@ -105,6 +105,28 @@ async function versionConflictResponse(
 const FULL_UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 /** A short id as a chat message or a log line shows it: 4–35 hex characters, no dashes. */
 const ID_PREFIX_RE = /^[0-9a-f]{4,35}$/i;
+/** The same id as a caller may retype it: the hyphens of the UUID are optional. */
+const DASHED_ID_PREFIX_RE = /^[0-9a-f-]{4,35}$/i;
+
+/**
+ * Re-spell a short id in the canonical UUID shape (`8-4-4-4-12`).
+ *
+ * The `memos.id` column holds that shape, so an id is a prefix of it only when the hyphens sit
+ * where the column has them. A chat line pastes `a897fccc487f` (9–35 hex characters, no dashes)
+ * or `a897fccc-487f`: compared as typed, `LIKE 'a897fccc487f%'` matched nothing, because the
+ * ninth stored character is a hyphen. Hyphens are dropped and put back in the standard places,
+ * which also keeps the lookup a bounded range over the primary key instead of a pattern the
+ * planner cannot narrow.
+ */
+export function canonicalIdPrefix(digits: string): string {
+  const hex = digits.replace(/-/g, "").toLowerCase();
+  let out = "";
+  for (let i = 0; i < hex.length; i += 1) {
+    if (i === 8 || i === 12 || i === 16 || i === 20) out += "-";
+    out += hex[i];
+  }
+  return out;
+}
 
 /**
  * Resolve a note id a caller wrote in short form.
@@ -114,17 +136,25 @@ const ID_PREFIX_RE = /^[0-9a-f]{4,35}$/i;
  * the 8-character prefix the keyring had copied out of a note body with the full column. A full
  * UUID costs nothing (the regex answers before any query), and only a hex-looking short id asks
  * the database; a prefix that matches two notes stays "not found" rather than guessing which one
- * was meant. The stored ids are lowercase, so the prefix is lowercased before the LIKE.
+ * was meant.
  */
 export async function resolveMemoId(
   storage: AppContext["deps"]["storage"],
   rawId: string,
 ): Promise<{ id: string; ambiguous: boolean }> {
   const id = rawId.trim();
-  if (FULL_UUID.test(id) || !ID_PREFIX_RE.test(id)) return { id, ambiguous: false };
-  const rows = await storage.query<{ id: string }>("SELECT id FROM memos WHERE id LIKE ? LIMIT 2", [
-    `${id.toLowerCase()}%`,
-  ]);
+  if (FULL_UUID.test(id)) return { id: id.toLowerCase(), ambiguous: false };
+  const withoutDashes = id.replace(/-/g, "");
+  // A dashed id still has to look like a UUID prefix: `-` in any other place is not an id.
+  if (!ID_PREFIX_RE.test(withoutDashes)) return { id, ambiguous: false };
+  if (id.includes("-") && !DASHED_ID_PREFIX_RE.test(id)) return { id, ambiguous: false };
+  const canonical = canonicalIdPrefix(withoutDashes);
+  // Two bounds, one range: `id >= 'a897'` and `id < 'a897\uffff'` is exactly "starts with a897"
+  // over the primary-key index, and the LIKE keeps that meaning explicit in the statement.
+  const rows = await storage.query<{ id: string }>(
+    "SELECT id FROM memos WHERE id >= ? AND id < ? AND id LIKE ? LIMIT 2",
+    [canonical, `${canonical}\uffff`, `${canonical}%`],
+  );
   if (rows.length === 1) return { id: String(rows[0].id), ambiguous: false };
   return { id, ambiguous: rows.length > 1 };
 }

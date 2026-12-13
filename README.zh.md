@@ -376,9 +376,9 @@ curl -s -X POST "$BASE/api/v1/files" -H "Authorization: Bearer $TOKEN" -F "file=
 
 ## 图表 · 变更推送 · 保存速度（2026-12-14）
 
-- **`svg` 与 `d2` 代码块会渲染成图。** SVG 先用 DOMPurify 的 SVG 配置净化，再画进 Shadow DOM；`hardenSvgMarkup` 会去掉所有非 `#id` 的 `href`、`src` 与 CSS `url()`，因此打开笔记不会向任何第三方主机发起请求。D2 由浏览器版 WASM（`@d2lang/d2`，MPL-2.0）排版，支持 `d2-elk`、`d2-sketch` 变体，并跟随页面主题（浅色/深色）。引擎是约 6MB 的分块，只在出现 d2 块时通过动态 `import()` 加载，普通笔记不会下载。
-- **`GET /api/v1/changes` 支持 `304`。** 响应带覆盖整个结果的 weak `ETag` 并识别 `If-None-Match`，轮询镜像只需一次轻量聚合查询就能拿到 0 字节正文（预发热态实测 79〜90ms）。普通调用默认返回 **50 行精简数据**，并附 `has_more`、`next_since`、`next_since_id`；`?fields=full` 恢复 L0 摘要与 `created_at`，`?limit=` 最多 500。偶发的 D1 拒绝会重试一次，仍失败则返回 `503 ERR|storage_unavailable` 与 `Retry-After`，不再是含义不明的 `500`。
-- **短 ID 也能打开。** 聊天里出现的 8 位前缀（`a897fccc`）会解析成完整 UUID；命中两篇笔记的前缀不做猜测，仍返回 `404 ERR|page_not_found`。
+- **`svg` 与 `d2` 代码块会渲染成图。** SVG 先用 DOMPurify 的 SVG 配置净化，再画进 Shadow DOM；`hardenSvgMarkup` 会去掉所有非 `#id` 的 `href`、`src` 与 CSS `url()`，因此打开笔记不会向任何第三方主机发起请求。此外还会切断 `fill`、`stroke`、`filter`、`clip-path`、`mask`、`marker-start`、`marker-mid`、`marker-end`、`cursor` 中的外部 `url()`，并把 CSS 注释（`@im/**/port`）和反斜杠转义（`\75rl(`）先解码，再拦住 `image-set()`、`@font-face` 里的 `url()`。没有浏览器 DOM 的地方无法检查，因此不放行而是返回空字符串（fail-closed）；为了让同一规则也覆盖 D2 输出，Shadow 宿主自己再执行一次。D2 由浏览器版 WASM（`@d2lang/d2`，MPL-2.0）排版，支持 `d2-elk`、`d2-sketch` 变体，并跟随页面主题（浅色/深色）。引擎是约 6MB 的分块，只在出现 d2 块时通过动态 `import()` 加载，普通笔记不会下载。
+- **`GET /api/v1/changes` 支持 `304`。** weak `ETag` 覆盖整个结果与游标（`since`、`since_id`），配合 `If-None-Match`，轮询镜像只需一次轻量聚合查询就能拿到 0 字节正文（预缓存命中时实测 79–90ms）。普通调用默认返回 **50 行精简数据**，并附 `has_more`、`next_since`、`next_since_id`；`?fields=full` 恢复 L0 摘要与 `created_at`，`?limit=` 最多 500。偶发的 D1 拒绝**最多重试 3 次**，仍失败则返回 `503 ERR|storage_unavailable` 与 `Retry-After`，不再是含义不明的 `500`。游标比较使用 `(updated_at, id) > (since, since_id)` 元组条件，只扫索引的一个区间；令牌校验在读取之前完成，所以数据库短暂拒绝期间，未认证请求仍返回 `401` 而不是 `503`。
+- **短 ID 也能打开。** 聊天里出现的 `a897fccc` 自不必说，4~35 位的任意前缀、带连字符的 `a897fccc-487f`，都会得到与完整 UUID 相同的 `ETag`。前缀先按 UUID 标准位置（8-4-4-4-12）重新拼接再查询，因此 9 位以上也能走主键索引范围查找。命中两篇笔记的前缀不做猜测，仍返回 `404 ERR|page_not_found`。
 - **保存不再等待。** `PUT` 的响应正文直接重绘画面，按钮显示 *正在保存…*，完成弹出 *已保存* 提示；列表刷新移到后台，保存按钮不必再等两次串行往返。
 
 ## API 速查（v2）
