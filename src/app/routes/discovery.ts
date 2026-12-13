@@ -13,7 +13,8 @@ export function registerDiscoveryRoutes(app: App): void {
       "- MCP JSON-RPC 2.0: POST /api/v1/mcp",
       "- Cheap search: GET /api/v1/query?q=<keyword>&limit=5 (L0 summaries)",
       "- Compact wire format: GET /api/v1/query?q=<keyword>&format=toon (also works for list mode without q)",
-      "- Layered read: GET /api/v1/pages/<id>?view=summary|outline|full (ETag/304)",
+      "- Layered read: GET /api/v1/pages/<id>?view=summary|outline|full (ETag/304; a unique short id prefix works)",
+      "- Change feed: GET /api/v1/changes?since=<iso>&since_id=<id> (weak ETag / 304, 50 lean rows, ?fields=full for L0 summaries)",
       "- Incremental diff: GET /api/v1/pages/<id>?since_version=<N> (changed_blocks only)",
       "- Keyset paging: GET /api/v1/query?cursor=<updated_at>|<id> (list mode, returns next_cursor)",
       "- Wikilink graph: [[Title]] mentions auto-sync `wikilink` edges (read GET /api/v1/graph/<id>)",
@@ -34,6 +35,7 @@ export function registerDiscoveryRoutes(app: App): void {
       "- Token expiry: POST /api/v1/tokens { expires_in_days } · expired -> 401 ERR|token_expired",
       "- Health: GET /api/v1/health",
       "- Skill: skills/braidlog/SKILL.md + scripts/sn.mjs",
+      "- Notes render ```mermaid, ```svg (sanitised in a shadow root, no external fetches) and ```d2 (browser WASM, lazy chunk) fences as diagrams",
       "",
       "Identity comes from the Bearer token only. Errors follow `ERR|<code>`. No credentials in this file.",
     ].join("\n");

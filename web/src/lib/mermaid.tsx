@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from "react";
+import { useDiagramTheme } from "./diagram-theme";
 
 /**
  * Mermaid diagrams inside note bodies (C2).
@@ -27,16 +28,6 @@ function loadMermaid(): Promise<MermaidApi> {
 }
 
 /** The page's own surface decides the diagram theme, not the OS preference. */
-function diagramTheme(): "dark" | "light" {
-  if (typeof document === "undefined") return "light";
-  const raw = getComputedStyle(document.documentElement).getPropertyValue("--bg").trim();
-  const hex = /^#([0-9a-f]{6})$/i.exec(raw);
-  if (!hex) return "light";
-  const n = parseInt(hex[1], 16);
-  const luminance = 0.299 * (n >> 16) + 0.587 * ((n >> 8) & 255) + 0.114 * (n & 255);
-  return luminance < 128 ? "dark" : "light";
-}
-
 function initialize(api: MermaidApi, theme: "dark" | "light") {
   const css = (name: string, fallback: string) =>
     getComputedStyle(document.documentElement).getPropertyValue(name).trim() || fallback;
@@ -62,20 +53,10 @@ const MAX_DIAGRAM_CHARS = 20_000;
 export function MermaidBlock({ code, errorLabel }: { code: string; errorLabel?: string }) {
   const [svg, setSvg] = useState<string | null>(null);
   const [failed, setFailed] = useState(false);
-  const [theme, setTheme] = useState<"dark" | "light">(() => diagramTheme());
+  // A reader who switches theme while a diagram is on screen gets the matching diagram.
+  const theme = useDiagramTheme();
   const mounted = useRef(true);
   const idRef = useRef(`braidlog-mermaid-${++mermaidSeq}`);
-
-  // A reader who switches theme while a diagram is on screen gets the matching diagram.
-  useEffect(() => {
-    if (typeof MutationObserver === "undefined") return;
-    const observer = new MutationObserver(() => {
-      const next = diagramTheme();
-      setTheme((current) => (current === next ? current : next));
-    });
-    observer.observe(document.documentElement, { attributes: true, attributeFilter: ["data-theme"] });
-    return () => observer.disconnect();
-  }, []);
 
   useEffect(() => {
     mounted.current = true;

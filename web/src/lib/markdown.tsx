@@ -4,6 +4,8 @@ import { isTableDelimiterRow, parseInlineLink, splitTableRow } from "./markdown-
 import { isSafeUrl as isSafeMarkdownUrl } from "./safe-url";
 import { isPreviewableDocument } from "./doc-kinds";
 import { MermaidBlock } from "./mermaid";
+import { SvgBlock } from "./svg-block";
+import { D2Block } from "./d2-block";
 import { HtmlSandbox } from "./html-sandbox";
 import { looksLikeHtml } from "./html-sandbox-core";
 
@@ -348,6 +350,9 @@ export function MarkdownView({
   taskLabel,
   externalImageLabel,
   mermaidErrorLabel,
+  svgErrorLabel,
+  d2ErrorLabel,
+  d2LoadingLabel,
   htmlLabels,
   allowInlineDataImages,
   compact,
@@ -366,6 +371,12 @@ export function MarkdownView({
   externalImageLabel?: string;
   /** Localised fallback when a ```mermaid block cannot be rendered. */
   mermaidErrorLabel?: string;
+  /** Localised fallback when a ```svg block cannot be drawn. */
+  svgErrorLabel?: string;
+  /** Localised fallback when a ```d2 block cannot be drawn. */
+  d2ErrorLabel?: string;
+  /** Localised note while the D2 engine chunk loads and lays the diagram out. */
+  d2LoadingLabel?: string;
   /** Labels for the HTML draft preview (`Copy HTML`, `Preview`, …). */
   htmlLabels?: { label: string; copy: string; copied: string; preview: string; source: string };
   /** Comments keep their photos inline as `data:` URIs; the note body never does. */
@@ -478,13 +489,33 @@ export function MarkdownView({
                 {ri(block.text, `q${i}`)}
               </blockquote>
             );
-          case "code":
-            if (block.lang.toLowerCase() === "mermaid") {
+          case "code": {
+            const lang = block.lang.toLowerCase();
+            if (lang === "mermaid") {
               return (
                 <MermaidBlock
                   key={i}
                   code={block.code}
                   errorLabel={mermaidErrorLabel}
+                />
+              );
+            }
+            // A ```svg block is a picture, not source to scroll: sanitised with DOMPurify's SVG
+            // profile and drawn inside a shadow root, with every external reference removed.
+            if (lang === "svg") {
+              return <SvgBlock key={i} markup={block.code} errorLabel={svgErrorLabel} />;
+            }
+            // ```d2 draws a flowchart with D2's browser WASM, lazy-loaded on the first such
+            // block: `d2-elk` picks the ELK layout, `d2-sketch` the hand-drawn style.
+            if (lang === "d2" || lang === "d2-elk" || lang === "d2-sketch") {
+              return (
+                <D2Block
+                  key={i}
+                  code={block.code}
+                  errorLabel={d2ErrorLabel}
+                  loadingLabel={d2LoadingLabel}
+                  layout={lang === "d2-elk" ? "elk" : "dagre"}
+                  sketch={lang === "d2-sketch"}
                 />
               );
             }
@@ -512,6 +543,7 @@ export function MarkdownView({
                 <code>{block.code}</code>
               </pre>
             );
+          }
           case "table":
             return (
               <div key={i} className="my-1 overflow-x-auto rounded-lg border" style={{ borderColor: "var(--border)" }}>

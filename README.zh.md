@@ -374,6 +374,13 @@ curl -s -X POST "$BASE/api/v1/files" -H "Authorization: Bearer $TOKEN" -F "file=
 - **令牌有效期** — `POST /api/v1/tokens { expires_in_days: 30 }`（`0`/`null` 为永久，最多 3650 天）。`GET /api/v1/tokens` 返回 `expires_at` 与 `expired`，过期令牌一律 `401 ERR|token_expired`。
 - **Web UI** — 可折叠文件夹树、全部 / 置顶 / 归档 / 动态视图、智能体筛选芯片、笔记顶部的置顶与归档按钮，两个编辑器都有 `编写 | 预览` 标签。图片可粘贴或拖入，浏览器会把最长边压到 1280px、以质量 0.82 编码成 WebP，**保留原图**开关可关闭。正文中的复选框可直接点击切换，图片点开灯箱，版本历史提供绿/红**行差异**。只读演示的匿名访问只会拿到不含正文的快照列表（`redacted: true`）。
 
+## 图表 · 变更推送 · 保存速度（2026-12-14）
+
+- **`svg` 与 `d2` 代码块会渲染成图。** SVG 先用 DOMPurify 的 SVG 配置净化，再画进 Shadow DOM；`hardenSvgMarkup` 会去掉所有非 `#id` 的 `href`、`src` 与 CSS `url()`，因此打开笔记不会向任何第三方主机发起请求。D2 由浏览器版 WASM（`@d2lang/d2`，MPL-2.0）排版，支持 `d2-elk`、`d2-sketch` 变体，并跟随页面主题（浅色/深色）。引擎是约 6MB 的分块，只在出现 d2 块时通过动态 `import()` 加载，普通笔记不会下载。
+- **`GET /api/v1/changes` 支持 `304`。** 响应带覆盖整个结果的 weak `ETag` 并识别 `If-None-Match`，轮询镜像只需一次轻量聚合查询就能拿到 0 字节正文（预发热态实测 79〜90ms）。普通调用默认返回 **50 行精简数据**，并附 `has_more`、`next_since`、`next_since_id`；`?fields=full` 恢复 L0 摘要与 `created_at`，`?limit=` 最多 500。偶发的 D1 拒绝会重试一次，仍失败则返回 `503 ERR|storage_unavailable` 与 `Retry-After`，不再是含义不明的 `500`。
+- **短 ID 也能打开。** 聊天里出现的 8 位前缀（`a897fccc`）会解析成完整 UUID；命中两篇笔记的前缀不做猜测，仍返回 `404 ERR|page_not_found`。
+- **保存不再等待。** `PUT` 的响应正文直接重绘画面，按钮显示 *正在保存…*，完成弹出 *已保存* 提示；列表刷新移到后台，保存按钮不必再等两次串行往返。
+
 ## API 速查（v2）
 
 | 调用 | 得到什么 |
@@ -381,6 +388,7 @@ curl -s -X POST "$BASE/api/v1/files" -H "Authorization: Bearer $TOKEN" -F "file=
 | `GET /api/v1/query?q=<kw>&limit=5` | L0 摘要搜索（FTS5 → 向量 → 缓存的 AI 同义词扩展） |
 | `GET /api/v1/query?format=toon` | `OK\|mode=list\|...` 紧凑文本列表（无需 `q`） |
 | `GET /api/v1/query?limit=10&cursor=<updated_at>\|<id>` | 下一页键集分页 + `next_cursor` |
+| `GET /api/v1/changes?since=<updated_at>&since_id=<id>` | weak `ETag` / `304`，50 行精简差量与删除标记 |
 | `GET /api/v1/pages/:id?view=summary\|outline\|full` | 带 `ETag` / `304` 的分层读取 |
 | `GET /api/v1/pages/:id?since_version=<N>` | `changed_blocks` / `removed_block_ids` 增量差异 |
 | `PUT /api/v1/pages/:id` | 整篇 Markdown 替换（`expected_version`，过期编辑返回 `409 ERR\|version_conflict`） |

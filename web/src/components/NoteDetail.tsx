@@ -40,6 +40,13 @@ const HTML_LABELS = (t: ReturnType<typeof createTranslator>) => ({
   source: t("html.source"),
 });
 
+/** The diagram fallbacks every body surface shares: svg, d2, and the d2 engine's loading note. */
+const DIAGRAM_LABELS = (t: ReturnType<typeof createTranslator>) => ({
+  svgErrorLabel: t("diagram.svgError"),
+  d2ErrorLabel: t("diagram.d2Error"),
+  d2LoadingLabel: t("diagram.d2Loading"),
+});
+
 export type EditConflict = {
   draft: string;
   latest: string;
@@ -550,6 +557,7 @@ export function NoteDetail({
                           onWikiClick={handleWikiClick}
                           externalImageLabel={t("image.loadExternal")}
                           htmlLabels={HTML_LABELS(t)}
+                          {...DIAGRAM_LABELS(t)}
                         />
                         {insightUpdatedAt && (
                           <p className="mt-1 text-[11px]" style={{ color: "var(--muted)" }}>
@@ -747,6 +755,7 @@ export function NoteDetail({
                             onImageClick={(src, alt) => setLightbox({ src, alt })}
                             externalImageLabel={t("image.loadExternal")}
                             htmlLabels={HTML_LABELS(t)}
+                            {...DIAGRAM_LABELS(t)}
                           />
                         ) : (
                           <span className="text-xs" style={{ color: "var(--muted)" }}>
@@ -786,10 +795,11 @@ export function NoteDetail({
                           disabled={editSaving || !editDraft.trim() || editConflict !== null}
                           onClick={() => void handleSaveEdit()}
                           title={editConflict ? t("note.conflictHint") : undefined}
+                          aria-busy={editSaving}
                           className="stitch-btn h-8 px-3.5 text-xs text-white disabled:opacity-45"
                           style={{ backgroundColor: "var(--accent)" }}
                         >
-                          {t("note.editSave")}
+                          {editSaving ? t("note.editSaving") : t("note.editSave")}
                         </button>
                       </div>
                     </div>
@@ -823,6 +833,7 @@ export function NoteDetail({
                       externalImageLabel={t("image.loadExternal")}
                       mermaidErrorLabel={t("mermaid.error")}
                       htmlLabels={HTML_LABELS(t)}
+                      {...DIAGRAM_LABELS(t)}
                     />
                   </div>
                 )}
@@ -974,6 +985,7 @@ export function PublicNotePage({ token, t }: { token: string; t: ReturnType<type
               externalImageLabel={t("image.loadExternal")}
               mermaidErrorLabel={t("mermaid.error")}
               htmlLabels={HTML_LABELS(t)}
+              {...DIAGRAM_LABELS(t)}
             />
             {note.tags.length > 0 && (
               <div className="mt-4 flex flex-wrap gap-1.5 border-t pt-3 text-[12px]" style={{ borderColor: "var(--border)", color: "var(--muted)" }}>

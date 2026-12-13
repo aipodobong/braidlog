@@ -1,6 +1,46 @@
 # Braidlog Roadmap
 
-> Last updated: 2026-12-12 (Public Blog Mode Batch 2 + UI/UX Batch 1 + the ×624 QA sweep — `main` `5b8ff6a`, `tsc` 0 errors, web build green, **210/210** checks passing; the QA patches are recorded below and **not applied**)
+> Last updated: 2026-12-14 (diagram rendering (`svg`/`d2`), change-feed `ETag/304` + lean paging, short-id reads and the instant-save batch — `tsc` 0 errors, web build green, **263/263** checks passing; the ×624 QA sweep record below stays **not applied**)
+
+## Diagram rendering, change-feed `ETag` & instant save — delivered 2026-12-14
+
+`tsc` (server + web) 0 errors, the web build is green, and the suites are **263/263 passing**
+(249 before this batch + 8 backend + 6 frontend source contracts). Deployed to
+`braidlog-staging` and verified live in a real browser.
+
+1. **`GET /api/v1/changes` stops failing intermittently** — ✅ authentication and the data read now
+   run in one `Promise.all`, a statement D1 refuses while a fresh isolate runs its schema DDL
+   (`D1_ERROR` / `database is locked` / a lost connection) is retried up to three times, and a
+   failure that survives the retry answers `503 ERR|storage_unavailable` with `Retry-After: 2`
+   instead of an opaque 41-byte `500`. The actual error is logged as `changes_read_failed`.
+2. **The feed is smaller and conditional** — ✅ a weak `ETag` over `(count, MAX(updated_at))` plus
+   `If-None-Match` answers `304` with no body; a conditional poll is one parallel
+   auth+aggregate round trip. Live on staging: plain read **85,496 B → 15,809 B** (43 items,
+   81.5 % smaller), 304 **0 B in 79–90 ms** warm. The default page is **50 lean rows**
+   (`id, title, tags_json, version, last_actor, updated_at, folder, pinned, status`) with
+   `has_more` / `next_since` / `next_since_id`; `?fields=full` restores `summary_l0` +
+   `created_at`, `?limit=` still goes to 500. `since_id` makes the cursor the `(updated_at, id)`
+   pair, so a bulk import that writes one millisecond cannot drop rows at a page boundary.
+3. **A short note id resolves** — ✅ `GET /api/v1/pages/a897fccc` (the 8-char prefix a chat message
+   carries) is looked up once by `LIKE 'a897fccc%'` and served as its full UUID with the same
+   ETag; a full UUID never costs a query, and an ambiguous prefix stays `404 ERR|page_not_found`
+   instead of guessing. Live: `a897fccc` → **200** with `a897fccc-487f-…`.
+4. **`svg` and `d2` fences render as pictures** — ✅ `DOMPurify` SVG profile
+   (`USE_PROFILES: { svg: true, svgFilters: true }`, no `script`/`foreignObject`) →
+   `hardenSvgMarkup` (only `#id` references survive; `@import` and non-fragment `url()` are
+   stripped) → Shadow DOM host (`web/src/lib/svg-block.tsx`). `d2` renders through
+   `@d2lang/d2` 0.4.0 (MPL-2.0) behind a dynamic `import()` — a 5.98 MB lazy chunk that no note
+   without a d2 block downloads — with `d2-elk` / `d2-sketch` variants and theme 200 in dark mode.
+   Verified on staging: SVG in its shadow root, D2 drawing `배포 파이프라인` (title, 3 nodes, the
+   dashed `change feed` edge) under the page CSP (`worker-src blob:`, `wasm-unsafe-eval`).
+5. **Saving a note feels instant** — ✅ `handleSaveEdit` paints the `PUT` answer
+   (`cache.setDetail` + `setDetail`) instead of re-reading the note, shows `저장 중...` on the
+   button (`aria-busy`) and a `저장되었어요` toast, and refreshes the list in the background
+   (`void loadList(search)`) — the two serial `await openDetail` / `await loadList` round trips are
+   gone. Verified live: save → toast + `v1 → v2` in the same frame.
+6. **Docs** — ✅ `README.md`, `README.ko.md`, `README.ja.md`, `README.zh.md` each carry a native
+   section for this batch plus the `/changes` API row, and `/llms.txt` (generated in
+   `src/app/routes/discovery.ts`) names the new feed behaviour, short ids and diagram fences.
 
 ## QA sweep ×624, E2E click-through & the patch queue — recorded 2026-12-12 (nothing applied)
 

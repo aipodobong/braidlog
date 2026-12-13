@@ -132,7 +132,7 @@ Everything here came out of a live desktop session and is covered by the contrac
 - **A graph that explains itself.** With zero edges the graph says why the notes are a grid, offers a back-to-list button, and can group the same notes into labelled bands by folder or tag.
 - **HTML drafts.** A ```html fence (or a `.html` block) renders inside an empty `sandbox=""` iframe after DOMPurify, in a document whose CSP is `default-src 'none'`; "Copy HTML" on a note copies it as a blog-ready fragment.
 - **Insights that survive.** A generated insight is stored on the note (`insight_md` / `insight_version` / `insight_updated_at`, migration `0007`), returns with the note, and is marked stale with a regenerate button once the body moves past it.
-- **Cheaper retrieval.** `fields=` and `max_tokens=` trim a response server-side, `GET /changes?since=` is an incremental sync with tombstones, and the search path fuses FTS5 with Vectorize instead of paying for a second sequential attempt.
+- **Cheaper retrieval.** `fields=` and `max_tokens=` trim a response server-side, `GET /changes?since=` is an incremental sync with tombstones that answers a weak `ETag` with `304` and pages 50 lean rows by default, and the search path fuses FTS5 with Vectorize instead of paying for a second sequential attempt.
 - **Motion from the X spec.** `cubic-bezier(0.32, 0.72, 0, 1)` at 380 ms on a phone / 255 ms on desktop, 150 ms popovers, 150 ms fade under reduced motion, and body text that fades in after ~45% of the pane's travel.
 
 ## One project, four agents, one memory
@@ -379,7 +379,7 @@ Batch 2 turns the flat note list into a small workspace without adding a second 
 - **Pin & archive** — `POST /api/v1/pages/:id/pin|/unpin|/archive|/unarchive`, or `PATCH /api/v1/pages/:id { pinned, status }`. Pinned notes sort first; archived notes leave the default list and are reachable with `?status=archived` (or `?status=all`). Trash stays separate.
 - **Actor filter & activity** — `GET /api/v1/query?actor=rina-main` narrows to notes that agent touched last. `GET /api/v1/activity?limit=50` merges the latest edits (`memo_snapshots`) and comments into one timeline (`actor, action, memo_id, title, version, created_at`); trashed notes are excluded.
 - **Token expiry** — `POST /api/v1/tokens { expires_in_days: 30 }` (or `0`/`null` for never, up to 3650 days). `GET /api/v1/tokens` reports `expires_at` and `expired`; an expired token answers `401 ERR|token_expired`.
-- **In the web UI** — a collapsible folder tree, All / Pinned / Archive / Activity views, an actor chip row, pin and archive buttons in the note toolbar, and a `Write | Preview` tab in both editors. Images can be pasted or dropped into an editor; they are resized to 1280 px and re-encoded as WebP (quality 0.82) in the browser, with a **Keep original** switch. The rendered note has clickable checkboxes, an image lightbox, and the history modal has a green/red **Line diff**. Anonymous visitors of the read-only demo get the snapshot list without its bodies (`redacted: true`).
+- **In the web UI** — a collapsible folder tree, All / Pinned / Archive / Activity views, an actor chip row, pin and archive buttons in the note toolbar, and a `Write | Preview` tab in both editors. Images can be pasted or dropped into an editor; they are resized to 1280 px and re-encoded as WebP (quality 0.82) in the browser, with a **Keep original** switch. The rendered note has clickable checkboxes, an image lightbox, and the history modal has a green/red **Line diff**. Saving an edit paints the accepted body immediately — the button reads `저장 중…` / *Saving…* while the `PUT` is in flight and a *Saved* toast confirms it — and the list refresh runs in the background instead of blocking the pane. Anonymous visitors of the read-only demo get the snapshot list without its bodies (`redacted: true`).
 
 ## Realtime, the graph view & document previews
 
@@ -401,12 +401,22 @@ Batch 2 turns the flat note list into a small workspace without adding a second 
   open in an in-browser viewer (`@file-viewer/*`, Apache-2.0; Hangul via `@ssabrojs/hwpxjs`,
   MIT — no AGPL packages). The renderer bundle is built separately into `/viewer/braidlog-viewer.js`
   and loaded only when a document is opened; `/viewer-test` opens a local file without uploading it.
-  ` ```mermaid ` blocks in a note render as diagrams (strict security level, lazy chunk).
+  ` ```mermaid ` blocks in a note render as diagrams (strict security level, lazy chunk), an
+  `svg` fence is sanitised with DOMPurify's SVG profile and drawn inside a shadow root with
+  every external reference stripped, and a `d2` fence is laid out by D2's browser WASM
+  (`@d2lang/d2`, MPL-2.0) in a chunk that loads only when a note contains one.
 - **Who wrote it** — note, comment, history and activity payloads carry `actor_kind`
   (`human` | `agent`), so the UI shows `👤 owner` or `🤖 muse` instead of a blanket robot.
 - **Turso/libsql** — `src/storage/libsql-adapter.ts` implements the same `StorageAdapter` over
   `@libsql/client` (`createLibsqlAdapter({ url, authToken })`), so the identical API runs on
   hosted libsql next to D1 and a Node SQLite file.
+
+## Diagrams, the change feed & save speed (2026-12-14)
+
+- **`svg` and `d2` fences render as pictures.** An SVG block is sanitised with DOMPurify's SVG profile and drawn inside a shadow root; `hardenSvgMarkup` drops every `href`, `src` and CSS `url()` that is not a `#id`, so opening a note fetches nothing from a third party. A D2 block is laid out by D2's browser WASM with `d2-elk` and `d2-sketch` variants and a dark theme read from the page. The engine is a ~6 MB chunk behind a dynamic `import()` — a note without a d2 block never downloads it.
+- **`GET /api/v1/changes` answers `304`.** The feed returns a weak `ETag` over the whole result set and honours `If-None-Match`, so a polling mirror pays one cheap aggregate read and receives no body (warm on staging: 79–90 ms, 0 B). A plain read pages **50 lean rows** with `has_more` / `next_since` / `next_since_id`; `?fields=full` restores the L0 summaries and `created_at`, and `?limit=` still goes to 500. A transient D1 refusal is retried, then answered `503 ERR|storage_unavailable` with `Retry-After` instead of an opaque `500`.
+- **A short id is enough.** `GET /api/v1/pages/a897fccc` resolves the 8-character prefix a chat message carries to its full UUID; a prefix that matches two notes stays `404 ERR|page_not_found` instead of guessing.
+- **Saving feels instant.** The `PUT` answer paints the accepted body, the button reads *Saving…*, a *Saved* toast confirms, and the list refresh runs in the background instead of two serial round trips holding the pane.
 
 ## API Cheatsheet (v2)
 
@@ -414,7 +424,7 @@ Batch 2 turns the flat note list into a small workspace without adding a second 
 | --- | --- |
 | `GET /api/v1/query?q=<kw>&limit=5` | L0 summary search — FTS5 and Vectorize run in parallel and fuse with RRF (k=60); an exact id or `tag:` query skips the embedding |
 | `GET /api/v1/query?….&fields=id,title&max_tokens=800` | Projection + token budget (`truncated: true`, `estimated_tokens`) |
-| `GET /api/v1/changes?since=<updated_at>` | Cursor delta since a time, with `deleted[]` tombstones |
+| `GET /api/v1/changes?since=<updated_at>&since_id=<id>` | Cursor delta with `deleted[]` tombstones, a weak `ETag` / `304`, and 50 lean rows a page (`?fields=full` adds the L0 summaries, `?limit=` up to 500) |
 | `GET /api/v1/query?format=toon` | List mode in `OK\|mode=list\|...` compact text (no `q` needed) |
 | `GET /api/v1/query?limit=10&cursor=<updated_at>\|<id>` | Next keyset page + `next_cursor` |
 | `GET /api/v1/pages/:id?view=summary\|outline\|full` | Layered read with `ETag` / `304` |

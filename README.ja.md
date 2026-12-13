@@ -374,6 +374,13 @@ Web 作成画面のクリップボタンがファイルをアップロードし�
 - **トークン有効期限** — `POST /api/v1/tokens { expires_in_days: 30 }`(`0`/`null` は無期限、最大 3650 日)。`GET /api/v1/tokens` が `expires_at` と `expired` を返し、期限切れは `401 ERR|token_expired` になります。
 - **Web UI** — 折りたたみフォルダツリー、すべて / ピン留め / アーカイブ / アクティビティの切り替え、エージェントチップ、メモ上部のピン・アーカイブボタン、両エディタの `編集 | プレビュー` タブ。画像は貼り付け・ドロップで長辺 1280px・品質 0.82 の WebP にブラウザ側で圧縮され、**元のまま**スイッチで無効化できます。本文のチェックボックスはクリックで切り替わり、画像はライトボックスで開き、履歴には緑/赤の**行差分**があります。読み取り専用デモの匿名訪問者には、本文を伏せたスナップショット一覧(`redacted: true`)が返ります。
 
+## ダイアグラム・変更フィード・保存速度 (2026-12-14)
+
+- **`svg`・`d2` ブロックが図として描画されます。** SVG は DOMPurify の SVG プロファイルで無害化してからシャドウ DOM に描き、`hardenSvgMarkup` が `#id` 以外の `href`・`src`・CSS の `url()` をすべて外すので、ノートを開いても外部ホストへはアクセスしません。D2 はブラウザ版 WASM（`@d2lang/d2`、MPL-2.0）でレイアウトし、`d2-elk`・`d2-sketch` の変種とページのテーマ（ライト/ダーク）に追随します。エンジンは約 6MB のチャンクを動的 `import()` でのみ読むため、d2 ブロックのないノートではダウンロードされません。
+- **`GET /api/v1/changes` が `304` を返します。** 結果全体に対する weak `ETag` と `If-None-Match` に対応し、ポーリングするミラーは軽い集計 1 回だけで本文 0 バイトを受け取ります（ステージング実測・ウォーム 79〜90ms）。通常の呼び出しは **50 行の軽量ページ**を `has_more`・`next_since`・`next_since_id` 付きで返し、`?fields=full` で L0 サマリーと `created_at`、`?limit=` は最大 500 までです。一時的な D1 の拒否は 1 回再試行し、それでも駄目なら不透明な `500` ではなく `503 ERR|storage_unavailable` と `Retry-After` で答えます。
+- **短い ID でも開けます。** チャットに載る 8 文字の接頭辞（`a897fccc`）を完全な UUID に解決します。2 件にまたがる接頭辞は推測せず `404 ERR|page_not_found` のままです。
+- **保存が待たせません。** `PUT` の応答本文でそのまま描き直し、ボタンは *保存中…*、完了で *保存しました* のトーストが出ます。一覧の更新はバックグラウンドに回り、保存ボタンが往復 2 回を待つことはなくなりました。
+
 ## API チートシート（v2）
 
 | 呼び出し | 得られるもの |
@@ -381,6 +388,7 @@ Web 作成画面のクリップボタンがファイルをアップロードし�
 | `GET /api/v1/query?q=<kw>&limit=5` | L0 サマリー検索（FTS5 → ベクトル → キャッシュ済み AI 同義語拡張） |
 | `GET /api/v1/query?format=toon` | `OK\|mode=list\|...` の圧縮テキスト一覧（`q` 不要） |
 | `GET /api/v1/query?limit=10&cursor=<updated_at>\|<id>` | 次のキーセットページ + `next_cursor` |
+| `GET /api/v1/changes?since=<updated_at>&since_id=<id>` | weak `ETag` / `304`、50 行の軽量差分＋削除の墓標 |
 | `GET /api/v1/pages/:id?view=summary\|outline\|full` | `ETag` / `304` 付き階層読み取り |
 | `GET /api/v1/pages/:id?since_version=<N>` | `changed_blocks` / `removed_block_ids` の差分 |
 | `PUT /api/v1/pages/:id` | Markdown 全文置換（`expected_version`、古い編集は `409 ERR\|version_conflict`） |

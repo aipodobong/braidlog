@@ -102,12 +102,41 @@ async function versionConflictResponse(
   );
 }
 
+const FULL_UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+/** A short id as a chat message or a log line shows it: 4–35 hex characters, no dashes. */
+const ID_PREFIX_RE = /^[0-9a-f]{4,35}$/i;
+
+/**
+ * Resolve a note id a caller wrote in short form.
+ *
+ * `GET /api/v1/pages/a897fccc` answered `404 ERR|page_not_found` while the same note was listed
+ * by `/query` and `/changes` under `a897fccc-487f-49c5-a863-575c32ae484a`: the route compared
+ * the 8-character prefix the keyring had copied out of a note body with the full column. A full
+ * UUID costs nothing (the regex answers before any query), and only a hex-looking short id asks
+ * the database; a prefix that matches two notes stays "not found" rather than guessing which one
+ * was meant. The stored ids are lowercase, so the prefix is lowercased before the LIKE.
+ */
+export async function resolveMemoId(
+  storage: AppContext["deps"]["storage"],
+  rawId: string,
+): Promise<{ id: string; ambiguous: boolean }> {
+  const id = rawId.trim();
+  if (FULL_UUID.test(id) || !ID_PREFIX_RE.test(id)) return { id, ambiguous: false };
+  const rows = await storage.query<{ id: string }>("SELECT id FROM memos WHERE id LIKE ? LIMIT 2", [
+    `${id.toLowerCase()}%`,
+  ]);
+  if (rows.length === 1) return { id: String(rows[0].id), ambiguous: false };
+  return { id, ambiguous: rows.length > 1 };
+}
+
 export function registerNoteReadRoute(app: App, prefix: ApiPrefix, ctx: AppContext): void {
   const { deps, actorSet, authenticate } = ctx;
 
     // 5. Read Page (ETag/304, view=summary|outline|full, include=content_md|blocks|all)
     app.get(`${prefix}/pages/:id`, async (c) => {
-      const id = c.req.param("id");
+      // A short id prefix (`a897fccc`) resolves to its one note before the read below.
+      const resolved = await resolveMemoId(deps.storage, c.req.param("id"));
+      const id = resolved.id;
       // The token check and the row read do not depend on each other, and the staging D1 sits a
       // continent away from the edge: running the two together turns what used to be sequential
       // round trips into one. Nothing is returned unless the caller passes the check below.

@@ -1905,7 +1905,7 @@ export function useWorkspace() {
           updated_at?: string;
         };
         const prev = cache.detailOf(detail.id) ?? detail;
-        cache.setDetail(detail.id, {
+        const savedDetail = {
           ...prev,
           content_md: body,
           folder: saved.folder ?? editFolder,
@@ -1913,12 +1913,22 @@ export function useWorkspace() {
           pinned: saved.pinned ?? prev.pinned,
           status: saved.status ?? prev.status,
           updated_at: saved.updated_at ?? new Date().toISOString(),
-        });
+        };
+        cache.setDetail(detail.id, savedDetail);
         setEditing(false);
-        // Only re-open the saved note if the reader is still on it: a save that lands after they
-        // moved to another note must not yank the pane back.
-        if (openNoteIdRef.current === detail.id) await openDetail(detail.id);
-        await loadList(search);
+        // The press feels instant: the read view paints the text that was just accepted (and the
+        // version the server answered), so nothing waits for a re-read of the note it already has.
+        if (openNoteIdRef.current === detail.id) {
+          setDetail((current) => (current && current.id === detail.id ? { ...current, ...savedDetail } : current));
+          setDetailBodyPending(false);
+          setDetailPreview(null);
+        }
+        showToast(t("note.editSaved"));
+        // The list (title, version, folder, pinned order) catches up in the background. This used
+        // to re-open the note and then reload the list, back to back — two serial round trips on
+        // the save button, while the note on screen was already correct. The detail is not
+        // re-opened now: a re-read would close an editor the reader had already opened again.
+        void loadList(search);
       } else if (res.status === 409) {
         // Optimistic lock lost: someone edited (or moved) this note first. Keep the draft and
         // pull the winning version in, so the difference is on screen next to the choice.

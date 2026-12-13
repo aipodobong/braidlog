@@ -67,27 +67,176 @@ export function cursorPageQuery(): string {
            LIMIT ?`;
 }
 
+// ---------------------------------------------------------------------------------------------
+// `GET /changes` — the mirror/delta feed.
+//
+// Two staging failures shaped this route (roadmap `ada08f9e` v8):
+//   · one poll in three answered `500` after 3.4s with a 41-byte body, from one isolate, while
+//     the next polls read the same rows in 200ms. A fresh isolate runs its schema DDL
+//     (`ensureGuardrailSchema`, `ensureCursorIndex`) beside the first reads, and D1 sometimes
+//     refuses a statement that lands in that window (`database is locked`, a lost connection).
+//     The read is idempotent, so it is retried once before the caller hears about it — and a
+//     failure that survives the retry is answered `503 ERR|storage_unavailable` with
+//     `Retry-After`, which a polling client can act on, instead of an opaque `500`.
+//   · the unfiltered answer was 83–85 KB (108 notes), mostly `summary_l0` Korean text that a
+//     mirror does not need: it re-reads a note when it wants the body. The default page is now
+//     50 rows of *lean* items (id, title, tags, version, actor, time, folder, pin, status) with
+//     `has_more`/`next_since` paging; `?fields=full` restores the old payload (with `summary_l0`
+//     and `created_at`), and `?limit=` still goes up to 500.
+// The answer carries a weak `ETag` over the whole result set (count + newest `updated_at`), so a
+// 120-second poller that sends `If-None-Match` pays one cheap aggregate read and gets `304`.
+// ---------------------------------------------------------------------------------------------
+
+/** Rows per page when the caller does not ask: one screen of a mirror, not the whole workspace. */
+export const DEFAULT_CHANGE_LIMIT = 50;
+
+/** A statement D1 refuses once because the isolate is still running its schema DDL. */
+const TRANSIENT_STORAGE_ERROR = /D1_ERROR|database is locked|SQLITE_BUSY|Network connection lost|internal error|timed out|too many subrequests/i;
+
+/**
+ * Retry a read the database refused for a transient reason.
+ *
+ * Authentication is a D1 read too (`agent_tokens`), and it was the first statement of a fresh
+ * isolate — the same window. Wrapping both means a poll either answers with the data or with a
+ * retryable status, never with `500 ERR|internal_error`.
+ */
+export async function withStorageRetry<T>(op: () => Promise<T>, attempts = 3, sleepMs = 60): Promise<T> {
+  let lastError: unknown;
+  for (let attempt = 1; attempt <= attempts; attempt += 1) {
+    try {
+      return await op();
+    } catch (error) {
+      lastError = error;
+      const message = error instanceof Error ? error.message : String(error);
+      if (attempt === attempts || !TRANSIENT_STORAGE_ERROR.test(message)) throw error;
+      await new Promise((resolve) => setTimeout(resolve, sleepMs * attempt));
+    }
+  }
+  throw lastError;
+}
+
+/** A weak validator is compared by its opaque tag, so `W/` and quotes are not part of the value. */
+export function matchesEtag(ifNoneMatch: string | undefined, etag: string): boolean {
+  const header = (ifNoneMatch ?? "").trim();
+  if (!header) return false;
+  const bare = (value: string) => value.trim().replace(/^W\//i, "");
+  return header.split(",").some((part) => part.trim() === "*" || bare(part) === bare(etag));
+}
+
+/** The columns a lean sync row carries; `full` adds the L0 summary and `created_at`. */
+export const CHANGE_LEAN_COLUMNS = "id, title, tags_json, version, last_actor, updated_at, folder, pinned, status";
+export const CHANGE_FULL_COLUMNS = `${CHANGE_LEAN_COLUMNS}, summary_l0, deleted_at, created_at`;
+
 export function registerChangesRoute(app: App, prefix: ApiPrefix, ctx: AppContext): void {
   const { deps, actorSet, authenticate } = ctx;
 
-    // deleted or trashed is reported as a tombstone in `deleted`, so the mirror removes it.
+    // A trashed note is reported as a tombstone in `deleted`, so the mirror removes it.
     app.get(`${prefix}/changes`, async (c) => {
-      const authErr = await authenticate(c, false);
-      if (authErr) return authErr;
       const since = (c.req.query("since") ?? "").trim();
-      const limit = intParam(c.req.query("limit"), 200, 1, 500);
+      const sinceId = (c.req.query("since_id") ?? "").trim();
+      const limit = intParam(c.req.query("limit"), DEFAULT_CHANGE_LIMIT, 1, 500);
+      const fields = (c.req.query("fields") ?? "").trim().toLowerCase() === "full" ? "full" : "lean";
       // Epoch milliseconds are accepted and compared as ISO, because that is what the rows store.
       // A value outside Date's range is dropped, not thrown: `since=9e30` was a 500.
       const sinceIso = isoSinceParam(since);
-      const where = sinceIso ? "WHERE updated_at > ?" : "";
-      const params = sinceIso ? [sinceIso, limit + 1] : [limit + 1];
-      const rows = await deps.storage.query<Record<string, unknown>>(
-        `SELECT id, title, summary_l0, tags_json, version, last_actor, updated_at, folder, pinned, status,
-                deleted_at, created_at
-           FROM memos ${where}
-          ORDER BY updated_at ASC, id ASC LIMIT ?`,
-        params,
-      );
+      // `(updated_at, id)` is the cursor, exactly like the SSE poll: a bulk import writes many
+      // rows in one millisecond, and `updated_at > since` would drop the rest of a page boundary.
+      const pairCursor = Boolean(sinceIso && sinceId);
+      const where = pairCursor
+        ? "WHERE updated_at > ? OR (updated_at = ? AND id > ?)"
+        : sinceIso
+          ? "WHERE updated_at > ?"
+          : "";
+      const rowParams: Array<string | number> = pairCursor
+        ? [sinceIso, sinceIso, sinceId, limit + 1]
+        : sinceIso
+          ? [sinceIso, limit + 1]
+          : [limit + 1];
+      const columns = fields === "full" ? CHANGE_FULL_COLUMNS : CHANGE_LEAN_COLUMNS;
+      // The fingerprint covers every row the page is cut from, so it changes on any write that
+      // could change the answer, and stays put while a poller has nothing to do.
+      const fingerprintSql = pairCursor
+        ? "SELECT COUNT(*) AS n, MAX(updated_at) AS max_updated FROM memos WHERE updated_at > ? OR (updated_at = ? AND id > ?)"
+        : sinceIso
+          ? "SELECT COUNT(*) AS n, MAX(updated_at) AS max_updated FROM memos WHERE updated_at > ?"
+          : "SELECT COUNT(*) AS n, MAX(updated_at) AS max_updated, MAX(id) AS max_id FROM memos";
+      const fingerprintParams: Array<string | number> = pairCursor
+        ? [sinceIso, sinceIso, sinceId]
+        : sinceIso
+          ? [sinceIso]
+          : [];
+      const ifNoneMatch = c.req.header("if-none-match");
+      const readFingerprint = () =>
+        withStorageRetry(() =>
+          deps.storage.first<{ n: number; max_updated: string | null; max_id?: string | null }>(fingerprintSql, fingerprintParams),
+        );
+      const readRows = () =>
+        withStorageRetry(() =>
+          deps.storage.query<Record<string, unknown>>(
+            `SELECT ${columns} FROM memos ${where} ORDER BY updated_at ASC, id ASC LIMIT ?`,
+            rowParams,
+          ),
+        );
+
+      // Auth and data are independent reads, and on D1 each is a round trip: run them together.
+      // A conditional poll asks only for the fingerprint first; a match answers 304 without ever
+      // reading a row.
+      const want304 = Boolean(ifNoneMatch);
+      let fingerprint: { n: number; max_updated: string | null; max_id?: string | null } | null = null;
+      let rows: Array<Record<string, unknown>> | null = null;
+      let authErr: Response | null;
+      try {
+        if (want304) {
+          [authErr, fingerprint] = await Promise.all([
+            withStorageRetry(() => authenticate(c, false)),
+            readFingerprint(),
+          ]);
+        } else {
+          // A plain GET pays no extra wall time for its validator: all three statements are
+          // in flight together, and the aggregate is the cheapest of them.
+          const [a, fp, r] = await Promise.all([
+            withStorageRetry(() => authenticate(c, false)),
+            readFingerprint(),
+            readRows(),
+          ]);
+          authErr = a;
+          fingerprint = fp;
+          rows = r;
+        }
+      } catch (error) {
+        // The retry saw the same failure again: the workspace is readable in a moment, not never.
+        console.error(
+          "changes_read_failed",
+          error instanceof Error ? `${error.name}: ${error.message}` : String(error),
+        );
+        return c.text(errText("storage_unavailable", 503).body, 503, { "Retry-After": "2" });
+      }
+      if (authErr) return authErr;
+
+      const etagFor = (n: number | null, maxUpdated: string | null) =>
+        `W/"chg-${fields}-${limit}-${sinceIso || "all"}-${n ?? 0}-${maxUpdated ?? "none"}"`.replace(/\s+/g, "_");
+      const fingerprintEtag = etagFor(fingerprint?.n ?? null, fingerprint?.max_updated ?? null);
+      if (want304 && fingerprint && matchesEtag(ifNoneMatch, fingerprintEtag)) {
+        return c.body(null, 304, { ETag: fingerprintEtag, "Cache-Control": "private, no-cache" });
+      }
+      if (!rows) {
+        // The fingerprint did not match: read the page it describes.
+        try {
+          rows = await readRows();
+        } catch (error) {
+          console.error(
+            "changes_read_failed",
+            error instanceof Error ? `${error.name}: ${error.message}` : String(error),
+          );
+          return c.text(errText("storage_unavailable", 503).body, 503, { "Retry-After": "2" });
+        }
+        // A write may have landed between the two reads: the fingerprint read again keeps the
+        // ETag honest for the rows that were actually returned.
+        fingerprint = await readFingerprint().catch(() => fingerprint);
+      }
+      if (!fingerprint) {
+        fingerprint = await readFingerprint().catch(() => null);
+      }
       const hasMore = rows.length > limit;
       const page = hasMore ? rows.slice(0, limit) : rows;
       const humans = await actorSet();
@@ -100,16 +249,32 @@ export function registerChangesRoute(app: App, prefix: ApiPrefix, ctx: AppContex
         }
         items.push({ ...row, actor_kind: classifyActor(row.last_actor, humans) });
       }
-      const nextSince = page.length > 0 ? String(page[page.length - 1].updated_at ?? "") : sinceIso || null;
-      return c.json({
-        ok: true,
-        since: sinceIso || null,
-        next_since: nextSince,
-        now: new Date().toISOString(),
-        has_more: hasMore,
-        items,
-        deleted,
-      });
+      const last = page.length > 0 ? page[page.length - 1] : null;
+      const nextSince = last ? String(last.updated_at ?? "") : sinceIso || null;
+      const nextSinceId = last ? String(last.id ?? "") : pairCursor ? sinceId : null;
+      const etag = etagFor(fingerprint?.n ?? null, fingerprint?.max_updated ?? null);
+      return c.json(
+        {
+          ok: true,
+          since: sinceIso || null,
+          since_id: pairCursor ? sinceId : null,
+          next_since: nextSince,
+          next_since_id: nextSinceId,
+          now: new Date().toISOString(),
+          fields,
+          has_more: hasMore,
+          items,
+          deleted,
+        },
+        200,
+        {
+          ETag: etag,
+          "Cache-Control": "private, no-cache",
+          // Byte telemetry clones the body; a conditional answer must not be cached by a proxy.
+          Vary: "Authorization, If-None-Match",
+          "X-Braidlog-Fields": fields,
+        },
+      );
     });
 
 }
