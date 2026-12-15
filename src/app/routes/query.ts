@@ -2,8 +2,9 @@
 import { errText } from "../errors.js";
 import { escapeLike, parseCursor } from "../http/keys.js";
 import { intParam } from "../../lib/params.js";
+import { MAX_TAG_LEN } from "../constants.js";
 import { respondJsonWithEtag, shapePage } from "../http/respond.js";
-import { classifyActor, normalizeFolder } from "../../lib/note-utils.js";
+import { classifyActor, normalizeFolder, normalizeTags } from "../../lib/note-utils.js";
 import { reciprocalRankFusion } from "../../lib/search.js";
 import type { AppContext } from "../context.js";
 import type { ApiPrefix, App } from "../types.js";
@@ -65,11 +66,53 @@ export function registerQueryRoute(app: App, prefix: ApiPrefix, ctx: AppContext)
       if (pinnedQuery === "1" || pinnedQuery === "true") filters.push("m.pinned = 1");
       const tagQuery = (c.req.query("tag") ?? "").trim();
       if (tagQuery) {
-        if (tagQuery.length > 100) return c.text(errText("invalid_tag", 400).body, 400);
-        filters.push("m.tags_json LIKE ? ESCAPE '\\'");
-        filterParams.push(`%${escapeLike(JSON.stringify(tagQuery))}%`);
+        // The filter accepts exactly what the write side accepts (`MAX_TAG_LEN`): the old 100
+        // ceiling refused to filter a tag the very same workspace had stored.
+        if (tagQuery.length > MAX_TAG_LEN) return c.text(errText("invalid_tag", 400).body, 400);
+        // One normaliser with the write side, then an exact match inside the JSON array.
+        //
+        // The old filter built `%"tag"%` and D1 refused long ones: `LIKE or GLOB pattern too
+        // complex` — D1 caps a LIKE pattern at 50 bytes, and the quoted, escaped, `%`-wrapped
+        // pattern passes that at a 47-character tag (a tag with `_` reaches it earlier, because
+        // every `_` is escaped to `\_`). A real tag of 47+ characters answered 500
+        // `ERR|internal_error` while the same tag on the write side was accepted. `json_each`
+        // compares the label itself, so length stops mattering and no pattern is built at all.
+        const tagList = normalizeTags(tagQuery);
+        if (tagList.length !== 1) return c.text(errText("invalid_tag", 400).body, 400);
+        filters.push("EXISTS (SELECT 1 FROM json_each(m.tags_json) WHERE json_each.value = ?)");
+        filterParams.push(tagList[0]);
       }
       const scopeWhere = filters.join(" AND ");
+
+      // Sorting: a whitelist, never a column name from the query string.
+      //
+      // `sort=title&order=asc` used to answer 200 with the default order — the parameters were
+      // read by nobody, so the report could not tell "unsupported" from "ignored". The list now
+      // orders by the column asked for, and an unknown column or direction is a 400 instead of a
+      // silent default. The keyset cursor only describes the default order (`pinned`, then
+      // `updated_at`), so any other order pages by offset (`off|<n>`) and says so.
+      const SORT_COLUMNS: Record<string, string> = {
+        updated_at: "m.updated_at",
+        created_at: "m.created_at",
+        title: "m.title COLLATE NOCASE",
+      };
+      const sortRaw = (c.req.query("sort_by") ?? c.req.query("sort") ?? "").trim().toLowerCase();
+      const orderRaw = (c.req.query("order") ?? "").trim().toLowerCase();
+      if (sortRaw && !SORT_COLUMNS[sortRaw]) return c.text(errText("invalid_sort", 400).body, 400);
+      if (orderRaw && orderRaw !== "asc" && orderRaw !== "desc") {
+        return c.text(errText("invalid_order", 400).body, 400);
+      }
+      const sortColumn = sortRaw ? SORT_COLUMNS[sortRaw] : null;
+      const sortDir = orderRaw === "asc" ? "ASC" : "DESC";
+      // The default order (no parameters) keeps pinned-first; an explicit `updated_at desc` is the
+      // same list, so it keeps it too.
+      const pinnedFirst = !sortColumn || (sortRaw === "updated_at" && orderRaw !== "asc");
+      const orderBy = sortColumn
+        ? pinnedFirst
+          ? `ORDER BY m.pinned DESC, ${sortColumn} ${sortDir}, m.id ${sortDir}`
+          : `ORDER BY ${sortColumn} ${sortDir}, m.id ASC`
+        : "ORDER BY m.pinned DESC, m.updated_at DESC, m.id DESC";
+      const keysetEligible = pinnedFirst;
 
       const cleanCell = (v: unknown) => String(v ?? "").replace(/[\r\n|]+/g, " ").trim();
       // C3: every listed note carries whose voice it is (`human` or `agent`) so the web UI can
@@ -85,20 +128,22 @@ export function registerQueryRoute(app: App, prefix: ApiPrefix, ctx: AppContext)
       };
 
       if (!q) {
-        // P1-5 keyset cursor; pinned notes come first, then newest-updated.
-        const echoOffset = listKeyset ? 0 : pageOffset;
-        const listSql = listKeyset
+        // P1-5 keyset cursor; pinned notes come first, then newest-updated. Any other sort order
+        // is offset-paged, because the cursor carries `pinned|updated_at|id`.
+        const useKeyset = Boolean(listKeyset) && keysetEligible;
+        const echoOffset = useKeyset ? 0 : pageOffset;
+        const listSql = useKeyset
           ? `SELECT m.id, m.title, m.summary_l0, m.tags_json, m.version, m.last_actor, m.updated_at, m.folder, m.pinned, m.status
                FROM memos m
               WHERE ${scopeWhere}
                 AND (m.pinned < ? OR (m.pinned = ? AND (m.updated_at < ? OR (m.updated_at = ? AND m.id < ?))))
-              ORDER BY m.pinned DESC, m.updated_at DESC, m.id DESC LIMIT ?`
+              ${orderBy} LIMIT ?`
           : `SELECT m.id, m.title, m.summary_l0, m.tags_json, m.version, m.last_actor, m.updated_at, m.folder, m.pinned, m.status
                FROM memos m
               WHERE ${scopeWhere}
-              ORDER BY m.pinned DESC, m.updated_at DESC, m.id DESC LIMIT ? OFFSET ?`;
-        const listParams = listKeyset
-          ? [...filterParams, listKeyset.pinned, listKeyset.pinned, listKeyset.updatedAt, listKeyset.updatedAt, listKeyset.id, limit + 1]
+              ${orderBy} LIMIT ? OFFSET ?`;
+        const listParams = useKeyset
+          ? [...filterParams, listKeyset!.pinned, listKeyset!.pinned, listKeyset!.updatedAt, listKeyset!.updatedAt, listKeyset!.id, limit + 1]
           : [...filterParams, limit + 1, echoOffset];
         const [cntRows, fetched] = (await deps.storage.batch([
           { sql: `SELECT COUNT(*) AS cnt FROM memos m WHERE ${scopeWhere}`, params: filterParams },
@@ -108,7 +153,12 @@ export function registerQueryRoute(app: App, prefix: ApiPrefix, ctx: AppContext)
         const hasMore = fetched.length > limit;
         const items = (hasMore ? fetched.slice(0, limit) : fetched).map(withActorKind);
         const last = items[items.length - 1];
-        const next_cursor = hasMore && last ? `${Number(last.pinned ?? 0)}|${String(last.updated_at)}|${String(last.id)}` : null;
+        const next_cursor = !hasMore || !last
+          ? null
+          : keysetEligible
+            ? `${Number(last.pinned ?? 0)}|${String(last.updated_at)}|${String(last.id)}`
+            // An offset cursor: the next page of a title/created order, which has no stable key.
+            : `off|${echoOffset + items.length}`;
         const shaped = shapePage(c, items);
         if (format === "toon") {
           return c.body(toToon("list", total, echoOffset, shaped.items), 200, { "Content-Type": "text/plain; charset=utf-8" });

@@ -243,7 +243,7 @@ describe("Braidlog Contract Suite (48 checks)", () => {
     // M1: the old `?reason=delete` bypass is gone — a trashed note is 404 for readers.
     const trashView = await app.request(`/api/v1/pages/${id}?reason=delete`, { headers: H_READ });
     expect(trashView.status).toBe(404);
-    expect(await trashView.text()).toBe("ERR|page_not_found");
+    expect(await trashView.text()).toBe("ERR|page_trashed");
     const trashSummary = await app.request(`/api/v1/pages/${id}?view=summary`, { headers: H_READ });
     expect(trashSummary.status).toBe(404);
 
@@ -1633,8 +1633,14 @@ describe("Security & stability regressions (M1-M5, K1-K6, steering #131898/#1319
     for (const suffix of ["", "?reason=delete", "?view=summary", "?view=outline", "?include=all", "?since_version=1"]) {
       const res = await app.request(`/api/v1/pages/${id}${suffix}`, { headers: H_READ });
       expect(res.status).toBe(404);
-      expect(await res.text()).toBe("ERR|page_not_found");
+      // Still refused, still bodyless: only the code says which refusal it is. `page_trashed` lets
+      // a reader that kept the address go back to the list with "휴지통에 있는 메모" instead of a
+      // generic "does not exist"; an id that never existed stays `page_not_found`.
+      expect(await res.text()).toBe("ERR|page_trashed");
     }
+    const missing = await app.request("/api/v1/pages/00000000-0000-4000-8000-000000000000", { headers: H_READ });
+    expect(missing.status).toBe(404);
+    expect(await missing.text()).toBe("ERR|page_not_found");
   });
 
   it("50. M2: MCP ingest_note syncs vectors + wikilinks and restores a trashed duplicate", async () => {
@@ -3301,7 +3307,15 @@ describe("Collaboration & admin features (14 checks)", () => {
 
     expect((await app.request("/api/v1/pages/nope/comments", { headers: H_READ_ONLY })).status).toBe(404);
     await app.request(`/api/v1/pages/${note.id}`, { method: "DELETE", headers: H_WRITE_ONLY });
-    expect((await app.request(`/api/v1/pages/${note.id}/comments`, { headers: H_READ_ONLY })).status).toBe(404);
+    // A trashed note's discussion is empty, not served: the words are gone from the response (200,
+    // `trashed: true`, zero items), so a reader who refreshes a deleted note's address pays ONE
+    // 404 (the body read) instead of two, while nothing of the note comes back.
+    const goneTalk = await app.request(`/api/v1/pages/${note.id}/comments`, { headers: H_READ_ONLY });
+    expect(goneTalk.status).toBe(200);
+    const goneBody = (await goneTalk.json()) as any;
+    expect(goneBody.total).toBe(0);
+    expect(goneBody.items).toEqual([]);
+    expect(goneBody.trashed).toBe(true);
     expect((await app.request(`/api/v1/pages/${note.id}/comments`, { method: "POST", headers: H_WRITE_ONLY, body: JSON.stringify({ content: "late" }) })).status).toBe(404);
 
     // Demo: comments are readable without a token, but never writable.
@@ -4300,7 +4314,9 @@ describe("Final hardening patch (R1-R5, N1/N2, #1-#17, D-1/D-2/D-3/D-6, L4/L6)",
     expect(filtered.total).toBe(1);
     expect(filtered.items[0].title).toBe("Third");
 
-    const invalid = await app.request(`/api/v1/query?tag=${"x".repeat(101)}`, { headers: R });
+    // The filter's ceiling is the write side's (`MAX_TAG_LEN` = 200): a 101-character tag is a
+    // legal label here, and one past the ceiling is still refused.
+    const invalid = await app.request(`/api/v1/query?tag=${"x".repeat(201)}`, { headers: R });
     expect(invalid.status).toBe(400);
     expect(await invalid.text()).toBe("ERR|invalid_tag");
 

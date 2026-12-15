@@ -76,6 +76,18 @@ Every image below is a live capture on seed data (no personal data). Five are th
 | --- | --- |
 | <img src="docs/assets/mobile-gallery-390.png" width="240" alt="Braidlog gallery at 390x844: note cards laid out in two columns"> | <img src="docs/assets/mobile-detail-390.png" width="240" alt="Braidlog note at 390x844: the note toolbar over the body"> |
 
+## What changed on 2026-12-15 — batch 7 (from the live E2E reports)
+
+Five findings from the live checks (muse `372e4a78`, remy `f82bf81b`, profiling `a20f2917`) are fixed. **282/282** tests (275 before + 7 new), `tsc` (server + web) 0 errors, web build green, and the fixes were measured against the deployed `braidlog-staging` worker.
+
+- **A long tag no longer answers 500.** Filtering by a long tag returned `500 ERR|internal_error`: D1 caps a `LIKE` pattern at 50 bytes (`LIKE or GLOB pattern too complex`), and `"` + tag + `"` + two `%` crossed it at 47 characters (earlier for a tag full of `_`, which are escaped). Tags now go through one normaliser on write and read (`normalizeTags`: splits line breaks and commas, drops control characters, de-duplicates) and the filter is an exact `json_each(tags_json).value = ?` — length stops mattering, up to the 200-character ceiling.
+- **The published post.** A body that opens with `# the title` no longer prints the headline twice, and a GFM table (`|---|:---:|---:|`) renders as a real `<table>` (alignment kept, cells escaped, pipes inside a code block left alone).
+- **One search, one request.** The debounce timer and the Enter press each sent `/query`, so one search cost two calls. A single trigger plus an `AbortController` fixes it: pressing the same words again does not re-ask, and the spinner leaves with the answer.
+- **A deleted note's address.** Refreshing it used to strand the reader on an error card; the read now answers `404 ERR|page_trashed` (an unknown id stays `page_not_found`), the list comes back with a notice, and that note's comments answer `200 {trashed:true, items:[]}` so the console shows one 404 instead of two.
+- **Order and comments.** `/query` honours a whitelisted `sort_by=updated_at|created_at|title` with `order=asc|desc` (anything else is `400 ERR|invalid_sort` / `ERR|invalid_order`), and a title/created order pages by `off|<n>`. The feed toolbar gained the sort control (recently updated, newest, oldest, title A–Z). The comment edit/delete controls were already there for the author and admins — the browser check confirmed delete end to end.
+
+The roadmap was replaced with a single 5-phase Metric-Gated pipeline — [ROADMAP.md](ROADMAP.md).
+
 ## What changed in the 2026-12-12 batches
 
 - **Public blog mode & physical isolation**: notes explicitly published as blog posts (`/blog`, `/p/:slug`, `/en/p/:slug`) are snapshotted into dedicated `public_posts` tables while private notes stay isolated (`403 ERR|public_blog_forbidden` for agent tokens, automatic PII/secret scan `ERR|pii_detected`). Includes **video-first, image-second** Open Graph previews, 3 switchable visitor skins (**Modern Magazine**, **Tech / Docs**, **Minimal Editorial**), Workers SSR with JSON-LD, `/sitemap.xml`, `/robots.txt`, `/rss.xml`, automatic `IndexNow` pings, `/ads.txt` & AdSense slots (public pages only; workspace stays 100% ad-free), newsletter sign-up, and public traffic analytics.
@@ -442,6 +454,7 @@ Batch 2 turns the flat note list into a small workspace without adding a second 
 | `GET /api/v1/pages/:id/history` | Version snapshots, newest first |
 | `GET\|POST /api/v1/pages/:id/comments` | Comments (`write` to post) |
 | `GET /api/v1/query?folder=work&status=normal\|archived\|all&actor=<id>` | Scoped list (folder + descendants), pinned first |
+| `GET /api/v1/query?tag=<label>&sort_by=updated_at\|created_at\|title&order=asc\|desc` | Exact tag match (up to 200 characters) + whitelisted order; anything else is `400 ERR\|invalid_sort` |
 | `GET /api/v1/folders` · `GET /api/v1/activity?limit=50` | Folder counts + ancestor paths; edit/comment timeline |
 | `PATCH /api/v1/pages/:id` · `POST …/pin\|/unpin\|/archive\|/unarchive` | Organise a note (folder, pinned, status) |
 | `POST /api/v1/tokens { …, expires_in_days }` | Expiring token; expired → `401 ERR\|token_expired` |

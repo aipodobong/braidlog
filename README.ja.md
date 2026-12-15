@@ -80,6 +80,18 @@ curl -s -X POST 'https://braidlog-demo.aipodobong.workers.dev/api/v1/ingest' -H 
 | --- | --- |
 | <img src="docs/assets/mobile-gallery-390.png" width="240" alt="Braidlog ギャラリー（390x844）: ノートカードが 2 列に並ぶ"> | <img src="docs/assets/mobile-detail-390.png" width="240" alt="Braidlog ノート画面（390x844）: ツールバーと本文"> |
 
+## 2026-12-15 の更新 — バッチ7（本番デプロイ E2E 点検の反映）
+
+本番点検（muse `372e4a78`・remy `f82bf81b`・プロファイリング `a20f2917`）が残した 5 点を直しました。`npm test` **282/282**（従来 275 + 新規 7）、`tsc`（サーバー + Web）0 件、Web ビルドはグリーン、`braidlog-staging` へ配備したあとライブで実測しています。
+
+- **長いタグで 500 にならない** — 長いタグで絞り込むと `500 ERR|internal_error`。原因は D1 が `LIKE` パターンを 50 バイトまでに制限していること（`LIKE or GLOB pattern too complex`）で、`"` + タグ + `"` + `%%` は 47 文字でその上限を超えていました（`_` が多いとより早く）。いまはタグを保存・参照の両方で 1 つの関数（`normalizeTags`：改行・カンマで分割、制御文字を除去、重複を統合）に通し、絞り込みは `json_each(tags_json).value = ?` の完全一致なので長さは問題になりません。200 文字のタグまで引けます。
+- **公開ブログ** — 本文冒頭の `# タイトル` が記事タイトルと同じならヘッダーと重ならないよう取り除き、GFM 表（`|---|:---:|---:|`）を実際の `<table>` として描画します（列の寄せを保持、セルはエスケープ、コードブロック内のパイプは表と見なしません）。
+- **検索は 1 回で 1 リクエスト** — デバウンスのタイマーと Enter がそれぞれ送っていたため 1 回の検索で `/query` が 2 回出ていました。単一のトリガーと `AbortController` に整理し、同じ語でもう一度押しても再問い合わせしません。スピナーは応答とともに消えます。
+- **ゴミ箱のメモのアドレス** — 削除したメモの URL を再読み込みするとエラーカードに留まっていましたが、`404 ERR|page_trashed` として区別し、一覧へ戻って案内トーストを出します。そのメモのコメント取得は `200 {trashed:true, items:[]}` なので、コンソールの 404 は 2 回から 1 回に減りました。
+- **並び順とコメント** — `/query` は `sort_by=updated_at|created_at|title`・`order=asc|desc` のホワイトリストを実際の `ORDER BY` に反映し（未知の値は `400 ERR|invalid_sort` / `ERR|invalid_order`）、タイトル・作成順は `off|<n>` カーソルで続きます。一覧上部に並び順の選択（更新が新しい順・作成が新しい順・古い順・タイトル順）を追加しました。コメントの編集・削除ボタンは元々作者と管理者にあり、実ブラウザで削除まで確認しました。
+
+ロードマップは 5 フェーズの単一パイプライン（Metric-Gated）に全面的に作り直しました — [ROADMAP.md](ROADMAP.md)。
+
 ## 2026-12-12 の更新
 
 - **公開ブログモードと物理分離**: 公開設定されたノートのみを専用の `public_posts` テーブルへスナップショットして `/blog`・`/p/:slug`・`/en/p/:slug` として配信し、非公開ノートとは物理的に分離します（エージェントトークンによる公開は `403 ERR|public_blog_forbidden` で拒否、PII・秘密情報スキャン `ERR|pii_detected` 付き）。**動画優先・画像次点**の Open Graph プレビュー、切り替え可能な 3 種類の公開スキン（**Modern Magazine** / **Tech・Docs** / **Minimal Editorial**）、Workers SSR・JSON-LD・`/sitemap.xml`・`/robots.txt`・`/rss.xml`・`IndexNow` 自動送信、`/ads.txt` と AdSense（公開ページのみ、ワークスペースは無広告）、ニュースレター購読、アクセス解析を備えました。
@@ -404,6 +416,7 @@ Web 作成画面のクリップボタンがファイルをアップロードし�
 | `GET /api/v1/pages/:id/history` | バージョン履歴（新しい順） |
 | `GET\|POST /api/v1/pages/:id/comments` | コメント閲覧・投稿（`write` が必要） |
 | `GET /api/v1/query?folder=work&status=normal\|archived\|all&actor=<id>` | フォルダ(配下含む)・状態・エージェントで絞った一覧、ピン優先 |
+| `GET /api/v1/query?tag=<ラベル>&sort_by=updated_at\|created_at\|title&order=asc\|desc` | タグ完全一致（200 文字まで）+ ホワイトリストの並び順、それ以外は `400 ERR\|invalid_sort` |
 | `GET /api/v1/folders` · `GET /api/v1/activity?limit=50` | フォルダ件数と上位パス、編集・コメントのタイムライン |
 | `PATCH /api/v1/pages/:id` · `POST …/pin\|/unpin\|/archive\|/unarchive` | メモ整理(フォルダ・ピン・アーカイブ) |
 | `POST /api/v1/tokens { …, expires_in_days }` | 期限付きトークン(期限切れは `401 ERR\|token_expired`) |

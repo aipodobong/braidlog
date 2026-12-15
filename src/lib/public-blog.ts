@@ -346,7 +346,7 @@ export function renderBlogPostHtml(
   };
 
   // Render markdown to HTML (simplified — in production you'd use a proper markdown parser)
-  const contentHtml = markdownToHtml(post.content_md);
+  const contentHtml = markdownToHtml(post.content_md, post.title);
 
   // AdSense head script (only on public blog pages)
   const adsenseHead = settings.adsense_pub_id
@@ -764,14 +764,17 @@ export async function pingIndexNow(
  *  ============================================================ */
 
 /** Minimal markdown-to-HTML (for SSR; production should use a proper parser). */
-function markdownToHtml(md: string): string {
-  const clean = stripFrontmatter(md);
+function markdownToHtml(md: string, title?: string): string {
+  const clean = title ? stripDuplicateTitle(stripFrontmatter(md), title) : stripFrontmatter(md);
   let html = escapeHtml(clean);
 
   // Code blocks (fenced)
   html = html.replace(/```(\w+)?\n([\s\S]*?)```/g, (_, lang, code) =>
     `<pre><code class="language-${lang ?? ""}">${code.trim()}</code></pre>`
   );
+
+  // GFM tables — after the fenced blocks, so a `|` line inside a code sample stays code.
+  html = convertGfmTables(html);
 
   // Inline code
   html = html.replace(/`([^`]+)`/g, "<code>$1</code>");
@@ -816,10 +819,112 @@ function markdownToHtml(md: string): string {
 
   // Clean up empty paragraphs
   html = html.replace(/<p>\s*<\/p>/g, "");
-  html = html.replace(/<p>(<[uh][1-6]|<blockquote|<pre|<ul|<figure)/g, "$1");
-  html = html.replace(/(<\/[uh][1-6]>|<\/blockquote>|<\/pre>|<\/ul>|<\/figure>)<\/p>/g, "$1");
+  html = html.replace(/<p>(<[uh][1-6]|<blockquote|<pre|<ul|<figure|<table|<div class="braidlog-table-wrap")/g, "$1");
+  html = html.replace(/(<\/[uh][1-6]>|<\/blockquote>|<\/pre>|<\/ul>|<\/figure>|<\/table>)<\/p>/g, "$1");
+  // The table wrapper is a block of its own: a `<div>` inside a `<p>` is not markup a browser keeps.
+  html = html.replace(/(<\/div>)<\/p>/g, "$1");
 
   return html;
+}
+
+/**
+ * The body's own H1, when it only repeats the post title.
+ *
+ * A note usually opens with `# 제목`, and the blog page already prints the title in its own header
+ * (`<h1 class="braidlog-article-title">`), so the published page showed the same headline twice.
+ * Only a leading H1 that matches the title (ignoring case, emphasis marks and spacing) is dropped;
+ * a second heading further down is the author's structure and stays.
+ */
+function stripDuplicateTitle(md: string, title: string): string {
+  const lines = md.split(/\r?\n/);
+  const normalize = (s: string) => s.replace(/[*_`#\s]+/g, "").toLowerCase();
+  const wanted = normalize(title);
+  if (!wanted) return md;
+  for (let i = 0; i < lines.length; i++) {
+    if (!lines[i].trim()) continue;
+    const m = /^#\s+(.+?)\s*$/.exec(lines[i].trim());
+    if (!m) return md;
+    if (normalize(m[1]) !== wanted) return md;
+    lines.splice(i, 1);
+    return lines.join("\n");
+  }
+  return md;
+}
+
+/** A GFM table's delimiter row: `|---|:---:|---:|`, with or without the outer pipes. */
+const TABLE_DELIMITER = /^\s*\|?\s*:?-{1,}:?\s*(\|\s*:?-{1,}:?\s*)*\|?\s*$/;
+
+function splitTableRow(line: string): string[] {
+  let row = line.trim();
+  if (row.startsWith("|")) row = row.slice(1);
+  if (row.endsWith("|")) row = row.slice(0, -1);
+  return row.split("|").map((cell) => cell.trim());
+}
+
+function tableAlignment(cell: string): string {
+  const left = cell.startsWith(":");
+  const right = cell.endsWith(":");
+  if (left && right) return "center";
+  if (right) return "right";
+  if (left) return "left";
+  return "";
+}
+
+/**
+ * GFM tables, which the published page used to print as raw `| a | b |` lines.
+ *
+ * `renderBlogPostHtml` is SSR without a markdown dependency, and its paragraph pass turned a
+ * table into one run-on paragraph of pipes and dashes (the report's "표가 마크다운 원문으로 노출").
+ * A header line followed by a delimiter row is now a real `<table>`; every cell is already
+ * HTML-escaped by the caller, and inline emphasis/links inside a cell still go through the passes
+ * that follow. Lines inside an already-converted `<pre>` block are left alone.
+ */
+function convertGfmTables(html: string): string {
+  const lines = html.split("\n");
+  const out: string[] = [];
+  let inPre = false;
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i];
+    if (/<pre/.test(line) && !/<\/pre>/.test(line)) inPre = true;
+    if (inPre) {
+      out.push(line);
+      if (/<\/pre>/.test(line)) inPre = false;
+      continue;
+    }
+    const next = lines[i + 1];
+    if (
+      line.includes("|") &&
+      next !== undefined &&
+      next.includes("-") &&
+      next.includes("|") &&
+      TABLE_DELIMITER.test(next)
+    ) {
+      const head = splitTableRow(line);
+      const align = splitTableRow(next);
+      if (head.length === align.length && head.length > 0) {
+        const aligns = align.map(tableAlignment);
+        const cell = (tag: "th" | "td", text: string, k: number) => {
+          const style = aligns[k] ? ` style="text-align:${aligns[k]}"` : "";
+          return `<${tag}${style}>${text}</${tag}>`;
+        };
+        const headHtml = head.map((text, k) => cell("th", text, k)).join("");
+        let j = i + 2;
+        const bodyRows: string[] = [];
+        while (j < lines.length && lines[j].trim() !== "" && lines[j].includes("|")) {
+          const cells = splitTableRow(lines[j]);
+          bodyRows.push(`<tr>${head.map((_, k) => cell("td", cells[k] ?? "", k)).join("")}</tr>`);
+          j++;
+        }
+        out.push(
+          `<div class="braidlog-table-wrap"><table class="braidlog-table"><thead><tr>${headHtml}</tr></thead><tbody>${bodyRows.join("")}</tbody></table></div>`
+        );
+        i = j - 1;
+        continue;
+      }
+    }
+    out.push(line);
+  }
+  return out.join("\n");
 }
 
 function renderVideoEmbed(videoUrl: string, posterUrl: string | null, thumbnail = false): string {
@@ -1011,6 +1116,10 @@ function skinCssOnly(skin: BlogSkin): string {
     .braidlog-article-content pre { background: #0f172a; color: #e2e8f0; padding: 1.5rem; border-radius: 0.5rem; overflow-x: auto; margin: 1.5rem 0; }
     .braidlog-article-content pre code { background: transparent; padding: 0; font-size: 0.875rem; line-height: 1.6; }
     .braidlog-article-content img { max-width: 100%; height: auto; border-radius: 0.5rem; }
+    .braidlog-table-wrap { margin: 1.5rem 0; overflow-x: auto; }
+    .braidlog-table { width: 100%; border-collapse: collapse; font-size: 0.9375rem; }
+    .braidlog-table th, .braidlog-table td { border: 1px solid #e2e8f0; padding: 0.5rem 0.75rem; text-align: left; vertical-align: top; }
+    .braidlog-table thead th { background: #f8fafc; font-weight: 600; color: #0f172a; white-space: nowrap; }
     .braidlog-article-content figure { margin: 1.5rem 0; }
     .braidlog-article-content figcaption { text-align: center; font-size: 0.875rem; color: #64748b; margin-top: 0.5rem; }
     .braidlog-ad-slot { margin: 2rem 0; border-radius: 0.5rem; overflow: hidden; }

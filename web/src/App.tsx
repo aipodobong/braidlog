@@ -99,6 +99,7 @@ export function App() {
     dropTargetProps, trashDropProps, folderActions, hideEmptyUncategorized, toggleHideEmptyUncategorized, moveMemoToFolder, trashMemoById, openShare, setShareEnabled, shareUrl, attachCommentFiles, detailId,
     loadComments, drawerPanelRef, editAfterLoadRef, openDetailForEdit, openDetail, goHome, closeDetail,
     handleSaveEdit, reloadLatestEdit, applySearch, clearSearch, toggleSearch, toggleTag, applyScope, selectFolder,
+    sortOrder, changeSort,
     selectActor, toggleFolderCollapse, setMemoFlag, toggleTaskAt, handleEditorPaste, handleEditorDrop,
     handleCreate, handleDelete, handleInsight, handleDeleteInsight, handleWikiClick, handleImportFiles, exportObsidian, openStats,
     copyText, loadTokens, openInvite, createInvite, shareInvite, changeTokenRole, revokeToken, openTrash,
@@ -628,6 +629,8 @@ export function App() {
               totalNotes={totalNotes}
               viewMode={viewMode}
               setViewMode={setViewMode}
+              sortOrder={sortOrder}
+              changeSort={changeSort}
               listError={listError}
               listLoading={listLoading}
               items={items}

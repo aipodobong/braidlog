@@ -80,6 +80,18 @@ curl -s -X POST 'https://braidlog-demo.aipodobong.workers.dev/api/v1/ingest' -H 
 | --- | --- |
 | <img src="docs/assets/mobile-gallery-390.png" width="240" alt="Braidlog 갤러리(390x844): 노트 카드 두 열 배치"> | <img src="docs/assets/mobile-detail-390.png" width="240" alt="Braidlog 노트 화면(390x844): 도구줄과 본문"> |
 
+## 2026-12-15 업데이트 — 배치7 (실배포 E2E 점검 반영)
+
+실배포 점검(뮤즈 `372e4a78`·레미 `f82bf81b`·프로파일링 `a20f2917`)이 남긴 다섯 가지를 고쳤습니다. `npm test` **282/282**(종전 275 + 신규 7), `tsc`(서버·웹) 0건, 웹 빌드 초록불, `braidlog-staging` 배포 뒤 라이브 실측까지 확인했습니다.
+
+- **태그 필터 500 해소** — 긴 태그를 누르면 `500 ERR|internal_error`가 났습니다. 원인은 D1이 `LIKE` 패턴을 50바이트로 제한하는 것(`LIKE or GLOB pattern too complex`)이었고, `"`+태그+`"`+`%%` 꼴은 47자에서 그 한도를 넘었습니다(밑줄이 많으면 더 일찍). 이제 태그는 저장·조회 양쪽에서 한 함수(`normalizeTags`)로 정리하고(줄바꿈·쉼표로 나누고 제어문자를 지우고 중복을 합칩니다), 필터는 `json_each(tags_json).value = ?` 정확 일치라 길이가 문제되지 않습니다. 200자 태그까지 조회됩니다.
+- **퍼블릭 블로그** — 본문 첫 `# 제목`이 글 제목과 같으면 헤더와 중복되지 않게 지우고, GFM 표(`|---|:---:|---:|`)를 실제 `<table>`로 렌더링합니다(열 정렬 유지, 셀 이스케이프, 코드 블록 안의 파이프는 표로 보지 않음).
+- **검색 요청 한 번** — 디바운스 타이머와 Enter가 각각 요청을 보내 한 번의 검색에 `/query`가 두 번 나가던 것을 단일 트리거 + `AbortController`로 정리했습니다. 같은 말로 다시 눌러도 재요청하지 않고, 스피너는 응답과 함께 사라집니다.
+- **휴지통 메모의 주소** — 삭제된 메모 URL을 새로고침하면 에러 카드에 머물던 것을, `404 ERR|page_trashed`로 구분해 목록으로 돌아가며 안내 토스트를 띄웁니다. 그 메모의 댓글 조회는 `200 {trashed:true, items:[]}`라 콘솔 404가 두 번에서 한 번으로 줄었습니다.
+- **정렬과 댓글** — `/query`가 `sort_by=updated_at|created_at|title`·`order=asc|desc` 화이트리스트를 실제 `ORDER BY`에 반영하고(모르는 값은 `400 ERR|invalid_sort`/`ERR|invalid_order`), 제목·작성순은 `off|<n>` 커서로 이어집니다. 목록 상단에 정렬 드롭다운(최근 수정순·최신 작성순·오래된순·제목순)을 붙였습니다. 댓글 삭제·수정 버튼은 작성자와 관리자에게 원래 있었고, 실브라우저에서 삭제까지 확인했습니다.
+
+로드맵은 5-Phase 단일 파이프라인(Metric-Gated)으로 전면 개편했습니다 — [ROADMAP.md](ROADMAP.md).
+
 ## 2026-12-12 업데이트
 
 - **퍼블릭 블로그 모드와 DB 물리 격리**: `모두에게 공개`로 발행한 글만 전용 `public_posts` 테이블에 스냅샷해 `/blog`, `/p/:slug`, `/en/p/:slug`로 서빙하며, 비공개 메모와는 완전히 격리됩니다(에이전트 토큰 발행 `403 ERR|public_blog_forbidden` 차단, 개인정보/비밀키 자동 스캔 `ERR|pii_detected`). **동영상 우선·사진 차순위** Open Graph 프리뷰, 방문자용 3종 스킨(**모던 매거진**, **테크/문서형**, **미니멀 에디토리얼**), Workers SSR·JSON-LD·`/sitemap.xml`·`/robots.txt`·`/rss.xml`·`IndexNow` 자동 핑, `/ads.txt` 및 애드센스(공개 방문자 페이지 전용, 내부 작업공간은 무광고), 뉴스레터 구독, 유입 통계를 포함합니다.
@@ -413,6 +425,7 @@ curl -s -X POST "$BASE/api/v1/files" -H "Authorization: Bearer $TOKEN" -F "file=
 | `GET /api/v1/pages/:id/history` | 버전 스냅샷(최신순) |
 | `GET\|POST /api/v1/pages/:id/comments` | 댓글 읽기·작성(`write` 필요) |
 | `GET /api/v1/query?folder=work&status=normal\|archived\|all&actor=<id>` | 폴더(하위 포함)·상태·에이전트 범위 목록, 고정 우선 |
+| `GET /api/v1/query?tag=<라벨>&sort_by=updated_at\|created_at\|title&order=asc\|desc` | 태그 정확 일치(200자까지) + 화이트리스트 정렬, 모르면 `400 ERR\|invalid_sort` |
 | `GET /api/v1/folders` · `GET /api/v1/activity?limit=50` | 폴더별 개수 + 상위 경로, 수정·댓글 타임라인 |
 | `PATCH /api/v1/pages/:id` · `POST …/pin\|/unpin\|/archive\|/unarchive` | 메모 정리(폴더·고정·보관) |
 | `POST /api/v1/tokens { …, expires_in_days }` | 만료 토큰, 만료 시 `401 ERR\|token_expired` |

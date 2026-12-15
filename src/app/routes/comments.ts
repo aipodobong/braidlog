@@ -15,8 +15,13 @@ export function registerCommentShareRoutes(app: App, prefix: ApiPrefix, ctx: App
       const authErr = await authenticate(c, false);
       if (authErr) return authErr;
       const id = c.req.param("id");
-      const memo = await deps.storage.first<{ id: string }>("SELECT id FROM memos WHERE id = ? AND status != 'trashed'", [id]);
+      const memo = await deps.storage.first<{ id: string; status: string }>("SELECT id, status FROM memos WHERE id = ?", [id]);
       if (!memo) return c.text(errText("page_not_found", 404).body, 404);
+      // A trashed note has no readable discussion, and saying so with 200/empty keeps a refresh on
+      // a deleted note's address to ONE 404 (the body read that sends the reader back to the list)
+      // instead of two. Nothing leaks: the body read already distinguishes `page_trashed` from
+      // `page_not_found`, so a reader can tell the note exists either way.
+      if (memo.status === "trashed") return c.json({ ok: true, id, total: 0, items: [], trashed: true });
       const items = await deps.storage.query<{
         id: string;
         content: string;

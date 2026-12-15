@@ -287,6 +287,42 @@ export function extractFrontmatterTags(md: string): string[] {
   return [...new Set(out)];
 }
 
+/**
+ * One label per tag, whichever way the caller spelled the list.
+ *
+ * A tag arrives from three places that disagreed: an agent's explicit `tags: []`, a hashtag in the
+ * body, and the sidebar's `?tag=` filter. An editor that appended a tag without a separator stored
+ * `_e2e_check_20261215_remy_2326` + `편집반영2326` as one 37-character label, and the filter built a
+ * `LIKE` pattern from it that D1 refused ("LIKE or GLOB pattern too complex": D1 caps a LIKE
+ * pattern at 50 bytes, so `"` + tag + `"` + two `%` broke at 47 characters). The fix is not a longer
+ * pattern, it is one normaliser and an exact match: `json_each(tags_json).value = ?`.
+ *
+ * The normaliser therefore splits on the separators a text field actually receives (line breaks
+ * and commas), removes control characters, turns inner whitespace into `-` (a tag is one word; a
+ * space is the separator the editor forgot), trims, drops a leading `#`, and de-duplicates.
+ * `MAX_TAG_LEN` stays the caller's ceiling: this only makes the value matchable.
+ */
+export function normalizeTags(raw: unknown): string[] {
+  const entries: string[] = [];
+  const collect = (value: unknown) => {
+    if (typeof value === "string") entries.push(...value.split(/[\r\n\u2028\u2029,]+/));
+    else if (Array.isArray(value)) for (const item of value) collect(item);
+  };
+  collect(raw);
+  const out = new Set<string>();
+  for (const entry of entries) {
+    // Control characters (a pasted newline, a stray tab) are not part of a label.
+    const cleaned = entry
+      .replace(/[\u0000-\u001F\u007F]+/g, " ")
+      .replace(/\s+/g, "-")
+      .replace(/-{2,}/g, "-")
+      .replace(/^[#\s-]+|[\s-]+$/g, "");
+    if (!cleaned) continue;
+    out.add(cleaned);
+  }
+  return [...out];
+}
+
 export function markdownToBlocks(md: string): BlockItem[] {
   const lines = md.split("\n");
   const blocks: BlockItem[] = [];

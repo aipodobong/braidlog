@@ -178,9 +178,12 @@ export function registerNoteReadRoute(app: App, prefix: ApiPrefix, ctx: AppConte
 
       // M1: trashed notes are never served by a read endpoint. (`?reason=delete` used to
       // bypass this and leaked deleted notes to any reader.) Restore is the only way back.
-      if (!row || row.status === "trashed") {
-        return c.text(errText("page_not_found", 404).body, 404);
-      }
+      //
+      // The two refusals carry different codes: a note in the trash still exists, so the reader
+      // that kept it in an address can be told "this one is in the trash" and sent back to the
+      // list, instead of painting a generic error and leaving the pane on a dead address.
+      if (!row) return c.text(errText("page_not_found", 404).body, 404);
+      if (row.status === "trashed") return c.text(errText("page_trashed", 404).body, 404);
 
       // The ETag names the insight too: generating one changes neither `version` nor
       // `updated_at`, so a reader holding the note's old ETag would get a 304 for a payload

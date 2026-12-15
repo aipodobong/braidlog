@@ -40,7 +40,10 @@ export interface MemoDetail {
  * One answer from `GET /api/v1/pages/:id`: the body, or the reason there is none.
  * `unchanged` is the 304 case — the cached copy is still the newest one.
  */
-export type DetailFetch = { detail: MemoDetail | null; status: "ok" | "unchanged" | "notfound" | "error" };
+export type DetailFetch = {
+  detail: MemoDetail | null;
+  status: "ok" | "unchanged" | "notfound" | "trashed" | "error";
+};
 export type CommentsFetch = { rows: CommentRow[] | null; status: "ok" | "error" };
 
 export interface FolderRow {

@@ -31,3 +31,32 @@ function matchesListText(item: MemoSummary, needle: string): boolean {
 }
 export type { ListPageBody, FolderListBody, TagListBody, ActivityListBody };
 export { matchesListText };
+
+/**
+ * The four orders the feed offers, mapped to the API's whitelisted columns.
+ *
+ * `recent` sends no parameter at all: it is the server's default (pinned first, then newest
+ * update), so the request an untouched reader makes is byte-for-byte the one it always made.
+ */
+export type SortOrder = "recent" | "created_desc" | "created_asc" | "title_asc";
+
+export const SORT_OPTIONS: ReadonlyArray<{
+  id: SortOrder;
+  labelKey: "sort.recent" | "sort.createdDesc" | "sort.createdAsc" | "sort.titleAsc";
+}> = [
+  { id: "recent", labelKey: "sort.recent" },
+  { id: "created_desc", labelKey: "sort.createdDesc" },
+  { id: "created_asc", labelKey: "sort.createdAsc" },
+  { id: "title_asc", labelKey: "sort.titleAsc" },
+];
+
+export function sortParams(order: SortOrder): { sort_by?: string; order?: string } {
+  if (order === "created_desc") return { sort_by: "created_at", order: "desc" };
+  if (order === "created_asc") return { sort_by: "created_at", order: "asc" };
+  if (order === "title_asc") return { sort_by: "title", order: "asc" };
+  return {};
+}
+
+export function isSortOrder(value: unknown): value is SortOrder {
+  return value === "recent" || value === "created_desc" || value === "created_asc" || value === "title_asc";
+}

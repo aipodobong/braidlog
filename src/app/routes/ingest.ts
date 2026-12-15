@@ -3,7 +3,7 @@ import { MAX_TAGS, MAX_INGEST_BYTES } from "../constants.js";
 import { errText } from "../errors.js";
 import { readTextWithLimit } from "../http/body.js";
 import { tagsTooLong, parseMemoMeta } from "../notes/meta.js";
-import { extractHeadingsL1, extractSummaryL0, extractTags, extractTitle, isJunkTag, parseToonPayload, sha256Hex, stripFrontmatter } from "../../lib/note-utils.js";
+import { extractHeadingsL1, extractSummaryL0, extractTags, extractTitle, isJunkTag, normalizeTags, parseToonPayload, sha256Hex, stripFrontmatter } from "../../lib/note-utils.js";
 import { checkTokenWrite, knownMentionActors, syncMentions } from "../notes/guardrails.js";
 import type { AppContext } from "../context.js";
 import type { MemoMeta } from "../notes/meta.js";
@@ -42,7 +42,7 @@ export function registerIngestRoute(app: App, prefix: ApiPrefix, ctx: AppContext
           const validatedMeta = parseMemoMeta(body);
           if (!validatedMeta.ok) return c.text(errText(validatedMeta.code, 400).body, 400);
           meta = { folder: validatedMeta.folder, pinned: validatedMeta.pinned, status: validatedMeta.status };
-          explicitTags = (body.tags as string[] | undefined) ?? [];
+          explicitTags = normalizeTags(body.tags);
           if (body.toon !== undefined) {
             if (typeof body.toon !== "string") return c.text(errText("invalid_ingest_payload", 400).body, 400);
             const parsed = parseToonPayload(body.toon);
@@ -123,7 +123,7 @@ export function registerIngestRoute(app: App, prefix: ApiPrefix, ctx: AppContext
       const title = extractTitle(cleanContent);
       const summaryL0 = extractSummaryL0(cleanContent);
       const headings = extractHeadingsL1(cleanContent);
-      const tags = [...new Set([...explicitTags, ...extractTags(cleanContent)])];
+      const tags = [...new Set([...normalizeTags(explicitTags), ...extractTags(cleanContent)])];
       if (tagsTooLong(tags)) return c.text(errText("tag_too_long", 400).body, 400);
       if (tags.length > MAX_TAGS) {
         return c.text(errText("too_many_tags", 400).body, 400);

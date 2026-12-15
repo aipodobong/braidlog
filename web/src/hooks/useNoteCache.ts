@@ -273,7 +273,11 @@ export function useNoteCache(token: string): NoteCache {
           // A deleted note must not come back from the device on the next offline open.
           detailCacheRef.current.delete(id);
           removePersistedBody(token, id);
-          return { detail: null, status: "notfound" };
+          // A note in the trash is not gone: its address still opens (a bookmark, a refresh after
+          // the delete) and the server says which of the two it is. The reader is sent back to the
+          // list with "휴지통에 있는 메모" instead of a pane that keeps a dead address open.
+          const code = (await res.text().catch(() => "")).trim();
+          return { detail: null, status: code.includes("page_trashed") ? "trashed" : "notfound" };
         }
         if (!res.ok) return { detail: null, status: "error" };
         const loaded = (await res.json()) as MemoDetail;

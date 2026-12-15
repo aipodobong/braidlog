@@ -32,7 +32,16 @@ import { avatarActorList } from "../lib/avatar-actors";
 import { blobToDataUrl, headingsOf, previewSummary, readInviteToken, stripWikiMarks, tagsOf } from "../lib/note-utils";
 import { useNoteCache } from "./useNoteCache";
 import { listCacheKey, useListCache } from "./useListCache";
-import { matchesListText, type ActivityListBody, type FolderListBody, type ListPageBody, type TagListBody } from "./workspace/list-types";
+import {
+  isSortOrder,
+  matchesListText,
+  sortParams,
+  type ActivityListBody,
+  type FolderListBody,
+  type ListPageBody,
+  type SortOrder,
+  type TagListBody,
+} from "./workspace/list-types";
 import { useCollabSurfaces } from "./workspace/useCollabSurfaces";
 import { useEditorActions } from "./workspace/useEditorActions";
 import { useToasts } from "./workspace/useToasts";
@@ -108,6 +117,14 @@ export function useWorkspace() {
   const [searchText, setSearchText] = useState("");
   const [searchOpen, setSearchOpen] = useState(false);
   const [tagFilter, setTagFilter] = useState<string | null>(null);
+  // The feed's order: the four the API supports, remembered per device. `recent` is the default
+  // (pinned first, then newest update) and sends no parameter; the other three go to the
+  // whitelisted `sort_by`/`order` on `/query`.
+  const [sortOrder, setSortOrderState] = useState<SortOrder>(() => {
+    if (typeof window === "undefined") return "recent";
+    const stored = window.localStorage.getItem("sn2.sort");
+    return isSortOrder(stored) ? stored : "recent";
+  });
   // #12: tags come from the whole workspace, not from the one page of notes the list has loaded.
   const [globalTags, setGlobalTags] = useState<Array<{ tag: string; count: number }>>([]);
   // Organisation: folder tree, pinned/archived/activity views, actor filter.
@@ -168,6 +185,19 @@ export function useWorkspace() {
   // request; the older one may still be on the wire, and its rows must not overwrite the newer
   // answer (the classic "click All notes, see the tag's page arrive last" bug).
   const listReqRef = useRef(0);
+  // The search box's timer and the list's own request. Typing schedules one request; pressing
+  // Enter used to fire a second one for the same words (the debounce kept running after the
+  // press), so one search cost two `/query` calls — the report measured them back to back
+  // (742ms + 1,210ms). A single trigger and an `AbortController` mean the words are asked once and
+  // the older answer cannot land on top of the newer one.
+  const searchTimerRef = useRef<number | null>(null);
+  const listAbortRef = useRef<AbortController | null>(null);
+  const cancelSearchTimer = () => {
+    if (searchTimerRef.current !== null) {
+      window.clearTimeout(searchTimerRef.current);
+      searchTimerRef.current = null;
+    }
+  };
   // The filters the list on screen was actually loaded with (`loadList` may be called with
   // options that differ from state). `loadMore` reads the next page for *that* list, and only
   // that list may append to the workspace totals.
@@ -177,7 +207,8 @@ export function useWorkspace() {
     folder: string | null;
     actor: string | null;
     tag: string | null;
-  }>({ q: "", scope: "all", folder: null, actor: null, tag: null });
+    sort: SortOrder;
+  }>({ q: "", scope: "all", folder: null, actor: null, tag: null, sort: "recent" });
   // Which `/tags` answer the sidebar may paint: a scope change issues a new request while the
   // older one is still in the air, and the late answer used to describe the wrong folder.
   const tagsReqRef = useRef(0);
@@ -558,7 +589,7 @@ export function useWorkspace() {
 
   const loadList = async (
     q = searchTermRef.current,
-    opts?: { scope?: ViewScope; folder?: string | null; actor?: string | null; tag?: string | null },
+    opts?: { scope?: ViewScope; folder?: string | null; actor?: string | null; tag?: string | null; sort?: SortOrder },
   ) => {
     // Any list the reader navigates to replaces the viewer-test page.
     leaveViewerTest();
@@ -573,16 +604,17 @@ export function useWorkspace() {
     // The tag is resolved here (not from state later) so a caller that clears the filter can
     // pass `{ tag: null }` and be sure the request does not carry the old tag.
     const wantedTag = opts?.tag !== undefined ? opts.tag : tagFilter;
+    const wantedSort = opts?.sort ?? sortOrder;
     // Which `/query` answer owns the list. A filter, a search or a scope change issues a new
     // request; the older one may still be on the wire, and its rows must not overwrite the newer
     // answer (the classic "click All notes, see the tag's page arrive last" bug).
     const reqId = ++listReqRef.current;
-    listQueryRef.current = { q, scope: wantedScope, folder: wantedFolder, actor: wantedActor, tag: wantedTag };
-    // One snapshot per (search, scope, folder, actor, tag). A search answer is per-keystroke and
+    listQueryRef.current = { q, scope: wantedScope, folder: wantedFolder, actor: wantedActor, tag: wantedTag, sort: wantedSort };
+    // One snapshot per (search, scope, folder, actor, tag, sort). A search answer is per-keystroke and
     // stays on the network; every scope the reader lands on is cached.
     const snapshotKey = q.trim()
       ? null
-      : listCacheKey({ surface: "query", scope: wantedScope, folder: wantedFolder, actor: wantedActor, tag: wantedTag });
+      : listCacheKey({ surface: "query", scope: wantedScope, folder: wantedFolder, actor: wantedActor, tag: wantedTag, sort: wantedSort });
     // 0ms paint: the list this reader last saw in this scope, drawn before the network answers.
     const snapshot = snapshotKey ? listCache.peek<ListPageBody>(snapshotKey) : null;
     // Only the whole live workspace teaches the chrome its totals: a cached archive/folder/tag
@@ -602,6 +634,8 @@ export function useWorkspace() {
     } else {
       setListLoading(true);
     }
+    // Held outside `try` so the catch can tell a cancel from a failure.
+    let controller: AbortController | null = null;
     try {
       const params = new URLSearchParams({ limit: "40" });
       if (q.trim()) params.set("q", q.trim());
@@ -613,10 +647,20 @@ export function useWorkspace() {
       if (wantedActor) params.set("actor", wantedActor);
       // #12: the tag filter is a server-side scope, so it reaches notes past the first page.
       if (wantedTag) params.set("tag", wantedTag);
+      // The order is the API's, not the browser's: `sort_by` is a whitelisted column and `order`
+      // is asc/desc. `recent` sends nothing, so the default request stays as small as it was.
+      const order = sortParams(wantedSort);
+      if (order.sort_by) params.set("sort_by", order.sort_by);
+      if (order.order) params.set("order", order.order);
       const headers: Record<string, string> = authHeaders();
       // The background pass costs a 304 when nothing moved, so the painted snapshot stays.
       if (snapshot?.etag) headers["If-None-Match"] = snapshot.etag;
-      const res = await fetch(`/api/v1/query?${params.toString()}`, { headers });
+      // One list request in flight: a newer filter, scope or search term cancels the one before it
+      // at the browser, instead of leaving two answers to race for the screen.
+      listAbortRef.current?.abort();
+      controller = new AbortController();
+      listAbortRef.current = controller;
+      const res = await fetch(`/api/v1/query?${params.toString()}`, { headers, signal: controller.signal });
       // A newer request owns the screen now: this answer (an old filter, an old scope) is stale.
       if (reqId !== listReqRef.current) return;
       if (res.status === 304) {
@@ -689,6 +733,8 @@ export function useWorkspace() {
       // The five notes a thumb is most likely to hit next, fetched while the reader scans the list.
       if (!q.trim() && !wantedTag && reqId === listReqRef.current) warmTopNotes(list);
     } catch {
+      // A cancelled request is not a failure: the request that replaced it owns the screen.
+      if (controller?.signal.aborted) return;
       // Offline with a snapshot on screen: the list the reader last saw beats an empty one.
       if (reqId === listReqRef.current && !snapshot) setListError("error");
     } finally {
@@ -837,6 +883,10 @@ export function useWorkspace() {
       if (query.folder !== null) params.set("folder", query.folder);
       if (query.actor) params.set("actor", query.actor);
       if (query.tag) params.set("tag", query.tag);
+      // A title/created order pages by `off|<n>`: the same order has to be sent with page 2.
+      const moreOrder = sortParams(query.sort);
+      if (moreOrder.sort_by) params.set("sort_by", moreOrder.sort_by);
+      if (moreOrder.order) params.set("order", moreOrder.order);
       const res = await fetch(`/api/v1/query?${params.toString()}`, {
         headers: authHeaders(),
       });
@@ -1596,14 +1646,18 @@ export function useWorkspace() {
     if (!searchOpen) return;
     const trimmed = searchText.trim();
     if (trimmed === search) return;
-    const timer = window.setTimeout(() => {
+    // One timer, held in a ref so a press can cancel it: Enter used to run its own load and the
+    // debounce still fired for the same words a moment later.
+    cancelSearchTimer();
+    searchTimerRef.current = window.setTimeout(() => {
+      searchTimerRef.current = null;
       setSearch(trimmed);
       setTagFilter(null);
       // State updates are not visible to the request issued in the same tick: pass the cleared
       // tag explicitly, or the search would still be filtered by the tag it just dropped.
       void loadList(trimmed, { tag: null });
     }, 300);
-    return () => window.clearTimeout(timer);
+    return cancelSearchTimer;
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [searchText, searchOpen]);
 
@@ -1824,12 +1878,18 @@ export function useWorkspace() {
           setEditing(true);
         }
       }
-    } else if (result.status === "notfound") {
+    } else if (result.status === "notfound" || result.status === "trashed") {
+      // The address outlived the note. The pane is cleared and the list comes back in the same
+      // frame, so a refresh on a deleted note's URL lands on the workspace instead of an error
+      // card that the reader has to leave by hand (the report's "조용히 목록으로 돌아가지 않는다").
+      // The trash gets its own sentence: the note is still restorable.
+      const trashed = result.status === "trashed";
       editAfterLoadRef.current = null;
-      setDetail(null);
-      setDetailError("notfound");
-      setDetailBodyPending(false);
-      setDetailPreview(null);
+      clearDetailSurfaces();
+      if (window.location.pathname.startsWith("/memo")) {
+        window.history.replaceState({ ...(window.history.state ?? {}), memoId: null }, "", `/${window.location.search}`);
+      }
+      showToast(t(trashed ? "error.pageTrashed" : "error.noteNotFound"));
     } else {
       // A failed fetch must never leave a blank pane behind, but a cached body stays readable.
       editAfterLoadRef.current = null;
@@ -2011,12 +2071,29 @@ export function useWorkspace() {
   };
 
   const applySearch = (q: string) => {
+    // The press is the trigger for these words: the typing timer (if any) would ask for them again.
+    cancelSearchTimer();
+    // The list on screen is already these words: pressing again asks the same question, and the
+    // report measured exactly that as a second `/query` for one search.
+    if (q === search && tagFilter === null) return;
     setSearch(q);
     setTagFilter(null);
     void loadList(q, { tag: null });
   };
 
+  const changeSort = (next: SortOrder) => {
+    if (next === sortOrder) return;
+    setSortOrderState(next);
+    try {
+      window.localStorage.setItem("sn2.sort", next);
+    } catch {
+      // A device that refuses storage still sorts for this session.
+    }
+    void loadList(searchTermRef.current, { sort: next });
+  };
+
   const clearSearch = () => {
+    cancelSearchTimer();
     setSearch("");
     setSearchText("");
     setTagFilter(null);
@@ -2853,6 +2930,7 @@ export function useWorkspace() {
     dropTargetProps, trashDropProps, folderActions: { create: createFolder, rename: renameFolder, remove: deleteFolder, moveUncategorized: moveUncategorizedToFolder }, hideEmptyUncategorized, toggleHideEmptyUncategorized, moveMemoToFolder, trashMemoById, openShare, setShareEnabled, shareUrl, attachCommentFiles, detailId,
     loadComments, drawerPanelRef, editAfterLoadRef, openDetailForEdit, openDetail, goHome, closeDetail,
     handleSaveEdit, reloadLatestEdit, applySearch, clearSearch, toggleSearch, toggleTag, applyScope, selectFolder,
+    sortOrder, changeSort,
     selectActor, toggleFolderCollapse, setMemoFlag, toggleTaskAt, handleEditorPaste, handleEditorDrop,
     handleCreate, handleDelete, handleInsight, handleDeleteInsight, handleWikiClick, handleImportFiles, exportObsidian, openStats,
     copyText, loadTokens, openInvite, createInvite, shareInvite, changeTokenRole, revokeToken, openTrash,

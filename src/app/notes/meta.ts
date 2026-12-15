@@ -1,5 +1,5 @@
 // Note metadata: the optional organise fields and the explicit tag list.
-import { extractTags, isJunkTag, normalizeFolder } from "../../lib/note-utils.js";
+import { extractTags, isJunkTag, normalizeFolder, normalizeTags } from "../../lib/note-utils.js";
 import { MAX_TAG_LEN, MEMO_STATUSES } from "../constants.js";
 type MemoMeta = { folder?: string; pinned?: boolean; status?: "normal" | "archived" };
 
@@ -11,7 +11,9 @@ type MemoMeta = { folder?: string; pinned?: boolean; status?: "normal" | "archiv
 function parseExplicitTags(raw: unknown): { ok: true; tags?: string[] } | { ok: false; code: string } {
   if (raw === undefined) return { ok: true };
   if (!Array.isArray(raw) || !raw.every((t) => typeof t === "string")) return { ok: false, code: "invalid_tags" };
-  const tags = [...new Set((raw as string[]).map((t) => t.trim()).filter(Boolean))];
+  // One normaliser for every entry point (`notes`, `transfer`, `?tag=`): an entry that arrived
+  // with a line break or a comma is split, control characters go, and the same label is stored once.
+  const tags = normalizeTags(raw);
   // A 10 KB "tag" is a payload, not a label: refuse it instead of storing it.
   if (tags.some((tag) => tag.length > MAX_TAG_LEN)) return { ok: false, code: "tag_too_long" };
   return { ok: true, tags };

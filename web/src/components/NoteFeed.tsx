@@ -8,7 +8,7 @@
  */
 
 import type { Dispatch, RefObject, SetStateAction } from "react";
-import { Activity, Folder, LayoutGrid, List, Pencil, Pin, Search, X } from "lucide-react";
+import { Activity, ArrowUpDown, Folder, LayoutGrid, List, Pencil, Pin, Search, X } from "lucide-react";
 import type { createTranslator, Locale } from "../i18n";
 import { actorKind, actorName } from "../lib/actor";
 import { Avatar } from "./Avatar";
@@ -19,6 +19,7 @@ import { NoteComposer } from "./NoteComposer";
 import type { ClipboardEvent as ReactClipboardEvent, DragEvent as ReactDragEvent } from "react";
 import type { ToolbarAction } from "../lib/markdown-toolbar";
 import { formatStamp, stripWikiMarks, tagsOf } from "../lib/note-utils";
+import { SORT_OPTIONS, type SortOrder } from "../hooks/workspace/list-types";
 import type { ActivityRow, MemoSummary, ViewScope } from "../types";
 
 export interface ActivityFeedProps {
@@ -140,12 +141,15 @@ export interface NoteFeedProps {
   totalNotes: number;
   viewMode: "list" | "gallery";
   setViewMode: Dispatch<SetStateAction<"list" | "gallery">>;
+  /** The feed's order (the API's whitelisted sort), and the control that changes it. */
+  sortOrder: SortOrder;
+  changeSort: (next: SortOrder) => void;
   listError: "auth" | "error" | null;
   listLoading: boolean;
   items: MemoSummary[];
   loadList: (
     q?: string,
-    opts?: { scope?: ViewScope; folder?: string | null; actor?: string | null; tag?: string | null },
+    opts?: { scope?: ViewScope; folder?: string | null; actor?: string | null; tag?: string | null; sort?: SortOrder },
   ) => void;
   nextCursor: string | null;
   loadingMore: boolean;
@@ -211,6 +215,8 @@ export function NoteFeed({
   setViewMode,
   listError,
   listLoading,
+  sortOrder,
+  changeSort,
   items,
   loadList,
   nextCursor,
@@ -442,6 +448,24 @@ export function NoteFeed({
                   >
                     <LayoutGrid className="size-[18px]" />
                   </button>
+                </div>
+                {/* Order of the feed: a server-side sort, so it holds past the first page. */}
+                <div className="flex h-9 items-center rounded-lg border px-1" style={{ backgroundColor: "var(--surface)", borderColor: "var(--border)" }}>
+                  <ArrowUpDown className="size-3.5 shrink-0" aria-hidden="true" style={{ color: "var(--muted)" }} />
+                  <select
+                    aria-label={t("sort.label")}
+                    title={t("sort.label")}
+                    value={sortOrder}
+                    onChange={(e) => changeSort(e.target.value as SortOrder)}
+                    className="h-full max-w-[9.5rem] cursor-pointer rounded bg-transparent pl-1 pr-0.5 text-[12px] outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)]"
+                    style={{ color: "var(--text)" }}
+                  >
+                    {SORT_OPTIONS.map((opt) => (
+                      <option key={opt.id} value={opt.id}>
+                        {t(opt.labelKey)}
+                      </option>
+                    ))}
+                  </select>
                 </div>
               </div>
 
