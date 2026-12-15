@@ -1,4 +1,5 @@
 import { createSupernoteApp, withSecurityHeaders } from "./app.js";
+import { GENERATED_BUILD_SHA, GENERATED_DEPLOYED_AT } from "./generated-build-info.js";
 import { aiAnswerText, normalizeInsightText } from "./lib/insight-text.js";
 import type { AiAdapter } from "./storage/adapter.js";
 import { R2BlobAdapter } from "./storage/blob-adapter.js";
@@ -303,7 +304,11 @@ export default {
       url.pathname === "/robots.txt" ||
       url.pathname === "/rss.xml" ||
       url.pathname === "/en/rss.xml" ||
-      url.pathname === "/ads.txt";
+      url.pathname === "/ads.txt" ||
+      url.pathname === "/terms" ||
+      url.pathname === "/privacy" ||
+      url.pathname === "/en/terms" ||
+      url.pathname === "/en/privacy";
     if (!url.pathname.startsWith("/api/") && url.pathname !== "/llms.txt" && !isPublicBlogRoute && env.ASSETS) {
       const assetResp = await env.ASSETS.fetch(request);
       // A build asset that does not exist must not be answered with the SPA's index.html: the
@@ -344,8 +349,8 @@ export default {
       vector,
       ai: createWorkerAi(env),
       blob: env.BUCKET ? new R2BlobAdapter(env.BUCKET) : undefined,
-      buildSha: env.BUILD_SHA,
-      deployedAt: env.DEPLOYED_AT,
+      buildSha: env.BUILD_SHA && env.BUILD_SHA !== "v2.0.0-staging" ? env.BUILD_SHA : GENERATED_BUILD_SHA,
+      deployedAt: env.DEPLOYED_AT ?? GENERATED_DEPLOYED_AT,
       readOnlyDemo: env.READ_ONLY_DEMO === "true",
       humanActors: env.HUMAN_ACTORS,
       trustProxy: env.TRUST_PROXY === "true",

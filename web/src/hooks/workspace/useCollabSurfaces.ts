@@ -248,7 +248,6 @@ export function useCollabSurfaces(deps: CollabDeps) {
   };
 
   const purgeTrashed = async (id: string) => {
-    if (!window.confirm(t("trash.purgeConfirm"))) return;
     setTrashBusy(true);
     try {
       const res = await fetch(`/api/v1/pages/${id}?hard=true`, { method: "DELETE", headers: authHeaders() });

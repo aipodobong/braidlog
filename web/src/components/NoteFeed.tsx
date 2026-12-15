@@ -399,7 +399,9 @@ export function NoteFeed({
                   {tagFilter
                     ? `#${tagFilter} · ${visibleItems.length} / ${totalNotes}`
                     : search
-                      ? `${t("search.applied")} · “${search}”`
+                      ? listLoading
+                        ? `${t("search.applied")} · “${search}”`
+                        : `“${search}” · ${visibleItems.length} / ${totalNotes}`
                       : listError
                         ? `— / ${totalNotes}`
                         : `${visibleItems.length} / ${totalNotes}`}
@@ -555,6 +557,8 @@ export function NoteFeed({
                         className="stitch-card sn2-card flex cursor-pointer flex-col p-3.5 hover:opacity-90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)]"
                         style={{
                           opacity: dragMemoId === item.id ? 0.5 : undefined,
+                          contentVisibility: "auto",
+                          containIntrinsicSize: "auto 120px",
                           animation: `sn2-card-in 260ms cubic-bezier(0.22, 1, 0.36, 1) ${Math.min(cardIndex * 26, 180)}ms backwards`,
                         }}
                       >

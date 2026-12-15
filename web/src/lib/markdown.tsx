@@ -1,13 +1,16 @@
-import { useState } from "react";
+import { Suspense, lazy, useState } from "react";
 import type { CSSProperties, ReactNode } from "react";
 import { isTableDelimiterRow, parseInlineLink, splitTableRow } from "./markdown-inline";
 import { isSafeUrl as isSafeMarkdownUrl } from "./safe-url";
 import { isPreviewableDocument } from "./doc-kinds";
-import { MermaidBlock } from "./mermaid";
-import { SvgBlock } from "./svg-block";
-import { D2Block } from "./d2-block";
-import { HtmlSandbox } from "./html-sandbox";
 import { looksLikeHtml } from "./html-sandbox-core";
+
+// Heavy renderers (Mermaid, D2, DOMPurify for SVG/HTML) are lazy-loaded so the initial feed
+// bundle stays small and only loads them when a note actually renders such a block.
+const MermaidBlock = lazy(() => import("./mermaid").then((m) => ({ default: m.MermaidBlock })));
+const SvgBlock = lazy(() => import("./svg-block").then((m) => ({ default: m.SvgBlock })));
+const D2Block = lazy(() => import("./d2-block").then((m) => ({ default: m.D2Block })));
+const HtmlSandbox = lazy(() => import("./html-sandbox").then((m) => ({ default: m.HtmlSandbox })));
 
 type Block =
   | { type: "heading"; level: number; text: string }
@@ -493,45 +496,52 @@ export function MarkdownView({
             const lang = block.lang.toLowerCase();
             if (lang === "mermaid") {
               return (
-                <MermaidBlock
-                  key={i}
-                  code={block.code}
-                  errorLabel={mermaidErrorLabel}
-                />
+                <Suspense key={i} fallback={<div className="my-1 h-24 animate-pulse rounded-lg" style={{ backgroundColor: "var(--surface-2)" }} />}>
+                  <MermaidBlock
+                    code={block.code}
+                    errorLabel={mermaidErrorLabel}
+                  />
+                </Suspense>
               );
             }
             // A ```svg block is a picture, not source to scroll: sanitised with DOMPurify's SVG
             // profile and drawn inside a shadow root, with every external reference removed.
             if (lang === "svg") {
-              return <SvgBlock key={i} markup={block.code} errorLabel={svgErrorLabel} />;
+              return (
+                <Suspense key={i} fallback={<div className="my-1 h-24 animate-pulse rounded-lg" style={{ backgroundColor: "var(--surface-2)" }} />}>
+                  <SvgBlock markup={block.code} errorLabel={svgErrorLabel} />
+                </Suspense>
+              );
             }
             // ```d2 draws a flowchart with D2's browser WASM, lazy-loaded on the first such
             // block: `d2-elk` picks the ELK layout, `d2-sketch` the hand-drawn style.
             if (lang === "d2" || lang === "d2-elk" || lang === "d2-sketch") {
               return (
-                <D2Block
-                  key={i}
-                  code={block.code}
-                  errorLabel={d2ErrorLabel}
-                  loadingLabel={d2LoadingLabel}
-                  layout={lang === "d2-elk" ? "elk" : "dagre"}
-                  sketch={lang === "d2-sketch"}
-                />
+                <Suspense key={i} fallback={<div className="my-1 h-24 animate-pulse rounded-lg" style={{ backgroundColor: "var(--surface-2)" }} />}>
+                  <D2Block
+                    code={block.code}
+                    errorLabel={d2ErrorLabel}
+                    loadingLabel={d2LoadingLabel}
+                    layout={lang === "d2-elk" ? "elk" : "dagre"}
+                    sketch={lang === "d2-sketch"}
+                  />
+                </Suspense>
               );
             }
             // A ```html block is a draft to look at, not source to scroll: render it in the
             // sandboxed frame with a one-press "Copy HTML" for a blog editor.
             if (looksLikeHtml(block.lang)) {
               return (
-                <HtmlSandbox
-                  key={i}
-                  html={block.code}
-                  label={htmlLabels?.label ?? "HTML"}
-                  copyLabel={htmlLabels?.copy ?? "Copy HTML"}
-                  copiedLabel={htmlLabels?.copied ?? "Copied"}
-                  previewLabel={htmlLabels?.preview ?? "Preview"}
-                  sourceLabel={htmlLabels?.source ?? "HTML"}
-                />
+                <Suspense key={i} fallback={<div className="my-1 h-24 animate-pulse rounded-lg" style={{ backgroundColor: "var(--surface-2)" }} />}>
+                  <HtmlSandbox
+                    html={block.code}
+                    label={htmlLabels?.label ?? "HTML"}
+                    copyLabel={htmlLabels?.copy ?? "Copy HTML"}
+                    copiedLabel={htmlLabels?.copied ?? "Copied"}
+                    previewLabel={htmlLabels?.preview ?? "Preview"}
+                    sourceLabel={htmlLabels?.source ?? "HTML"}
+                  />
+                </Suspense>
               );
             }
             return (

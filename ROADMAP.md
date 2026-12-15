@@ -26,7 +26,7 @@
 | Phase | Priority | Theme | Status | Exit gate |
 |---|---|---|---|---|
 | 1 | P0 | Reliability recovery (batch 7) | **Delivered 2026-12-15** | E2E 10/10 PASS, console 4xx/5xx 0 |
-| 2 | P0 | Perceived speed (batch 8) | Next | CPU 4x INP < 200 ms, write API < 800 ms, first list < 400 ms |
+| 2 | P0 | Perceived speed & gate fixes (batch 8) | **8-A Delivered 2026-12-16** | CPU 4x INP < 200 ms, write API < 800 ms, first list < 400 ms |
 | 3 | P1 | D1 operating safety (batch 9-A) | Planned | D1 writes < 10,000 rows/day, 304 hit rate > 95% |
 | 4 | P1 | Direct blog publishing & `Z:` backup (batch 9-B) | Planned | Scheduled publish E2E PASS, zero-token backup + restore drill PASS |
 | 5 | P2 | Legacy cleanup & CI quality gates (batch 9-C) | Planned | Legacy identifiers 0 in code/config, CI gates on E2E + INP regression |
@@ -82,8 +82,16 @@ note were removed. The `Z:` backup and the D1 daily-budget questions belong to P
 
 ---
 
-## Phase 2 — Perceived speed (P0) · batch 8
+## Phase 2 — Perceived speed & gate fixes (P0) · batch 8
 
+### Batch 8-A (delivered 2026-12-16 from live gate reports `5ecdb7b2`, `bcf7d2da`, `dee618e4`, `ad1a0c52`)
+- ✅ **Initial bundle split**: `SvgBlock`, `HtmlSandbox`, `D2Block`, `MermaidBlock` are now `React.lazy` in `web/src/lib/markdown.tsx`, removing `vendor-markdown` (294 KB, `dompurify`) from the initial `index.html` `modulepreload` — initial JS dropped from 815 KB (246 KB gzip) to 513 KB (154 KB gzip).
+- ✅ **Feed card rendering**: Added `contentVisibility: "auto"` + `containIntrinsicSize: "auto 120px"` to `NoteFeed` cards.
+- ✅ **Search status fix**: `NoteFeed` now shows `Searching…` only while `listLoading` is true, and displays `“query” · N / total` once loaded.
+- ✅ **Trash permanent delete fix**: Replaced `window.confirm()` in `purgeTrashed` with an inline two-step confirmation UI in `Modals.tsx`.
+- ✅ **Legal & build metadata**: Added `/terms`, `/privacy`, `/en/terms`, `/en/privacy` HTML routes and automated `BUILD_SHA` / `DEPLOYED_AT` injection via `scripts/write-build-info.mjs` for `/api/health`. (Billing/refund flows remain out of scope until Phase 5 commercialization.)
+
+### Batch 8-B (remaining)
 Target: the profiling run's worst flow (scroll → ten note switches, 750 notes) at CPU 4x.
 
 - `formatStamp` — one cached `Intl.RelativeTimeFormat`/`DateTimeFormat` per locale instead of a

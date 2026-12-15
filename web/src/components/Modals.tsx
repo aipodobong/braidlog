@@ -222,6 +222,11 @@ export function Modals({
   // A clipboard call that the browser refused must not read as "copied!".
   const [shareCopyFailed, setShareCopyFailed] = useState(false);
   const [blogPostState, setBlogPostState] = useState<{ published: boolean; slug: string; url: string } | null>(null);
+  const [confirmPurgeId, setConfirmPurgeId] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!trashOpen) setConfirmPurgeId(null);
+  }, [trashOpen]);
   const [blogSlugInput, setBlogSlugInput] = useState("");
   const [blogBusy, setBlogBusy] = useState(false);
   const [blogError, setBlogError] = useState<string | null>(null);
@@ -1154,18 +1159,43 @@ export function Modals({
                     >
                       <RotateCcw className="size-3.5" /> {t("trash.restore")}
                     </button>
-                    {myRole === "admin" && (
-                      <button
-                        type="button"
-                        disabled={trashBusy}
-                        onClick={() => void purgeTrashed(row.id)}
-                        title={t("trash.purgeConfirm")}
-                        className="stitch-btn h-8 gap-1.5 px-2.5 text-xs text-[var(--error-text)] disabled:opacity-45"
-                        style={{ backgroundColor: "var(--bg)" }}
-                      >
-                        <Trash2 className="size-3.5" /> {t("trash.purge")}
-                      </button>
-                    )}
+                    {myRole === "admin" &&
+                      (confirmPurgeId === row.id ? (
+                        <>
+                          <button
+                            type="button"
+                            disabled={trashBusy}
+                            onClick={() => setConfirmPurgeId(null)}
+                            className="stitch-btn h-8 px-2.5 text-xs disabled:opacity-45"
+                            style={{ backgroundColor: "var(--bg)" }}
+                          >
+                            {t("common.cancel")}
+                          </button>
+                          <button
+                            type="button"
+                            disabled={trashBusy}
+                            onClick={() => {
+                              setConfirmPurgeId(null);
+                              void purgeTrashed(row.id);
+                            }}
+                            className="stitch-btn h-8 gap-1.5 px-2.5 text-xs font-semibold text-[var(--error-text)] disabled:opacity-45"
+                            style={{ backgroundColor: "var(--bg)" }}
+                          >
+                            <Trash2 className="size-3.5" /> {t("trash.purge")}
+                          </button>
+                        </>
+                      ) : (
+                        <button
+                          type="button"
+                          disabled={trashBusy}
+                          onClick={() => setConfirmPurgeId(row.id)}
+                          title={t("trash.purgeConfirm")}
+                          className="stitch-btn h-8 gap-1.5 px-2.5 text-xs text-[var(--error-text)] disabled:opacity-45"
+                          style={{ backgroundColor: "var(--bg)" }}
+                        >
+                          <Trash2 className="size-3.5" /> {t("trash.purge")}
+                        </button>
+                      ))}
                   </div>
                 </div>
               ))}

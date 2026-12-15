@@ -14,6 +14,7 @@ import { registerImageProxyRoute } from "./image-proxy.js";
 import { registerInboxRoutes } from "./inbox.js";
 import { registerIngestRoute } from "./ingest.js";
 import { registerLibraryRoutes } from "./library.js";
+import { registerLegalRoutes } from "./legal.js";
 import { registerNoteBlockRoutes, registerNoteDeleteRoutes, registerNoteLockRoutes, registerNoteReadRoute, registerNoteWriteRoutes } from "./notes.js";
 import { registerPublicBlogRoutes } from "./public-blog.js";
 import { registerQueryRoute } from "./query.js";
@@ -47,4 +48,5 @@ registerInsightRoute(app, prefix, ctx);
 registerMcpRoute(app, prefix, ctx);
 registerInboxRoutes(app, prefix, ctx);
 registerPublicBlogRoutes(app, prefix, ctx);
+if (prefix === "/api/v1") registerLegalRoutes(app);
 }
