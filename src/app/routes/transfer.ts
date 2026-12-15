@@ -5,7 +5,7 @@ import { readTextWithLimit } from "../http/body.js";
 import { normalizeManifestTimestamp } from "../http/keys.js";
 import { tagsTooLong, parseMemoMeta } from "../notes/meta.js";
 import { carriesScope } from "../notes/guardrails.js";
-import { buildZip, extractFrontmatterTags, extractHeadingsL1, extractSummaryL0, extractTags, extractTitle, normalizeFolder, sanitizeZipEntryName, sha256Hex, stripFrontmatter, ZipLimitError, ZIP_LIMITS } from "../../lib/note-utils.js";
+import { buildZip, extractFrontmatterTags, extractHeadingsL1, extractSummaryL0, extractTags, extractTitle, normalizeFolder, normalizeTags, sanitizeZipEntryName, sha256Hex, stripFrontmatter, ZipLimitError, ZIP_LIMITS } from "../../lib/note-utils.js";
 import type { StatementSpec } from "../../storage/adapter.js";
 import type { AppContext } from "../context.js";
 import type { ApiPrefix, App, MemoRow } from "../types.js";
@@ -183,8 +183,8 @@ export function registerImportRoute(app: App, prefix: ApiPrefix, ctx: AppContext
             ? (manifestNote.tags as unknown[]).filter((t): t is string => typeof t === "string")
             : [];
         const tags = [...new Set([
-          ...(Array.isArray(f.tags) ? f.tags.filter((t) => typeof t === "string") : []),
-          ...manifestTags,
+          ...normalizeTags(Array.isArray(f.tags) ? f.tags.filter((t) => typeof t === "string") : []),
+          ...normalizeTags(manifestTags),
           ...extractFrontmatterTags(f.content),
           ...extractTags(clean),
         ])];
