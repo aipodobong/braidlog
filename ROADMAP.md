@@ -69,7 +69,9 @@ Source: the live E2E sweep (`372e4a78`, `f82bf81b`) and the UI profiling run (`a
    admins, and the browser check now drives delete to completion.
 
 **Evidence.** `npm test` **282/282** (275 + 7 new in `tests/qa-batch7.test.ts`), `tsc` (server +
-web) 0 errors, web build green, deployed to `braidlog-staging` and measured on the live URL:
+web) 0 errors, web build green, commits `2ada869` (the five fixes) and `d4eaf2e` (a ZIP import
+normalises its tag lists too), deployed to `braidlog-staging` as version
+`4c154664-1fb4-4248-b777-fe63765c1f6a` and measured on the live URL:
 tag filter 200, `sort_by=title&order=asc` ordered with `next_cursor: off|4`, invalid sort/order
 400, trashed id `ERR|page_trashed`, missing id `ERR|page_not_found`, published post HTML with one
 title and a `<table>`, mobile UI 11/12 checks (the twelfth being the single expected 404).
