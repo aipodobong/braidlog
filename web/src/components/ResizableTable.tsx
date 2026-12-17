@@ -231,10 +231,16 @@ export function ResizableTable({
             {header.map((cell, j) => (
               <th
                 key={j}
-                className={`relative whitespace-nowrap border-b px-2.5 py-1.5 font-semibold [word-break:keep-all] ${colSized ? "overflow-hidden text-ellipsis" : ""} ${j === 0 ? "min-w-[6.5rem]" : ""}`}
+                className={`relative whitespace-nowrap border-b px-2.5 py-1.5 font-semibold [word-break:keep-all] ${j === 0 ? "min-w-[6.5rem]" : ""}`}
                 style={{ borderColor: "var(--border)", backgroundColor: "var(--surface-2)" }}
               >
-                {renderCell(cell, `th${index}-${j}`)}
+                {/* A fixed layout can leave a header longer than its column, so the text is clipped
+                    on this inner box rather than on the cell: `overflow: hidden` on the `th` itself
+                    would also clip the drag handle that hangs over its right edge (found on the
+                    deployed worker, 2026-12-18). */}
+                <span className={`block ${colSized ? "overflow-hidden text-ellipsis" : ""}`}>
+                  {renderCell(cell, `th${index}-${j}`)}
+                </span>
                 <span
                   role="separator"
                   aria-orientation="vertical"

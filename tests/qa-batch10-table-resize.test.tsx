@@ -218,6 +218,19 @@ describe("2026-12-18 · what batch 10 fixed stays fixed", () => {
     unmount(view);
   });
 
+  it("keeps the header's clipping off the cell, so the drag handle is not clipped away", () => {
+    const view = mount(<MarkdownView content={TABLE} tableScope={SCOPE} />);
+    drag(colHandle(view.container, 2), { x: 200, y: 10 }, { x: 260, y: 10 });
+    const th = view.container.querySelector("th") as HTMLElement;
+    // A real browser found this: `overflow: hidden` on the `th` clipped the handle that hangs over
+    // its right edge, so the second drag never started. The clipping belongs on an inner box.
+    expect(th.className).not.toContain("overflow-hidden");
+    const clip = th.querySelector("span.block") as HTMLElement;
+    expect(clip.className).toContain("overflow-hidden");
+    expect(clip.className).toContain("text-ellipsis");
+    unmount(view);
+  });
+
   it("keeps the Korean word intact in a resized table too", () => {
     const view = mount(<MarkdownView content={TABLE} tableScope={SCOPE} />);
     drag(colHandle(view.container, 1), { x: 300, y: 10 }, { x: 340, y: 10 });
