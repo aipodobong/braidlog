@@ -592,6 +592,12 @@ entry naming that note. `npm test` **425/425** (414 before + 11 new), `npm run t
 both programs, `npm run build` green, `npm run e2e` **10/10**, `npm run perf:gate` **6/6** (initial
 JS+CSS 573 KB of the 605 KB budget).
 
+The docs-and-`llms.txt` redeploy **`89266e7`** (the build the worker reports now) reproduced the same
+behaviour on a real note rather than a fixture — `97c2d2c0` ("노트북 스펙 & 네트워크", five tables):
+at 1280×800 the second column went **183 → 262 px**, stayed **262 px** after a reload and returned to
+**183 px** on a double click (one 93-byte entry in `sn2.tableSizes`); at 390×844 a real touch drag took
+the first column **104 → 144 px**.
+
 **Still open — attachments.** `POST /api/v1/files` answers `501 ERR|blob_not_configured` and
 `/api/v1/health` reports `blob_enabled: false`: the binding is wired (`env.BUCKET` → `R2BlobAdapter`)
 but the Cloudflare account has no R2 subscription. `wrangler r2 bucket list` and
