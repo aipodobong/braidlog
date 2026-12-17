@@ -487,9 +487,10 @@ while its author was editing the 보유 기기 memo — the same memo whose tabl
   elbow at the last child — `folderGuideSegments()` decides which spine ends where, so a branch
   that ends stops instead of drawing a dangling line. The old double indent (row padding **plus** a
   wrapper's `margin-left`/`border-left`) is what made the line miss the chevron it belonged to.
-  "전체" now shares the folders' inset and chevron slot (its folder icon used to sit 3 px to the
-  left of theirs), 미분류 and its separator follow the same inset, and every row reserves a
-  transparent 1 px border so selecting one no longer shifts it by a pixel.
+  Depth 0 is the root "전체" and a top-level folder is depth 1, so the five folders hang one step
+  inside the root under its ├ / └ spine instead of sharing its column (10-B, below); "미분류" stays a
+  sibling row at the root's left edge, and every row reserves a transparent 1 px border so selecting
+  one no longer shifts it by a pixel.
 
 **Exit gate.** `npm test` **409/409** (26 files; +16 — 12 in `tests/qa-batch10-ui.test.tsx`, 4 in
 `tests/qa-batch10.test.ts`; two 9-D source contracts rewritten to the new table rule),
@@ -517,6 +518,27 @@ its proxied images are covered by `tests/qa-batch10.test.ts` and by the deployed
 (`build_sha a377df4`) rather than by a `/p/:slug` page. And `blob_enabled: false` is unchanged:
 attachments still answer `501 ERR|blob_not_configured`, which is why the comment's photo is a
 `data:` URI and why a note's own image upload waits on R2 (Phase-4 backlog).
+
+**10-B (2026-12-18) — 전체 became the tree's root, and the line stopped hiding in the theme.** The
+batch above aligned 전체 with the folders, and the reader was right that this was backwards: six rows
+on one column read as six siblings, not as one list holding five folders. "전체" is now depth 0, a
+top-level folder depth 1 and a nested one depth 2 (18 px per step, each guide on its parent's
+chevron centre), and the children carry `folderChildAncestors()` so a branch still ends at its last
+child. The guides also moved off `--border`, which measured **1.16:1** on the light sidebar and
+**1.5:1** on the dark one — the reason the line vanished in both modes. Each of the seven themes now
+carries `--tree-line` at ≥3:1 against its own sidebar (#7C8B9F on `default`/`nordic-snow`, #5B7191
+midnight-indigo, #5C8072 forest-sage, #8A7A5E warm-sepia, #7E6475 rose-quartz, #7A899F
+aurora-nordic), and the spine starts 2 px above its row so it does not break into dashes across the
+list's 2 px gap.
+
+Measured on the deployed worker in a real Chromium — a temporary pair of children under 개발, deleted
+straight after the capture, because the live workspace has no nested folder: icon columns **47 → 65 →
+83 px** for 전체 → 1단계 → 2단계 at 390×844 (**43 → 61 → 79 px** at 1280×800), 미분류 on the root's
+column, guide colour `rgb(124, 139, 159)` in the light theme and `rgb(91, 113, 145)` in the dark one.
+Commits `bb3c3f6` (the change) and `dc5fd49` (build) → staging version
+`0a03c3fa-3ba1-41c0-8589-6be754fc1ead`, `build_sha` **bb3c3f6**, `deployed_at`
+`2026-12-17T20:09:15.101Z`; `npm test` **410/410**, `npm run typecheck` clean on both programs,
+`npm run build` green, `npm run check:contrast` still 0 failures.
 
 ---
 
