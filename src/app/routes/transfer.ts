@@ -996,8 +996,14 @@ export function registerJsonExportRoutes(app: App, prefix: ApiPrefix, ctx: AppCo
   app.post(`${prefix}/export/verify`, async (c) => {
     const authErr = await authenticate(c, false);
     if (authErr) return authErr;
-    const checks: Array<{ name: string; ok: boolean; detail: string }> = [];
-    const add = (name: string, ok: boolean, detail: string) => checks.push({ name, ok, detail });
+    // A *blocking* check is something a restore cannot do without: the notes exist, the counts are
+    // readable, the export document is shaped. The rest is drift the workspace has accumulated
+    // (a comment whose note was purged, an edge to a note that is gone, a note edited without its
+    // `ingest_hash`) — a restore still works, but the person should see it, so it is reported as a
+    // warning instead of turning the whole drill red forever.
+    const checks: Array<{ name: string; ok: boolean; blocking: boolean; detail: string }> = [];
+    const add = (name: string, ok: boolean, detail: string, blocking = false) =>
+      checks.push({ name, ok, blocking, detail });
 
     const notes = await deps.storage.first<{ total: number }>(
       "SELECT COUNT(*) AS total FROM memos WHERE status IN ('normal', 'archived')",
@@ -1005,7 +1011,7 @@ export function registerJsonExportRoutes(app: App, prefix: ApiPrefix, ctx: AppCo
     const comments = await deps.storage.first<{ total: number }>("SELECT COUNT(*) AS total FROM comments");
     const edges = await deps.storage.first<{ total: number }>("SELECT COUNT(*) AS total FROM edges");
     const noteTotal = Number(notes?.total ?? 0);
-    add("notes_present", noteTotal > 0, `${noteTotal} notes`);
+    add("notes_present", noteTotal > 0, `${noteTotal} notes`, true);
 
     const orphanComments = await deps.storage.first<{ total: number }>(
       "SELECT COUNT(*) AS total FROM comments WHERE memo_id NOT IN (SELECT id FROM memos)",
@@ -1054,11 +1060,15 @@ export function registerJsonExportRoutes(app: App, prefix: ApiPrefix, ctx: AppCo
       "export_shape",
       noteTotal + Number(comments?.total ?? 0) + Number(edges?.total ?? 0) < 5_000_000,
       `notes ${noteTotal} · comments ${Number(comments?.total ?? 0)} · edges ${Number(edges?.total ?? 0)}`,
+      true,
     );
 
+    const warnings = checks.filter((check) => !check.ok && !check.blocking);
     return c.json(
       {
-        ok: checks.every((check) => check.ok),
+        ok: checks.filter((check) => check.blocking).every((check) => check.ok),
+        warnings: warnings.map((check) => ({ name: check.name, detail: check.detail })),
+        clean: checks.every((check) => check.ok),
         checked_at: new Date().toISOString(),
         counts: { notes: noteTotal, comments: Number(comments?.total ?? 0), edges: Number(edges?.total ?? 0) },
         checks,

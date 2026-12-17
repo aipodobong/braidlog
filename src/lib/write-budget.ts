@@ -27,6 +27,14 @@ export const WARN_RATIO = 0.7;
 export const BLOCK_RATIO = 0.85;
 /** How often the day's row is written back; the same cadence as the telemetry rollup. */
 export const BUDGET_FLUSH_MS = 10 * 60_000;
+/**
+ * …and how many rows may accumulate before the row is written back early.
+ *
+ * The count is per isolate, so a row written only every ten minutes made `/health` understate the
+ * day by up to a flush. Writing back after 500 new rows bounds that gap at 500 and still costs at
+ * most a couple of hundred rows a day.
+ */
+export const BUDGET_FLUSH_ROWS = 500;
 
 export type BudgetState = "ok" | "warn" | "blocked";
 
@@ -61,6 +69,8 @@ export class WriteBudget {
   private blockedWrites = 0;
   private inFlight: Promise<boolean> | null = null;
   private hydrated = false;
+  /** The count that was last handed to storage, so "500 new rows" is a real difference. */
+  private lastFlushUsed = 0;
 
   constructor(
     opts: {
@@ -143,9 +153,9 @@ export class WriteBudget {
     if (Number.isFinite(storedBudget) && storedBudget > 0) this.budget = storedBudget;
   }
 
-  /** True when the day's row is due to be written back. */
+  /** True when the day's row is due to be written back (ten minutes, or 500 new rows). */
   isDue(): boolean {
-    return this.clock() - this.lastFlushAt >= BUDGET_FLUSH_MS;
+    return this.clock() - this.lastFlushAt >= BUDGET_FLUSH_MS || this.used - this.lastFlushUsed >= BUDGET_FLUSH_ROWS;
   }
 
   /**
@@ -163,6 +173,7 @@ export class WriteBudget {
     }
     this.rollDay();
     this.lastFlushAt = this.clock();
+    this.lastFlushUsed = this.used;
     const row: WriteBudgetRow = {
       day: this.day,
       rows: this.used,

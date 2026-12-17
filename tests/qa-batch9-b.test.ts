@@ -357,9 +357,20 @@ describe("9-B · export / import parity", () => {
     await seedNote(app, "검증 1", "본문");
     const verify = await app.request("/api/v1/export/verify", { method: "POST", headers: H_ADMIN });
     expect(verify.status).toBe(200);
-    const body = (await verify.json()) as { ok: boolean; checks: Array<{ name: string; ok: boolean }> };
+    const body = (await verify.json()) as {
+      ok: boolean;
+      clean: boolean;
+      warnings: Array<{ name: string }>;
+      checks: Array<{ name: string; ok: boolean; blocking: boolean }>;
+    };
     expect(body.ok).toBe(true);
-    expect(body.checks.every((check) => check.ok)).toBe(true);
+    expect(body.clean).toBe(true);
+    expect(body.warnings).toEqual([]);
+    // Only `notes_present` and `export_shape` can block a restore; drift is reported, not fatal.
+    expect(body.checks.filter((check) => check.blocking).map((check) => check.name).sort()).toEqual([
+      "export_shape",
+      "notes_present",
+    ]);
 
     // A comment pointing at a note that is not there must be caught, not averaged away.
     await storage.execute(
@@ -368,9 +379,14 @@ describe("9-B · export / import parity", () => {
     );
     const again = (await (await app.request("/api/v1/export/verify", { method: "POST", headers: H_ADMIN })).json()) as {
       ok: boolean;
+      clean: boolean;
+      warnings: Array<{ name: string; detail: string }>;
       checks: Array<{ name: string; ok: boolean }>;
     };
-    expect(again.ok).toBe(false);
+    // The orphan does not block a restore, but it must not be silent either.
+    expect(again.ok).toBe(true);
+    expect(again.clean).toBe(false);
+    expect(again.warnings.some((warning) => warning.name === "comments_reference_notes")).toBe(true);
     expect(again.checks.find((check) => check.name === "comments_reference_notes")?.ok).toBe(false);
   });
 

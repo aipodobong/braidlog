@@ -13,7 +13,7 @@ import { readFileSync } from "node:fs";
 import { createBraidlogApp } from "../src/app.js";
 import { NodeSqliteAdapter } from "../src/storage/sqlite-adapter.js";
 import { AgentStatsBuffer, bucketStart, mergeAgentTotals, STATS_BUCKET_MS } from "../src/lib/agent-stats.js";
-import { BLOCK_RATIO, WARN_RATIO, WriteBudget, type WriteBudgetRow } from "../src/lib/write-budget.js";
+import { BLOCK_RATIO, BUDGET_FLUSH_MS, BUDGET_FLUSH_ROWS, WARN_RATIO, WriteBudget, type WriteBudgetRow } from "../src/lib/write-budget.js";
 import { formatSyncCursor, parseSyncCursor } from "../src/app/routes/sync.js";
 
 const initSql = readFileSync(new URL("../migrations/0001_init.sql", import.meta.url), "utf8");
@@ -200,6 +200,26 @@ describe("9-A · the daily write budget and its circuit breaker", () => {
       write_budget: { state: string };
     };
     expect(summary.write_budget.state).toBe("blocked");
+  });
+
+  it("writes the day's row back after 500 new rows, not only after ten minutes", async () => {
+    const flushed: WriteBudgetRow[] = [];
+    const budget = new WriteBudget({ budget: 100_000, flush: async (row) => void flushed.push(row) });
+    expect(budget.isDue()).toBe(false);
+    budget.noteRows(BUDGET_FLUSH_ROWS - 1);
+    expect(budget.isDue()).toBe(false);
+    budget.noteRows(1);
+    expect(budget.isDue()).toBe(true);
+    expect(await budget.flush()).toBe(true);
+    expect(flushed[0]?.rows).toBe(BUDGET_FLUSH_ROWS);
+    // …and the ten-minute rule still holds for a quiet stretch.
+    expect(budget.isDue()).toBe(false);
+    let now = Date.now();
+    const slow = new WriteBudget({ budget: 100_000, flush: async () => undefined, clock: () => now });
+    slow.noteRows(3);
+    expect(slow.isDue()).toBe(false);
+    now += BUDGET_FLUSH_MS + 1;
+    expect(slow.isDue()).toBe(true);
   });
 
   it("the thresholds match the documented 70/85", () => {
