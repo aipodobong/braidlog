@@ -991,8 +991,14 @@ export function Sidebar({
           </button>
         </nav>
 
+        {/* The line between the two halves of the column. Above it: which notes to show
+            (전체 메모 · 고정 · 보관함 · 활동 · 그래프 · 통계 · 문서 뷰어 테스트). Below it: where
+            they live. Same 1px `--border` hairline as the one above 미분류 and the same quiet
+            spacing, so the column reads as one rule set rather than a line and an accident. */}
+        <div className="mt-2.5 border-t md:mt-2" style={{ borderColor: "var(--border)" }} aria-hidden="true" />
+
         {/* Folder tree — click to filter, chevron to fold. */}
-        <div className="mt-3 flex shrink-0 flex-col md:mt-2">
+        <div className="mt-1.5 flex shrink-0 flex-col md:mt-1">
           <div className="mb-1 flex items-center justify-between px-1 text-xs font-semibold uppercase tracking-wider" style={{ color: "var(--muted)" }}>
             <span>{t("sidebar.folders")}</span>
             <span className="flex items-center gap-1">
