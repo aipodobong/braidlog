@@ -2131,10 +2131,12 @@ export function useWorkspace() {
     cancelSearchTimer();
     // The list on screen is already these words: pressing again asks the same question, and the
     // report measured exactly that as a second `/query` for one search.
-    if (q === search && tagFilter === null) return;
+    if (q === search) return;
     setSearch(q);
-    setTagFilter(null);
-    void loadList(q, { tag: null });
+    // A keyword and a tag are two separate narrowings: searching inside a tag keeps the tag in the
+    // request, so the answer is still that tag's notes (the chip used to vanish the moment a
+    // search was confirmed, which read as the tag filter clearing itself).
+    void loadList(q);
   };
 
   const changeSort = (next: SortOrder) => {

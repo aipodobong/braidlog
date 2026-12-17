@@ -18,9 +18,11 @@ export function registerSummaryRoute(app: App, prefix: ApiPrefix, ctx: AppContex
 
     const [noteRows, tagRows, actorRows] = (await deps.storage.batch([
       {
-        sql: `SELECT COUNT(*) AS notes,
+        // `notes` is what pressing "All notes" lists (`/query` defaults to `status=normal`), so the
+        // chrome and the list cannot disagree by the archive's five notes.
+        sql: `SELECT SUM(CASE WHEN status = 'normal' THEN 1 ELSE 0 END) AS notes,
                      SUM(CASE WHEN status = 'archived' THEN 1 ELSE 0 END) AS archived,
-                     SUM(CASE WHEN pinned = 1 THEN 1 ELSE 0 END) AS pinned
+                     SUM(CASE WHEN status = 'normal' AND pinned = 1 THEN 1 ELSE 0 END) AS pinned
                 FROM memos
                WHERE status IN ('normal', 'archived')`,
         params: [],
@@ -30,7 +32,7 @@ export function registerSummaryRoute(app: App, prefix: ApiPrefix, ctx: AppContex
         // count here is the count pressing that tag lists.
         sql: `SELECT json_each.value AS tag, COUNT(*) AS count
                 FROM memos m, json_each(m.tags_json)
-               WHERE m.status IN ('normal', 'archived')
+               WHERE m.status = 'normal'
                GROUP BY json_each.value
                ORDER BY COUNT(*) DESC, json_each.value ASC`,
         params: [],
@@ -38,7 +40,7 @@ export function registerSummaryRoute(app: App, prefix: ApiPrefix, ctx: AppContex
       {
         sql: `SELECT last_actor AS actor, COUNT(*) AS count
                 FROM memos
-               WHERE status IN ('normal', 'archived') AND last_actor IS NOT NULL AND last_actor != ''
+               WHERE status = 'normal' AND last_actor IS NOT NULL AND last_actor != ''
                GROUP BY last_actor`,
         params: [],
       },
