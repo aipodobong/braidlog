@@ -26,7 +26,7 @@
 | Phase | Priority | Theme | Status | Exit gate |
 |---|---|---|---|---|
 | 1 | P0 | Reliability recovery (batch 7) | **Delivered 2026-12-15** | E2E 10/10 PASS, console 4xx/5xx 0 |
-| 2 | P0 | Perceived speed & gate fixes (batch 8) | **8-A Delivered 2026-12-16** | CPU 4x INP < 200 ms, write API < 800 ms, first list < 400 ms |
+| 2 | P0 | Perceived speed & gate fixes (batch 8) | **8-A 2026-12-16 · 8-B 2026-12-17** | CPU 4x INP < 200 ms, write API < 800 ms, first list < 400 ms |
 | 3 | P1 | D1 operating safety (batch 9-A) | Planned | D1 writes < 10,000 rows/day, 304 hit rate > 95% |
 | 4 | P1 | Direct blog publishing & `Z:` backup (batch 9-B) | Planned | Scheduled publish E2E PASS, zero-token backup + restore drill PASS |
 | 5 | P2 | Legacy cleanup & CI quality gates (batch 9-C) | Planned | Legacy identifiers 0 in code/config, CI gates on E2E + INP regression |
@@ -91,28 +91,61 @@ note were removed. The `Z:` backup and the D1 daily-budget questions belong to P
 - ✅ **Trash permanent delete fix**: Replaced `window.confirm()` in `purgeTrashed` with an inline two-step confirmation UI in `Modals.tsx`.
 - ✅ **Legal & build metadata**: Added `/terms`, `/privacy`, `/en/terms`, `/en/privacy` HTML routes and automated `BUILD_SHA` / `DEPLOYED_AT` injection via `scripts/write-build-info.mjs` for `/api/health`. (Billing/refund flows remain out of scope until Phase 5 commercialization.)
 
-### Batch 8-B (remaining)
+### Batch 8-B (delivered 2026-12-17 — commits `ca0c1db`, `529bf19`, `de5bf53`, `6fb6430`)
+
+Source: the 2026-12-17 gate report (`97c83a66`) and the code-review proposal (`ae71810d`).
 Target: the profiling run's worst flow (scroll → ten note switches, 750 notes) at CPU 4x.
 
-- `formatStamp` — one cached `Intl.RelativeTimeFormat`/`DateTimeFormat` per locale instead of a
-  fresh formatter per card (self time 427.9 ms of the worst flow).
-- `NoteFeed` — `React.memo` on the card, virtualisation (`@tanstack/react-virtual`) or
-  `content-visibility: auto` past ~80 cards, and keep the card DOM when returning from a detail.
-- Initial bundle — `vendor-markdown` (294 KB) and the modals leave `modulepreload` and load on
-  first detail/preview; the login-time fan-out (folders, tags, activity, avatars, auth, prefetch)
-  is split to idle or folded into one bootstrap answer.
-- Search — `startTransition` for the result swap, thinner card fields from the server, unify typing-time 40-item local filter vs confirmed server search count (fix 4 vs 19 mismatch), and stop keyword chip removal from clearing the active tag filter.
-- Sidebar & detail UI — stop showing the first-40-note provisional sidebar count as real counts before server aggregation completes, clear stale breadcrumb title after memo edit, and preserve line breaks in editor input.
-- Trash & error UX — distinguish network/API errors cleanly in inline permanent-delete confirmation.
-- Editing — `NoteDetail` subscribes to the draft only in the textarea/counter/save button, so a
-  keystroke no longer re-renders the toolbar, icons and comments.
-- Writes — one `env.DB.batch()` round trip per save, move vector/graph/mention sync behind `ctx.waitUntil` with per-step timing logs instead of blocking the response, and a
-  first-list `excerpt` column served by an index (`idx_notes_feed`).
-- Reads — FTS5 for search ranking, an incremental `note_links` table for the graph, streamed ZIP
-  export.
+- ✅ **Writes answer in one batched write.** `PUT`, `PATCH /blocks` and `ingest` now decide the
+  `ingest_hash` clash inside the same `UPDATE` (`CASE WHEN EXISTS (…) THEN NULL ELSE ? END`) instead
+  of a second `SELECT`, and the wikilink graph, the mention inbox and the vector index moved behind
+  `ctx.waitUntil` (`src/app/notes/after-write.ts`) with per-step timing logs. A Node/test host has
+  no `waitUntil`, so there the tail is awaited and the graph is still there right after a write.
+  Measured on `braidlog-staging` (`wrangler tail`, build `ca0c1db`): response phase **549 ms**
+  (`auth` 173 · `read` 153 · `batch` 223), tail phase **1,349 ms** no longer on the response
+  (`wikilinks` 374 · `wikilink_rename` 502 · `mentions` 473). Wall clock from this session's VM:
+  `PUT` **754–801 ms** (median 773, five saves), `POST /ingest` 600 ms — against 1–4.2 s before.
+- ✅ **`PUT` answers the note's new title**, which is what the breadcrumb, the tab title and the list
+  row read. Editing a title no longer leaves the old one in the header until the note is re-opened.
+- ✅ **Sidebar counts are the workspace's own.** New `GET /api/v1/summary` counts notes, tags and the
+  whole actor cast in one `db.batch()`, over `status = 'normal'` — the scope `/query` defaults to.
+  The chrome paints a dash until it answers, so the first frame can no longer say 폴더 0 / 태그 66 /
+  에이전트 5 and then jump to 9 / 105 / 7. Verified live: 노트 **111** = `/query` total 111,
+  태그 **105** = `/tags?status=normal` 105, 사람 2 + 에이전트 6 = the 8 actor chips, 폴더 9.
+- ✅ **`formatStamp` keeps one `Intl` formatter per locale** (427.9 ms of self time in the profile);
+  the cache is asserted in `tests/qa-batch8-b-ui.test.ts`.
+- ✅ **`NoteFeed` memoises its card and windows a long list.** The card is `React.memo` with its
+  handlers behind one ref (`actionsRef`), so a keystroke elsewhere no longer re-renders 80 cards.
+  Past 60 rows the feed renders the rows around the viewport plus six rows of overscan, with spacers
+  carrying the rest (estimated 136 px, replaced by measured heights). `content-visibility: auto` is
+  gone from the card: it was what drew the blank placeholders the gate counted. Verified at 80 rows:
+  17–18 `<article>` in the DOM, spacers 5,170 px / 4,768 px, **0 empty cards**; at 40 rows all 40
+  render and a scripted 900 px/frame scroll keeps **0 empty**, with 2 long tasks (max 176 ms, no CPU
+  throttle — the 4x figure below is still the gate's to confirm).
+- ✅ **Search.** While the reader is still typing the count says it counts the loaded page
+  (`N 건 (지금 목록에서)`); once confirmed it is the server's `N / total`. Removing the keyword chip
+  clears the keyword only, and `applySearch` no longer drops the tag either — a search inside
+  `#프로젝트·개발` now answers 4 / 4 instead of 35 across the workspace.
+- ✅ **Editing.** `NoteDetail` no longer subscribes to the draft: `EditBody` (textarea + preview, and
+  the height sync that goes with it) and `SaveButton` do, so typing stops re-rendering the header
+  icons, the toolbar, the outline and the comments. The textarea keeps the exact text: typing
+  `# title\n\nsecond line` leaves two newlines in the value (measured in the live editor).
+- ✅ **Trash & error UX.** Inline permanent delete now distinguishes 401 / 403 / 404 / API error /
+  dead network instead of showing nothing (the missing `catch` left the button spinning silently).
+- ✅ **Initial bundle.** `index.html` preloads only `vendor-react` and `vendor-icons`;
+  `vendor-markdown` (294 KB) and the modals chunk load on first detail/preview. Entry
+  `index.js` 271 KB (81.7 KB gzip). The top-five note prefetch now waits for an idle frame instead
+  of firing five detail reads the moment the list lands.
 
-**Exit gate:** CPU 4x INP < 200 ms (592 ms today), write API < 800 ms (1–4.2 s today), first list
-< 400 ms, with the E2E set still 10/10.
+**Not in this batch** (they stay on the Phase 2 list): `startTransition` around the result swap,
+thinner card fields from the server, the `excerpt` column + `idx_notes_feed`, FTS5 ranking work, an
+incremental `note_links` table, and streamed ZIP export.
+
+**Exit gate.** Write API **< 800 ms**: met server-side (549 ms) and at the wall (median 773 ms,
+one of ten saves at 801 ms). Sidebar / breadcrumb / search / chip / editor / trash items verified
+live on the deployed worker. **CPU 4x INP < 200 ms and first list < 400 ms were not re-measured**
+— the gate owns that harness, and no CPU throttle is available to this session; what changed is the
+structural cause (memo, windowing, formatter cache, one write round trip).
 
 ## Phase 3 — D1 operating safety (P1) · batch 9-A
 
