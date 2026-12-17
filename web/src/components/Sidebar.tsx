@@ -94,8 +94,12 @@ export interface SidebarProps {
 
   workspaceTotal: number | null;
   totalNotes: number;
-  agentCount: number;
-  humanCount: number;
+  /** The workspace total from `/summary`; null until that read answers (the grid shows a dash). */
+  summaryNotes?: number | null;
+  agentCount: number | null;
+  humanCount: number | null;
+  /** True once tag counts describe the workspace rather than the loaded page. */
+  tagsKnown?: boolean;
   allTags: string[];
   tagCounts: Map<string, number>;
 
@@ -184,8 +188,10 @@ export function Sidebar({
   setImportOpen,
   workspaceTotal,
   totalNotes,
+  summaryNotes,
   agentCount,
   humanCount,
+  tagsKnown,
   allTags,
   tagCounts,
   scope,
@@ -778,10 +784,13 @@ export function Sidebar({
           style={{ borderColor: "var(--border)", backgroundColor: "var(--surface)" }}
         >
           {[
-            { value: workspaceTotal ?? totalNotes, label: t("stats.notes") },
-            { value: humanCount, label: t("sidebar.owner") },
-            { value: agentCount, label: t("stats.agents") },
-            { value: allTags.length, label: t("stats.tags") },
+            // A count is printed only when it describes the workspace. Until `/summary` answers,
+            // the grid says "–": the first 40 notes are not the workspace, and a number that is
+            // wrong for 400 ms and then jumps (태그 66→105, 에이전트 5→7) reads as a defect.
+            { value: summaryNotes ?? (workspaceTotal !== null ? workspaceTotal : null) ?? "–", label: t("stats.notes") },
+            { value: humanCount ?? "–", label: t("sidebar.owner") },
+            { value: agentCount ?? "–", label: t("stats.agents") },
+            { value: tagsKnown || allTags.length > 0 ? allTags.length : "–", label: t("stats.tags") },
           ].map((stat, idx) => (
             <div
               key={stat.label}
@@ -867,7 +876,7 @@ export function Sidebar({
           <div className="mb-1 flex items-center justify-between px-1 text-xs font-semibold uppercase tracking-wider" style={{ color: "var(--muted)" }}>
             <span>{t("sidebar.folders")}</span>
             <span className="flex items-center gap-1">
-              <span className="stitch-tabular text-[12px]">{folderPaths.filter(Boolean).length}</span>
+              <span className="stitch-tabular text-[12px]">{foldersLoaded ? folderPaths.filter(Boolean).length : "–"}</span>
               {hideEmptyUncategorized && foldersLoaded && uncategorizedCount === 0 && onToggleHideEmptyUncategorized && (
                 <button
                   type="button"
@@ -964,7 +973,7 @@ export function Sidebar({
                 <FolderOpen className="size-3.5 shrink-0 opacity-70" />
                 <span className="truncate">{t("folder.root")}</span>
                 <span className="stitch-tabular ml-auto shrink-0 pr-1 text-[12px]" style={{ color: "var(--muted)" }}>
-                  {workspaceTotal ?? totalNotes}
+                  {summaryNotes ?? (workspaceTotal !== null ? workspaceTotal : "–")}
                 </span>
               </span>
             </button>
@@ -1226,7 +1235,7 @@ export function Sidebar({
                 )}
               </button>
             ))}
-            {allTags.length === 0 && (
+            {allTags.length === 0 && (tagsKnown || foldersLoaded) && (
               <span className="px-2.5 py-1 text-[12px]" style={{ color: "var(--muted)" }}>
                 {t("note.noTags")}
               </span>

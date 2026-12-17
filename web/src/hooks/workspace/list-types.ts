@@ -21,6 +21,22 @@ interface ActivityListBody {
   items?: ActivityRow[];
 }
 
+/**
+ * `GET /api/v1/summary` — the workspace's own totals, computed in one batched read.
+ *
+ * `actors` is the whole cast, not the authors of the first page: the sidebar's agent count and its
+ * actor chips read the same list, so the header and the list can no longer disagree.
+ */
+interface WorkspaceSummary {
+  notes: number;
+  archived: number;
+  pinned: number;
+  tags: Array<{ tag: string; count: number }>;
+  actors: Array<{ name: string; count: number; kind: "human" | "agent" }>;
+  humans: number;
+  agents: number;
+}
+
 function matchesListText(item: MemoSummary, needle: string): boolean {
   const q = needle.toLowerCase();
   return (
@@ -29,7 +45,7 @@ function matchesListText(item: MemoSummary, needle: string): boolean {
     tagsOf(item).some((tag) => tag.toLowerCase().includes(q))
   );
 }
-export type { ListPageBody, FolderListBody, TagListBody, ActivityListBody };
+export type { ListPageBody, FolderListBody, TagListBody, ActivityListBody, WorkspaceSummary };
 export { matchesListText };
 
 /**

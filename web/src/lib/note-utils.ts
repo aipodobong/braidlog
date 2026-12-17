@@ -12,6 +12,42 @@ import type { MemoSummary, Role } from "../types";
 type Translator = ReturnType<typeof createTranslator>;
 
 /**
+ * One `Intl` formatter per locale, made once.
+ *
+ * `formatStamp` runs for every card, every activity row and every comment. Building a
+ * `RelativeTimeFormat` and a `DateTimeFormat` inside it cost a fresh formatter per call — measured
+ * at 427.9 ms of self time in the profiling run's worst flow (scroll → ten note switches, 750
+ * notes), because constructing an `Intl` formatter loads locale data and is far more expensive than
+ * formatting with one. These maps keep one of each; the number of locales a device uses is tiny, so
+ * the cache never grows.
+ */
+const relativeFormatters = new Map<string, Intl.RelativeTimeFormat>();
+const dateFormatters = new Map<string, Intl.DateTimeFormat>();
+
+function relativeFormatter(locTag: string): Intl.RelativeTimeFormat {
+  let formatter = relativeFormatters.get(locTag);
+  if (!formatter) {
+    formatter = new Intl.RelativeTimeFormat(locTag, { numeric: "auto" });
+    relativeFormatters.set(locTag, formatter);
+  }
+  return formatter;
+}
+
+function dateFormatter(locTag: string): Intl.DateTimeFormat {
+  let formatter = dateFormatters.get(locTag);
+  if (!formatter) {
+    formatter = new Intl.DateTimeFormat(locTag, { month: "short", day: "numeric" });
+    dateFormatters.set(locTag, formatter);
+  }
+  return formatter;
+}
+
+/** Test seam: how many formatters this device has built (a per-call formatter would climb). */
+export function formatterCacheSize(): { relative: number; date: number } {
+  return { relative: relativeFormatters.size, date: dateFormatters.size };
+}
+
+/**
  * Magic invite link: `/#invite=<token>`. Read before React mounts so the secret never
  * stays in the address bar (the hash is history-visible and can end up in a shared link).
  */
@@ -159,13 +195,13 @@ export function formatStamp(iso: string, locale: Locale): string {
   const now = Date.now();
   const diffMs = now - d.getTime();
   const locTag = localeTag(locale);
-  const rtf = new Intl.RelativeTimeFormat(locTag, { numeric: "auto" });
+  const rtf = relativeFormatter(locTag);
   const diffHours = Math.round(diffMs / 3_600_000);
   if (diffHours < 1) return rtf.format(0, "day");
   if (diffHours < 24) return rtf.format(-diffHours, "hour");
   const diffDays = Math.round(diffMs / 86_400_000);
   if (diffDays < 30) return rtf.format(-diffDays, "day");
-  return d.toLocaleDateString(locTag, { month: "short", day: "numeric" });
+  return dateFormatter(locTag).format(d);
 }
 
 export function roleLabel(role: Role, t: Translator): string {

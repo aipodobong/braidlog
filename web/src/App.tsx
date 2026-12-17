@@ -105,6 +105,7 @@ export function App() {
     copyText, loadTokens, openInvite, createInvite, shareInvite, changeTokenRole, revokeToken, openTrash,
     restoreTrashed, purgeTrashed, openHistory, restoreVersion, postComment, updateComment, deleteComment, runToolbarAction, pickEditorFile,
     handleEditorFile, historyPreview, headings, allTags, tagCounts, agentCount, humanCount, visibleItems, actorOptions,
+    summary, summaryLoaded, tagsLoaded,
     commentImages, setCommentImages } = useWorkspace();
 
   useEffect(() => {
@@ -199,8 +200,10 @@ export function App() {
           setImportOpen={setImportOpen}
           workspaceTotal={workspaceTotal}
           totalNotes={totalNotes}
+          summaryNotes={summaryLoaded ? (summary?.notes ?? null) : null}
           agentCount={agentCount}
           humanCount={humanCount}
+          tagsKnown={summaryLoaded || tagsLoaded}
           allTags={allTags}
           tagCounts={tagCounts}
           scope={scope}
@@ -614,6 +617,8 @@ export function App() {
               searchText={searchText}
               setSearchText={setSearchText}
               search={search}
+              typingSearch={searchOpen && searchText.trim() !== search}
+              scrollRef={mainRef}
               applySearch={applySearch}
               clearSearch={clearSearch}
               searchRef={searchRef}

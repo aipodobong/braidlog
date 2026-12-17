@@ -6,6 +6,7 @@ import { embedsFileKey } from "../http/keys.js";
 import { parseExplicitTags, tagsTooLong, mergeTags, parseMemoMeta } from "../notes/meta.js";
 import { blocksToMarkdown, classifyActor, diffBlocks, extractHeadingsL1, extractSummaryL0, extractTitle, markdownToBlocks, publicBlocks, replaceCodeBlockText, stripFrontmatter } from "../../lib/note-utils.js";
 import { checkNoteWrite, knownMentionActors, syncMentions, clearMentions, type GuardFailure } from "../notes/guardrails.js";
+import { createWriteTimer, logWriteTiming, nowMs, scheduleWriteTail } from "../notes/after-write.js";
 import type { AppContext } from "../context.js";
 import type { ApiPrefix, App, AuthIdentity, MemoRow } from "../types.js";
 
@@ -297,15 +298,18 @@ export function registerNoteReadRoute(app: App, prefix: ApiPrefix, ctx: AppConte
 }
 
 export function registerNoteBlockRoutes(app: App, prefix: ApiPrefix, ctx: AppContext): void {
-  const { deps, actorSet, safeSyncWikilinkEdges, syncRenamedWikilinks, computeTags, memoWriteApplied, resolveIngestHash, authenticate, emitChange } = ctx;
+  const { deps, actorSet, safeSyncWikilinkEdges, syncRenamedWikilinks, computeTags, memoWriteApplied, memoIngestHash, authenticate, emitChange } = ctx;
 
     // 6. Patch Blocks (optimistic locking)
     app.patch(`${prefix}/pages/:id/blocks`, async (c) => {
+      const timer = createWriteTimer();
+      const startedAt = nowMs();
       const authErr = await authenticate(c, true);
       if (authErr) return authErr;
+      timer.mark("auth", nowMs() - startedAt);
       const auth = c.get("auth");
       const id = c.req.param("id");
-      const row = await deps.storage.first<MemoRow>("SELECT * FROM memos WHERE id = ? AND status != 'trashed'", [id]);
+      const row = await timer.step("read", () => deps.storage.first<MemoRow>("SELECT * FROM memos WHERE id = ? AND status != 'trashed'", [id]));
       if (!row) return c.text(errText("page_not_found", 404).body, 404);
 
       // A block patch replaces body text, so it gets the same 1 MiB ceiling as PUT/ingest
@@ -394,13 +398,15 @@ export function registerNoteBlockRoutes(app: App, prefix: ApiPrefix, ctx: AppCon
           ? mergeTags(explicitTags.tags, nextContent)
           : computeTags(row.tags_json, row.content, nextContent);
       if (nextTags.length > MAX_TAGS) return c.text(errText("too_many_tags", 400).body, 400);
-      const nextHash = await resolveIngestHash(id, nextContent);
+      const nextHash = await memoIngestHash(nextContent);
 
       // Optimistic lock and history stay in one transaction: the snapshot only inserts when
       // the guarded UPDATE applied, so a failed write can never leave a stray snapshot behind.
-      const patchRes = await deps.storage.batch([
+      // One `batch()` is one D1 round trip: the row update, its history snapshot and the
+      // ingest-hash clash decision (a `CASE` over the same table) all travel together.
+      const patchRes = await timer.step("batch", () => deps.storage.batch([
         {
-          sql: `UPDATE memos SET content = ?, title = ?, summary_l0 = ?, headings_json = ?, tags_json = ?, version = ?, last_actor = ?, updated_at = ?, ingest_hash = ?, folder = ?, pinned = ?, status = ?
+          sql: `UPDATE memos SET content = ?, title = ?, summary_l0 = ?, headings_json = ?, tags_json = ?, version = ?, last_actor = ?, updated_at = ?, ingest_hash = CASE WHEN EXISTS (SELECT 1 FROM memos WHERE ingest_hash = ? AND id != ?) THEN NULL ELSE ? END, folder = ?, pinned = ?, status = ?
                 WHERE id = ? AND version = ? AND status != 'trashed'`,
           params: [
             nextContent,
@@ -412,11 +418,13 @@ export function registerNoteBlockRoutes(app: App, prefix: ApiPrefix, ctx: AppCon
             auth.agentId,
             now,
             nextHash,
+            id,
+            nextHash,
             meta.folder ?? (row.folder ?? ""),
             meta.pinned === undefined ? Number(row.pinned ?? 0) : meta.pinned ? 1 : 0,
             meta.status ?? (row.status === "archived" ? "archived" : "normal"),
             id,
-            body.expected_version,
+            Number(body.expected_version),
           ],
         },
         {
@@ -439,37 +447,49 @@ export function registerNoteBlockRoutes(app: App, prefix: ApiPrefix, ctx: AppCon
             row.version,
           ],
         },
-      ]);
+      ]));
       // D-2: the snapshot commits only when this request's guarded UPDATE actually applied.
       if (batchChanges(patchRes[0]) !== 1 && !(await memoWriteApplied(id, nextVersion, nextContent))) {
         return c.text(errText("version_conflict", 409).body, 409);
       }
-      await safeSyncWikilinkEdges(id, nextContent);
-      if (nextTitle !== row.title) await syncRenamedWikilinks(id, nextTitle);
-      await syncNoteMentions(deps, actorSet, id, nextContent, auth.agentId);
-      if (deps.vector) {
-        await deps.vector.upsert(id, `${extractTitle(nextContent)}\n${nextContent}`, { status: "normal" }).catch(() => {});
-      }
+      // The note is committed here. Everything below is derived state (graph edges, the mention
+      // inbox, the vector index): it runs after the response on Workers, and a lost pass is
+      // rebuilt by the next graph repair instead of being paid for by the person saving.
+      await scheduleWriteTail(c, "patch.blocks", id, timer, [
+        ["tail.wikilinks", () => safeSyncWikilinkEdges(id, nextContent)],
+        ["tail.wikilink_rename", nextTitle !== row.title ? () => syncRenamedWikilinks(id, nextTitle) : null],
+        ["tail.mentions", () => syncNoteMentions(deps, actorSet, id, nextContent, auth.agentId)],
+        [
+          "tail.vector",
+          deps.vector
+            ? () => deps.vector!.upsert(id, `${nextTitle}\n${nextContent}`, { status: "normal" }).catch(() => undefined)
+            : null,
+        ],
+      ]);
 
       await emitChange(c, "note.updated", { id, title: nextTitle, version: nextVersion }, auth.agentId, {
         via: "blocks",
         folder: meta.folder ?? (row.folder ?? ""),
       });
-      return c.json({ ok: true, id, version: nextVersion });
+      logWriteTiming("patch.blocks", id, timer, { phase: "response" });
+      return c.json({ ok: true, id, version: nextVersion, title: nextTitle });
     });
 
 }
 
 export function registerNoteWriteRoutes(app: App, prefix: ApiPrefix, ctx: AppContext): void {
-  const { deps, actorSet, safeSyncWikilinkEdges, syncRenamedWikilinks, computeTags, memoWriteApplied, resolveIngestHash, authenticate, emitChange } = ctx;
+  const { deps, actorSet, safeSyncWikilinkEdges, syncRenamedWikilinks, computeTags, memoWriteApplied, memoIngestHash, authenticate, emitChange } = ctx;
 
     // 6b. Replace Full Markdown (optimistic locking)
     app.put(`${prefix}/pages/:id`, async (c) => {
+      const timer = createWriteTimer();
+      const startedAt = nowMs();
       const authErr = await authenticate(c, true);
       if (authErr) return authErr;
+      timer.mark("auth", nowMs() - startedAt);
       const auth = c.get("auth");
       const id = c.req.param("id");
-      const row = await deps.storage.first<MemoRow>("SELECT * FROM memos WHERE id = ? AND status != 'trashed'", [id]);
+      const row = await timer.step("read", () => deps.storage.first<MemoRow>("SELECT * FROM memos WHERE id = ? AND status != 'trashed'", [id]));
       if (!row) {
         // A normal save must never quietly pull a trashed note back out of the trash: say which
         // state the note is in so the UI can offer "restore first" instead of a bare 404.
@@ -523,15 +543,16 @@ export function registerNoteWriteRoutes(app: App, prefix: ApiPrefix, ctx: AppCon
       // #1/#2: one note takes at most 40 tags, the same ceiling as ingest and import.
       if (nextTags.length > MAX_TAGS) return c.text(errText("too_many_tags", 400).body, 400);
       if (tagsTooLong(nextTags)) return c.text(errText("tag_too_long", 400).body, 400);
-      const nextHash = await resolveIngestHash(id, nextContent);
+      const nextHash = await memoIngestHash(nextContent);
       const nextFolder = meta.folder ?? (row.folder ?? "");
       const nextPinned = meta.pinned === undefined ? Number(row.pinned ?? 0) : meta.pinned ? 1 : 0;
       const nextStatus = meta.status ?? (row.status === "archived" ? "archived" : "normal");
 
-      // See PATCH above: the optimistic lock and its history snapshot commit together.
-      const putRes = await deps.storage.batch([
+      // See PATCH above: the optimistic lock and its history snapshot commit together, and the
+      // ingest-hash clash is decided inside the same statement instead of a second round trip.
+      const putRes = await timer.step("batch", () => deps.storage.batch([
         {
-          sql: `UPDATE memos SET content = ?, title = ?, summary_l0 = ?, headings_json = ?, tags_json = ?, version = ?, last_actor = ?, updated_at = ?, ingest_hash = ?, folder = ?, pinned = ?, status = ?
+          sql: `UPDATE memos SET content = ?, title = ?, summary_l0 = ?, headings_json = ?, tags_json = ?, version = ?, last_actor = ?, updated_at = ?, ingest_hash = CASE WHEN EXISTS (SELECT 1 FROM memos WHERE ingest_hash = ? AND id != ?) THEN NULL ELSE ? END, folder = ?, pinned = ?, status = ?
                 WHERE id = ? AND version = ? AND status != 'trashed'`,
           params: [
             nextContent,
@@ -543,11 +564,13 @@ export function registerNoteWriteRoutes(app: App, prefix: ApiPrefix, ctx: AppCon
             auth.agentId,
             now,
             nextHash,
+            id,
+            nextHash,
             nextFolder,
             nextPinned,
             nextStatus,
             id,
-            parsedBody.expected_version,
+            Number(parsedBody.expected_version),
           ],
         },
         {
@@ -570,26 +593,36 @@ export function registerNoteWriteRoutes(app: App, prefix: ApiPrefix, ctx: AppCon
             row.version,
           ],
         },
-      ]);
+      ]));
       // D-2: the snapshot above is inserted only when this transaction's own UPDATE landed (the
       // row is at `nextVersion` with exactly `nextContent`), so a lost lock never leaves a second,
       // duplicate history entry behind.
       if (batchChanges(putRes[0]) !== 1 && !(await memoWriteApplied(id, nextVersion, nextContent))) {
         return c.text(errText("version_conflict", 409).body, 409);
       }
-      await safeSyncWikilinkEdges(id, nextContent);
-      if (nextTitle !== row.title) await syncRenamedWikilinks(id, nextTitle);
-      await syncNoteMentions(deps, actorSet, id, nextContent, auth.agentId);
-      if (deps.vector) {
-        await deps.vector.upsert(id, `${extractTitle(nextContent)}\n${nextContent}`, { status: "normal" }).catch(() => {});
-      }
+      // Derived state after the commit — see PATCH above. On Workers the response leaves at
+      // once and this lands behind `ctx.waitUntil`.
+      await scheduleWriteTail(c, "put.page", id, timer, [
+        ["tail.wikilinks", () => safeSyncWikilinkEdges(id, nextContent)],
+        ["tail.wikilink_rename", nextTitle !== row.title ? () => syncRenamedWikilinks(id, nextTitle) : null],
+        ["tail.mentions", () => syncNoteMentions(deps, actorSet, id, nextContent, auth.agentId)],
+        [
+          "tail.vector",
+          deps.vector
+            ? () => deps.vector!.upsert(id, `${nextTitle}\n${nextContent}`, { status: "normal" }).catch(() => undefined)
+            : null,
+        ],
+      ]);
 
       await emitChange(c, "note.updated", { id, title: nextTitle, version: nextVersion }, auth.agentId, {
         via: "put",
         folder: nextFolder,
         tags: nextTags,
       });
-      return c.json({ ok: true, id, version: nextVersion, folder: nextFolder, pinned: Boolean(nextPinned), status: nextStatus, tags: nextTags, updated_at: now });
+      logWriteTiming("put.page", id, timer, { phase: "response" });
+      // `title` travels back with the save: the list row, the breadcrumb and the document title
+      // all read it from this answer instead of re-reading the note to find out what it became.
+      return c.json({ ok: true, id, version: nextVersion, title: nextTitle, folder: nextFolder, pinned: Boolean(nextPinned), status: nextStatus, tags: nextTags, updated_at: now });
     });
 
     // 6c. Organise a note without editing its body: folder, pin, archive.

@@ -101,10 +101,12 @@ Target: the profiling run's worst flow (scroll → ten note switches, 750 notes)
 - Initial bundle — `vendor-markdown` (294 KB) and the modals leave `modulepreload` and load on
   first detail/preview; the login-time fan-out (folders, tags, activity, avatars, auth, prefetch)
   is split to idle or folded into one bootstrap answer.
-- Search — `startTransition` for the result swap, thinner card fields from the server.
+- Search — `startTransition` for the result swap, thinner card fields from the server, unify typing-time 40-item local filter vs confirmed server search count (fix 4 vs 19 mismatch), and stop keyword chip removal from clearing the active tag filter.
+- Sidebar & detail UI — stop showing the first-40-note provisional sidebar count as real counts before server aggregation completes, clear stale breadcrumb title after memo edit, and preserve line breaks in editor input.
+- Trash & error UX — distinguish network/API errors cleanly in inline permanent-delete confirmation.
 - Editing — `NoteDetail` subscribes to the draft only in the textarea/counter/save button, so a
   keystroke no longer re-renders the toolbar, icons and comments.
-- Writes — one `env.DB.batch()` round trip per save, side effects behind `ctx.waitUntil`, and a
+- Writes — one `env.DB.batch()` round trip per save, move vector/graph/mention sync behind `ctx.waitUntil` with per-step timing logs instead of blocking the response, and a
   first-list `excerpt` column served by an index (`idx_notes_feed`).
 - Reads — FTS5 for search ranking, an incremental `note_links` table for the graph, streamed ZIP
   export.
@@ -134,6 +136,7 @@ plan — the staging worker's own usage decides whether 10,000 is generous or ti
   offsite second copy, and a monthly restore drill (`PRAGMA integrity_check` + FTS5 rebuild) whose
   result shows as a badge. `wrangler d1 export` cannot handle the `memos_fts` virtual table, so the
   agent exports the 20 domain tables individually.
+- Export / import parity — lift the import 200-file / 6 MiB limit so a 48 MiB / 201+ memo export restores round-trip, include attachment blobs, and add an automated restore verification drill (from `ae71810d` / `dee618e4`).
 
 **Exit gate:** scheduled publish E2E PASS (bake → flip → live URL → unpublish), one backup + one
 restore drill PASS, and a failed backup that is never silent (26-hour no-report alert).
@@ -143,6 +146,7 @@ restore drill PASS, and a failed backup that is never silent (26-hour no-report 
 - Rename the D1 databases (`supernote-v2-staging-apac`, `-staging`, `-demo`) without downtime.
 - Retire `projects/supernote-v2` → `projects/braidlog`, the `pcdoor` client header, the `flaremo`
   CLI and its tokens once the v1 data move is finished.
+- Billing, pricing & refund (`/pricing`, `/billing`, `/refund`) remain deferred until public launch (free-tier exemption noted while private/staging).
 - CI: run the E2E set (10 features) and a 750-note INP regression check on every push; a PR that
   moves INP past the Phase 2 gate fails.
 

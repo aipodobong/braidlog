@@ -5,6 +5,7 @@ import { readTextWithLimit } from "../http/body.js";
 import { tagsTooLong, parseMemoMeta } from "../notes/meta.js";
 import { extractHeadingsL1, extractSummaryL0, extractTags, extractTitle, isJunkTag, normalizeTags, parseToonPayload, sha256Hex, stripFrontmatter } from "../../lib/note-utils.js";
 import { checkTokenWrite, knownMentionActors, syncMentions } from "../notes/guardrails.js";
+import { createWriteTimer, logWriteTiming, nowMs, scheduleWriteTail } from "../notes/after-write.js";
 import type { AppContext } from "../context.js";
 import type { MemoMeta } from "../notes/meta.js";
 import type { ApiPrefix, App } from "../types.js";
@@ -14,8 +15,11 @@ export function registerIngestRoute(app: App, prefix: ApiPrefix, ctx: AppContext
 
     // 3. Ingest
     app.post(`${prefix}/ingest`, async (c) => {
+      const timer = createWriteTimer();
+      const startedAt = nowMs();
       const authErr = await authenticate(c, true);
       if (authErr) return authErr;
+      timer.mark("auth", nowMs() - startedAt);
       const auth = c.get("auth");
       // K3 + #4: refuse an oversized body before buffering/parsing it — including a chunked one
       // that declares no length at all.
@@ -72,10 +76,10 @@ export function registerIngestRoute(app: App, prefix: ApiPrefix, ctx: AppContext
       }
 
       const ingestHash = await sha256Hex(cleanContent);
-      const existing = await deps.storage.first<{ id: string; version: number; status: string; content: string; tags_json: string; folder: string | null }>(
+      const existing = await timer.step("dedup_read", () => deps.storage.first<{ id: string; version: number; status: string; content: string; tags_json: string; folder: string | null }>(
         "SELECT id, version, status, content, tags_json, folder FROM memos WHERE ingest_hash = ?",
         [ingestHash],
-      );
+      ));
       if (existing) {
         // A dedup hit is still a write to the note that already exists: the tag merge and the
         // restore below touch it, so a token scoped to `allowed` must not reach a `secret` note
@@ -130,7 +134,7 @@ export function registerIngestRoute(app: App, prefix: ApiPrefix, ctx: AppContext
       }
 
       try {
-        await deps.storage.execute(
+        await timer.step("insert", () => deps.storage.execute(
           `INSERT INTO memos (id, content, title, summary_l0, headings_json, tags_json, version, last_actor, status, ingest_hash, created_at, updated_at, folder, pinned)
            VALUES (?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?, ?, ?, ?)`,
           [
@@ -148,7 +152,7 @@ export function registerIngestRoute(app: App, prefix: ApiPrefix, ctx: AppContext
             meta.folder ?? "",
             meta.pinned ? 1 : 0,
           ],
-        );
+        ));
       } catch {
         const race = await deps.storage.first<{ id: string; version: number }>(
           "SELECT id, version FROM memos WHERE ingest_hash = ?",
@@ -158,16 +162,29 @@ export function registerIngestRoute(app: App, prefix: ApiPrefix, ctx: AppContext
         return c.text(errText("ingest_failed", 500).body, 500);
       }
 
-      if (deps.vector) {
-        await deps.vector.upsert(id, `${title}\n${summaryL0}\n${cleanContent.slice(0, 2000)}`, { title }).catch(() => {});
-      }
-      await safeSyncWikilinkEdges(id, cleanContent);
-      // A source written before this note existed gains its inbound edge now.
-      await syncInboundWikilinks(title, id).catch(() => 0);
-      const knownActors = await knownMentionActors(deps, await actorSet());
-      await syncMentions(deps, { memoId: id, sourceType: "note", sourceId: id, content: cleanContent, mentionedBy: actor, knownActors });
+      // The row is stored: its embedding, edges and mentions are derived state and land behind
+      // `ctx.waitUntil` on Workers, so a create answers as soon as D1 has the note.
+      await scheduleWriteTail(c, "ingest", id, timer, [
+        [
+          "tail.vector",
+          deps.vector
+            ? () => deps.vector!.upsert(id, `${title}\n${summaryL0}\n${cleanContent.slice(0, 2000)}`, { title }).catch(() => undefined)
+            : null,
+        ],
+        ["tail.wikilinks", () => safeSyncWikilinkEdges(id, cleanContent)],
+        // A source written before this note existed gains its inbound edge now.
+        ["tail.wikilink_inbound", () => syncInboundWikilinks(title, id).catch(() => 0)],
+        [
+          "tail.mentions",
+          async () => {
+            const knownActors = await knownMentionActors(deps, await actorSet());
+            await syncMentions(deps, { memoId: id, sourceType: "note", sourceId: id, content: cleanContent, mentionedBy: actor, knownActors });
+          },
+        ],
+      ]);
       await emitChange(c, "note.created", { id, title, version: 1 }, actor, { folder: meta.folder ?? "", tags });
-      return c.json({ ok: true, id, version: 1, dedup: 0 }, 201);
+      logWriteTiming("ingest", id, timer, { phase: "response" });
+      return c.json({ ok: true, id, version: 1, title, dedup: 0 }, 201);
     });
 
 }

@@ -41,6 +41,7 @@ import {
   type ListPageBody,
   type SortOrder,
   type TagListBody,
+  type WorkspaceSummary,
 } from "./workspace/list-types";
 import { useCollabSurfaces } from "./workspace/useCollabSurfaces";
 import { useEditorActions } from "./workspace/useEditorActions";
@@ -127,6 +128,14 @@ export function useWorkspace() {
   });
   // #12: tags come from the whole workspace, not from the one page of notes the list has loaded.
   const [globalTags, setGlobalTags] = useState<Array<{ tag: string; count: number }>>([]);
+  // True once a `/tags` answer (or a 304) has landed for the current scope: until then the sidebar
+  // knows the tags of the loaded page only, and must not print that number as the workspace's.
+  const [tagsLoaded, setTagsLoaded] = useState(false);
+  // The workspace's own totals (`/api/v1/summary`): notes, tags and actors in one batched read.
+  // `summaryLoaded` is what the chrome checks before painting a count — a number that starts wrong
+  // and corrects itself reads as a bug, so the first frames show a dash instead.
+  const [summary, setSummary] = useState<WorkspaceSummary | null>(null);
+  const [summaryLoaded, setSummaryLoaded] = useState(false);
   // Organisation: folder tree, pinned/archived/activity views, actor filter.
   const [scope, setScope] = useState<ViewScope>("all");
   const [folders, setFolders] = useState<FolderRow[]>([]);
@@ -716,6 +725,10 @@ export function useWorkspace() {
       if (!q.trim() && !wantedTag && !wantedActor && wantedFolder === null && wantedScope === "all") {
         setAllItems(list);
         setWorkspaceTotal(tot);
+        // A fresh workspace page means something may have been written: the chrome's totals
+        // (tags, actors, notes) come from one batched read, so a create or a delete is reflected
+        // without counting the loaded page. A 304 answer skips this, because nothing moved.
+        void loadSummary();
         // Keep the snapshot honest with the ETag it arrived with, so the next visit is a 304.
         if (snapshotKey) {
           listCache.put(snapshotKey, { items: list, total: tot, next_cursor: nextCursor }, res.headers.get("ETag"));
@@ -860,8 +873,42 @@ export function useWorkspace() {
       const items = (data.items ?? []).filter((row) => row && typeof row.tag === "string");
       listCache.put(key, { items }, res.headers.get("ETag"));
       setGlobalTags(items);
+      setTagsLoaded(true);
     } catch {
       // the tag list is navigation chrome; the local counts still render
+    }
+  };
+
+  /**
+   * The workspace's own totals, in one read.
+   *
+   * The sidebar used to derive its numbers from whatever had loaded: tags and agents from the
+   * first 40 notes, folders from a request that answered later. So the first frame said "폴더 0 ·
+   * 태그 66 · 에이전트 5" and a moment later "9 · 105 · 7" — two different truths on one screen.
+   * This asks the database once for all of them and the chrome shows a dash until it arrives.
+   */
+  const loadSummary = async () => {
+    if (!token) return;
+    try {
+      const res = await fetch("/api/v1/summary", { headers: authHeaders() });
+      if (res.status === 401) {
+        noteUnauthorized(res);
+        return;
+      }
+      if (!res.ok) return;
+      const data = (await res.json()) as WorkspaceSummary;
+      setSummary({
+        notes: Number(data.notes ?? 0),
+        archived: Number(data.archived ?? 0),
+        pinned: Number(data.pinned ?? 0),
+        tags: (data.tags ?? []).filter((row) => row && typeof row.tag === "string"),
+        actors: (data.actors ?? []).filter((row) => row && typeof row.name === "string"),
+        humans: Number(data.humans ?? 0),
+        agents: Number(data.agents ?? 0),
+      });
+      setSummaryLoaded(true);
+    } catch {
+      // Chrome only: the list and the note pane do not depend on it.
     }
   };
 
@@ -1571,6 +1618,10 @@ export function useWorkspace() {
     // `loadList` refreshes the folder and tag chrome itself; calling `loadFolders` here too sent
     // /api/v1/folders twice on every first visit.
     void loadList("");
+    // The chrome's numbers are the workspace's own, not the first page's: one batched read answers
+    // notes, tags and actors together, so the sidebar never paints a provisional count. It is also
+    // the whole actor list, which the first 40 notes could not be.
+    void loadSummary();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [token]);
 
@@ -1974,6 +2025,7 @@ export function useWorkspace() {
         // instantly and the background revalidation (304) has nothing to correct.
         const saved = (await res.json().catch(() => ({}))) as {
           version?: number;
+          title?: string;
           folder?: string;
           pinned?: boolean;
           status?: string;
@@ -1983,6 +2035,10 @@ export function useWorkspace() {
         const savedDetail = {
           ...prev,
           content_md: body,
+          // The header, the tab title and the list row all read this note's title. The answer to
+          // the save now carries it, so editing a title no longer leaves the old one in the
+          // breadcrumb until the note is re-opened (the live "옛 제목 잔류" report).
+          title: saved.title ?? prev.title,
           folder: saved.folder ?? editFolder,
           version: typeof saved.version === "number" ? saved.version : prev.version,
           pinned: saved.pinned ?? prev.pinned,
@@ -2096,8 +2152,10 @@ export function useWorkspace() {
     cancelSearchTimer();
     setSearch("");
     setSearchText("");
-    setTagFilter(null);
-    void loadList("", { tag: null });
+    // Removing the keyword chip removes the keyword, not the tag the reader filtered by. The two
+    // chips are separate narrowings; clearing one used to drop the other from the request too,
+    // so pressing × on “검색어” quietly showed the whole workspace again.
+    void loadList("");
   };
 
   const toggleSearch = () => {
@@ -2833,17 +2891,23 @@ export function useWorkspace() {
     // #12: the workspace list is authoritative, and it now carries the same scope as the note
     // list, so a count always equals what pressing the tag shows.
     for (const row of globalTags) counts.set(row.tag, row.count);
+    const unfiltered = scope === "all" && folderFilter === null && !actorFilter && !tagFilter;
+    // Before `/tags` answers, the workspace total from `/summary` is the honest list — it is a
+    // database count, not the tags of the first page. The first-40 derivation below is the last
+    // resort (offline), never the painted first frame.
+    if (counts.size === 0 && unfiltered && summaryLoaded && summary) {
+      for (const row of summary.tags) counts.set(row.tag, row.count);
+    }
     // The loaded page only fills in before the first answer (offline, first paint) — and never
     // under a narrowing filter, where a tag outside that scope would be promised notes its own
     // list cannot show (the archive, a folder or an actor filter).
-    const unfiltered = scope === "all" && folderFilter === null && !actorFilter && !tagFilter;
-    if (counts.size === 0 && unfiltered) {
+    if (counts.size === 0 && unfiltered && !summaryLoaded) {
       for (const item of statsSource) {
         for (const tag of tagsOf(item)) counts.set(tag, (counts.get(tag) ?? 0) + 1);
       }
     }
     return [...counts.entries()].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0])).map(([tag]) => tag);
-  }, [statsSource, globalTags, scope, folderFilter, actorFilter, tagFilter]);
+  }, [statsSource, globalTags, summary, summaryLoaded, scope, folderFilter, actorFilter, tagFilter]);
 
   const tagCounts = useMemo(() => {
     const map = new Map<string, number>();
@@ -2872,22 +2936,31 @@ export function useWorkspace() {
   }, [allItems, folderFilter, items, scope, search, searchOpen, searchText, tagFilter]);
 
   // Distinct actors across the loaded notes, with their kind: a person who writes here is a
-  // person, not one more robot in the count.
+  // person, not one more robot in the count. Once `/summary` answers, the whole cast is used —
+  // the header's agent count and the chips under it then name the same people.
   const actorKinds = useMemo(() => {
     const map = new Map<string, "human" | "agent">();
+    if (summaryLoaded && summary) {
+      for (const row of summary.actors) {
+        // The server already decided the kind from `human_users`; the local guess is only a
+        // fallback for a name it did not classify.
+        map.set(row.name, row.kind === "human" ? "human" : actorKind(row.name, row.kind));
+      }
+      return map;
+    }
     for (const item of statsSource) {
       if (!item.last_actor || map.has(item.last_actor)) continue;
       map.set(item.last_actor, actorKind(item.last_actor, item.actor_kind));
     }
     return map;
-  }, [statsSource]);
+  }, [statsSource, summary, summaryLoaded]);
   const actorCounts = useMemo(() => {
     const counts = { human: 0, agent: 0 };
     for (const kind of actorKinds.values()) counts[kind] += 1;
     return counts;
   }, [actorKinds]);
-  const agentTotal = actorCounts.agent;
-  const humanTotal = actorCounts.human;
+  const agentTotal = summaryLoaded ? actorCounts.agent : null;
+  const humanTotal = summaryLoaded ? actorCounts.human : null;
   const actorOptions = useMemo(
     () =>
       [...actorKinds.entries()]
@@ -2910,6 +2983,7 @@ export function useWorkspace() {
     setDropFolder, dropTrash, setDropTrash, shareOpen, setShareOpen, shareBusy, shareInfo, commentAttachBusy,
     commentDropHot, setCommentDropHot, shareCopied, setShareCopied, shareState, sharePanelRef, toastAction, dismissToast, sessionKey, readOnly, statsError, pwPanelRef, detailPaneRef,
     drawerOverlayRef, toastRef, viewMode, setViewMode, items, workspaceTotal, listLoading, listError, totalNotes,
+    summary, summaryLoaded, tagsLoaded, loadSummary,
     nextCursor, loadingMore, search, setSearch, searchText, setSearchText, searchOpen, setSearchOpen, tagFilter,
     setTagFilter, scope, setScope, folders, folderPaths, foldersLoaded, folderFilter, setFolderFilter, collapsedFolders,
     actorFilter, setActorFilter, activityRows, activityLoading, activityError, lightbox, setLightbox, docPreview,

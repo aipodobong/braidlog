@@ -21,7 +21,7 @@ import { createTranslator } from "../i18n";
 import type { Locale } from "../i18n";
 import { actorKind, actorName } from "../lib/actor";
 import { Avatar } from "./Avatar";
-import { useDraftText } from "../lib/draft-store";
+import { setDraftText, useDraftText } from "../lib/draft-store";
 import { formatStamp } from "../lib/note-utils";
 import { markdownToHtml } from "../lib/html-sandbox-core";
 import { lineDiff } from "../lib/diff";
@@ -154,6 +154,158 @@ export interface NoteDetailProps {
   deleteComment?: (commentId: string) => Promise<boolean>;
 }
 
+/**
+ * The editor's text surface, and only that.
+ *
+ * The draft lives in `lib/draft-store`, and this component is the one subscriber inside the detail
+ * pane. Before the split the whole `NoteDetail` subscribed, so every keystroke re-rendered the
+ * header icons, the toolbar, the outline and the comment thread — measurable lag on a long note and
+ * the reason a peek at the toolbar during typing could drop a caret.
+ *
+ * The box is exactly as tall as the note it holds: `scrollHeight` measured after `height:auto` (so
+ * shrinking works too) while inline, and no measurement at all in full screen, where flex owns the
+ * height. Keystrokes are batched into one animation frame so a long note never pays a layout per key.
+ */
+function EditBody({
+  t,
+  editRef,
+  editorTab,
+  editorFull,
+  onPaste,
+  onDrop,
+  onWikiClick,
+  setLightbox,
+}: {
+  t: ReturnType<typeof createTranslator>;
+  editRef: RefObject<HTMLTextAreaElement>;
+  editorTab: "write" | "preview";
+  editorFull: boolean;
+  onPaste: (kind: EditorKind, event: ReactClipboardEvent<HTMLTextAreaElement>) => void;
+  onDrop: (kind: EditorKind, event: ReactDragEvent<HTMLTextAreaElement>) => void;
+  onWikiClick: (title: string) => void;
+  setLightbox: Dispatch<SetStateAction<{ src: string; alt: string } | null>>;
+}) {
+  const [draft, setDraft] = useDraftText("edit");
+  const frameRef = useRef<number | null>(null);
+
+  const syncHeight = () => {
+    const el = editRef.current;
+    if (!el) return;
+    if (editorFull) {
+      el.style.height = "";
+      return;
+    }
+    const previousMin = el.style.minHeight;
+    el.style.height = "auto";
+    el.style.minHeight = "0px";
+    const border = Math.max(0, el.offsetHeight - el.clientHeight);
+    const content = el.scrollHeight + border;
+    el.style.minHeight = previousMin;
+    el.style.height = `${content}px`;
+  };
+  const queueHeight = () => {
+    if (typeof requestAnimationFrame !== "function") return;
+    if (frameRef.current !== null) cancelAnimationFrame(frameRef.current);
+    frameRef.current = requestAnimationFrame(() => {
+      frameRef.current = null;
+      syncHeight();
+    });
+  };
+
+  useLayoutEffect(() => {
+    if (editorTab !== "write") return;
+    syncHeight();
+    return () => {
+      if (frameRef.current !== null) {
+        cancelAnimationFrame(frameRef.current);
+        frameRef.current = null;
+      }
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [editorFull, editorTab]);
+
+  useEffect(() => {
+    if (editorTab === "write") queueHeight();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [draft]);
+
+  if (editorTab !== "write") {
+    return (
+      <div
+        className={`overflow-y-auto rounded-xl border p-3 ${editorFull ? "min-h-0 flex-1" : "min-h-[160px]"}`}
+        style={{ backgroundColor: "var(--bg)", borderColor: "var(--border)" }}
+      >
+        {draft.trim() ? (
+          <MarkdownView
+            content={draft}
+            onWikiClick={onWikiClick}
+            onImageClick={(src, alt) => setLightbox({ src, alt })}
+            externalImageLabel={t("image.loadExternal")}
+            htmlLabels={HTML_LABELS(t)}
+            {...DIAGRAM_LABELS(t)}
+          />
+        ) : (
+          <span className="text-xs" style={{ color: "var(--muted)" }}>
+            {t("editor.previewEmpty")}
+          </span>
+        )}
+      </div>
+    );
+  }
+
+  return (
+    <textarea
+      ref={editRef}
+      rows={editorFull ? 24 : 4}
+      value={draft}
+      onChange={(e) => setDraft(e.target.value)}
+      onPaste={(e) => onPaste("edit", e)}
+      onDrop={(e) => onDrop("edit", e)}
+      className={`w-full rounded-xl border p-3 font-mono text-[13px] leading-relaxed outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)] ${
+        editorFull ? "min-h-0 flex-1 resize-none overflow-y-auto" : "resize-none overflow-hidden"
+      }`}
+      style={{
+        backgroundColor: "var(--bg)",
+        borderColor: "var(--border)",
+        ...(editorFull ? {} : { minHeight: 140 }),
+      }}
+    />
+  );
+}
+
+/**
+ * The save button, and only the save button.
+ *
+ * Its `disabled` state is the one other thing that depends on the text ("an empty note cannot be
+ * saved"), so it subscribes on its own instead of making the whole pane re-render per keystroke.
+ */
+function SaveButton({
+  t,
+  editSaving,
+  hasConflict,
+  onSave,
+}: {
+  t: ReturnType<typeof createTranslator>;
+  editSaving: boolean;
+  hasConflict: boolean;
+  onSave: () => void;
+}) {
+  const [draft] = useDraftText("edit");
+  return (
+    <button
+      type="button"
+      disabled={editSaving || !draft.trim() || hasConflict}
+      onClick={() => onSave()}
+      title={hasConflict ? t("note.conflictHint") : undefined}
+      aria-busy={editSaving}
+      className="stitch-btn h-8 px-3.5 text-xs text-white disabled:opacity-45"
+      style={{ backgroundColor: "var(--accent)" }}
+    >
+      {editSaving ? t("note.editSaving") : t("note.editSave")}
+    </button>
+  );
+}
+
 export function NoteDetail({
   t,
   locale,
@@ -240,59 +392,13 @@ export function NoteDetail({
   updateComment,
   deleteComment,
 }: NoteDetailProps) {
-  // Only this editor (and its preview / save button) follows the text being typed.
-  const [editDraft, setEditDraft] = useDraftText("edit");
+  // The text being typed is *not* state of this screen: `EditBody` (the textarea and its preview)
+  // and `SaveButton` subscribe to `lib/draft-store` themselves. A keystroke used to re-render this
+  // whole pane — header icons, toolbar, comments — for every character.
   const [insightExpanded, setInsightExpanded] = useState(true);
   useEffect(() => {
     setInsightExpanded(true);
   }, [detail.id, insightUpdatedAt]);
-  // The inline editor is exactly as tall as the note it holds: a 31 KB note opened into a
-  // fixed 280 px window with its own scrollbar, and a two-line note got the same box. The
-  // height follows `scrollHeight` (measured after `height:auto`, so shrinking works too)
-  // while the box is inline; the full-screen editor keeps its flex height. Keystrokes are
-  // batched into one animation frame so typing in a long note never pays a layout per key.
-  const editHeightFrame = useRef<number | null>(null);
-  const syncEditHeight = () => {
-    const el = editRef.current;
-    if (!el) return;
-    if (editorFull) {
-      el.style.height = "";
-      return;
-    }
-    // Measure without the floor: `scrollHeight` cannot go below the box the floor gives it.
-    const previousMin = el.style.minHeight;
-    el.style.height = "auto";
-    el.style.minHeight = "0px";
-    const border = Math.max(0, el.offsetHeight - el.clientHeight);
-    const content = el.scrollHeight + border;
-    el.style.minHeight = previousMin;
-    el.style.height = `${content}px`;
-  };
-  const queueEditHeight = () => {
-    if (typeof requestAnimationFrame !== "function") return;
-    if (editHeightFrame.current !== null) cancelAnimationFrame(editHeightFrame.current);
-    editHeightFrame.current = requestAnimationFrame(() => {
-      editHeightFrame.current = null;
-      syncEditHeight();
-    });
-  };
-  // Before paint when the editor opens (or the writer switches tabs), so the box never flashes
-  // at its default height; then once per frame while the text changes.
-  useLayoutEffect(() => {
-    if (!editing || editorTab !== "write") return;
-    syncEditHeight();
-    return () => {
-      if (editHeightFrame.current !== null) {
-        cancelAnimationFrame(editHeightFrame.current);
-        editHeightFrame.current = null;
-      }
-    };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [editing, editorFull, editorTab]);
-  useEffect(() => {
-    if (editing && editorTab === "write") queueEditHeight();
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [editDraft]);
   // A read-only account (the demo, or a read token) sees the note and no write affordances.
   const writeLocked = demoMode || readOnly;
   return (
@@ -384,7 +490,7 @@ export function NoteDetail({
                           editAfterLoadRef.current = detail.id;
                           return;
                         }
-                        setEditDraft(detail.content_md);
+                        setDraftText("edit", detail.content_md);
                         setEditFolder(detail.folder ?? "");
                         setEditFolderBase(detail.folder ?? "");
                         setEditorTab("write");
@@ -646,7 +752,7 @@ export function NoteDetail({
                             onClick={() => {
                               // Put the user's own words back into the editor; the latest version is
                               // already the base, so the next save is a normal edit on top of it.
-                              setEditDraft(editConflict.draft);
+                              setDraftText("edit", editConflict.draft);
                               if (editConflict.folderMine.trim() !== editConflict.folderTheirs.trim()) {
                                 setEditFolder(editConflict.folderMine);
                                 setEditFolderBase(editConflict.folderTheirs);
@@ -663,7 +769,7 @@ export function NoteDetail({
                             type="button"
                             onClick={() => {
                               // Replace means replace: the editor now holds the winning text.
-                              setEditDraft(editConflict.latest);
+                              setDraftText("edit", editConflict.latest);
                               if (editConflict.folderMine.trim() !== editConflict.folderTheirs.trim()) {
                                 setEditFolder(editConflict.folderTheirs);
                                 setEditFolderBase(editConflict.folderTheirs);
@@ -726,44 +832,16 @@ export function NoteDetail({
                         {t("img.keepOriginal")}
                       </label>
                     </div>
-                    {editorTab === "write" ? (
-                      <textarea
-                        ref={editRef}
-                        rows={editorFull ? 24 : 4}
-                        value={editDraft}
-                        onChange={(e) => setEditDraft(e.target.value)}
-                        onPaste={(e) => void handleEditorPaste("edit", e)}
-                        onDrop={(e) => void handleEditorDrop("edit", e)}
-                        className={`w-full rounded-xl border p-3 font-mono text-[13px] leading-relaxed outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)] ${
-                          editorFull ? "min-h-0 flex-1 resize-none overflow-y-auto" : "resize-none overflow-hidden"
-                        }`}
-                        style={{
-                          backgroundColor: "var(--bg)",
-                          borderColor: "var(--border)",
-                          ...(editorFull ? {} : { minHeight: 140 }),
-                        }}
-                      />
-                    ) : (
-                      <div
-                        className={`overflow-y-auto rounded-xl border p-3 ${editorFull ? "min-h-0 flex-1" : "min-h-[160px]"}`}
-                        style={{ backgroundColor: "var(--bg)", borderColor: "var(--border)" }}
-                      >
-                        {editDraft.trim() ? (
-                          <MarkdownView
-                            content={editDraft}
-                            onWikiClick={handleWikiClick}
-                            onImageClick={(src, alt) => setLightbox({ src, alt })}
-                            externalImageLabel={t("image.loadExternal")}
-                            htmlLabels={HTML_LABELS(t)}
-                            {...DIAGRAM_LABELS(t)}
-                          />
-                        ) : (
-                          <span className="text-xs" style={{ color: "var(--muted)" }}>
-                            {t("editor.previewEmpty")}
-                          </span>
-                        )}
-                      </div>
-                    )}
+                    <EditBody
+                      t={t}
+                      editRef={editRef}
+                      editorTab={editorTab}
+                      editorFull={editorFull}
+                      onPaste={handleEditorPaste}
+                      onDrop={handleEditorDrop}
+                      onWikiClick={handleWikiClick}
+                      setLightbox={setLightbox}
+                    />
                     <div className="flex flex-nowrap items-center justify-between gap-2">
                       <div className="min-w-0 flex-1">
                         <MarkdownToolbar
@@ -790,17 +868,12 @@ export function NoteDetail({
                         >
                           {t("note.cancel")}
                         </button>
-                        <button
-                          type="button"
-                          disabled={editSaving || !editDraft.trim() || editConflict !== null}
-                          onClick={() => void handleSaveEdit()}
-                          title={editConflict ? t("note.conflictHint") : undefined}
-                          aria-busy={editSaving}
-                          className="stitch-btn h-8 px-3.5 text-xs text-white disabled:opacity-45"
-                          style={{ backgroundColor: "var(--accent)" }}
-                        >
-                          {editSaving ? t("note.editSaving") : t("note.editSave")}
-                        </button>
+                        <SaveButton
+                          t={t}
+                          editSaving={editSaving}
+                          hasConflict={editConflict !== null}
+                          onSave={handleSaveEdit}
+                        />
                       </div>
                     </div>
                   </div>

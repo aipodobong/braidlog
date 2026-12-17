@@ -257,9 +257,23 @@ export function useCollabSurfaces(deps: CollabDeps) {
         cache.forgetDetail(id);
         cache.forgetComments(id);
         await loadList(search);
+      } else if (res.status === 404) {
+        // Already gone: the row the reader is looking at is stale, so finish the purge on screen
+        // instead of reporting a failure for the outcome they asked for.
+        setTrashRows((prev) => prev.filter((row) => row.id !== id));
+        cache.markDeleted(id);
+      } else if (res.status === 401) {
+        showToast(t("error.unauthorized"));
+      } else if (res.status === 403) {
+        // Only an admin key may purge: say which refusal it was instead of "다시 시도".
+        showToast(t("error.forbidden"));
       } else {
-        showToast(t("error.actionFailed"));
+        // A server/API answer that is not a success is not a connection problem.
+        showToast(t("error.deleteFailed"));
       }
+    } catch {
+      // A dead network used to leave the inline confirmation spinning with no message at all.
+      showToast(t("error.loadFailed"));
     } finally {
       setTrashBusy(false);
     }

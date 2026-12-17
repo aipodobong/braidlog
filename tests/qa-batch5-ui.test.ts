@@ -28,7 +28,9 @@ describe("Batch 5 — accessibility and console noise", () => {
     expect(openingTag).not.toContain("tabIndex");
     // The keyboard door is the title button, and it is the same press the card answers to.
     expect(card).toContain("<button");
-    expect(card).toContain("void openDetail(item.id)");
+    // The handler is reached through the card's stable action object (`actionsRef`) so a memoised
+    // card still calls the current handler instead of a closure from the render it skipped.
+    expect(card).toContain("actions.openDetail(item.id)");
   });
 
   it("the share modal names Remy, shows the 0원 cost, and does not ask for the post state as an agent", () => {

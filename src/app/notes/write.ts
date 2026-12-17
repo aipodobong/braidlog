@@ -56,15 +56,17 @@ export function createNoteWriteHelpers(deps: AppDeps) {
     return Boolean(row) && row!.status === status && Number(row!.version) === version;
   }
 
-  /** Keep `ingest_hash` matching the current body after edits; never collide with another note's hash (unique index). */
-  async function resolveIngestHash(memoId: string, content: string): Promise<string | null> {
-    const hash = await sha256Hex(content);
-    const clash = await deps.storage.first<{ id: string }>(
-      "SELECT id FROM memos WHERE ingest_hash = ? AND id != ?",
-      [hash, memoId],
-    );
-    return clash ? null : hash;
+  /**
+   * The `ingest_hash` the body implies, before the clash question is asked.
+   *
+   * The clash used to be a separate `SELECT` on every save: one more D1 round trip, on a database
+   * a continent away, to answer a question the write itself can answer. The statement now carries
+   * `CASE WHEN EXISTS (…) THEN NULL ELSE ? END`, so the whole decision stays inside the one
+   * batched UPDATE and the body is hashed locally (WebCrypto, no network).
+   */
+  async function memoIngestHash(content: string): Promise<string> {
+    return sha256Hex(content);
   }
 
-  return { computeTags, memoWriteApplied, memoStatusApplied, resolveIngestHash };
+  return { computeTags, memoWriteApplied, memoStatusApplied, memoIngestHash };
 }

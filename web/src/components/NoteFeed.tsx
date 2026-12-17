@@ -7,9 +7,11 @@
  * every card reports "this one is likely next" upward instead of fetching here.
  */
 
+import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { Dispatch, RefObject, SetStateAction } from "react";
 import { Activity, ArrowUpDown, Folder, LayoutGrid, List, Pencil, Pin, Search, X } from "lucide-react";
-import type { createTranslator, Locale } from "../i18n";
+import { createTranslator } from "../i18n";
+import type { Locale } from "../i18n";
 import { actorKind, actorName } from "../lib/actor";
 import { Avatar } from "./Avatar";
 import { NoteDragGrip } from "../lib/note-drag";
@@ -115,6 +117,230 @@ export function ActivityFeed({
   );
 }
 
+/**
+ * Everything a card may do, kept in one object so a memoised card does not re-render just because
+ * the workspace rebuilt its handlers (it does, on every state change).
+ */
+export interface NoteCardActions {
+  openDetail: (id: string) => void;
+  openDetailForEdit: (id: string) => void;
+  prefetchDetail: (id: string) => void;
+  dropNote: (id: string, target: NoteDropTarget | null) => void;
+  setDragMemoId: (id: string | null) => void;
+  setDropFolder: (folder: string | null) => void;
+  setDropTrash: (on: boolean) => void;
+}
+
+interface NoteCardProps {
+  item: MemoSummary;
+  /** The translator for this locale, memoised by the feed so the identity survives a re-render. */
+  t: ReturnType<typeof createTranslator>;
+  locale: Locale;
+  viewMode: "list" | "gallery";
+  readOnly: boolean;
+  dragging: boolean;
+  delayIndex: number;
+  /** The card's own timestamp, formatted here so a re-render of the list cannot restamp it. */
+  stamp: string;
+  actionsRef: RefObject<NoteCardActions | null>;
+}
+
+/**
+ * One note card.
+ *
+ * `React.memo` on purpose: a keystroke in the editor, a toast, a drawer opening — none of those
+ * change a card, and without the memo every one of them re-rendered the whole feed (80 cards, each
+ * running `formatStamp` and building its chips). The handlers arrive through `actionsRef` and are
+ * read at press time, so a card that skipped a render still calls the current handler.
+ */
+const NoteCard = memo(function NoteCard({
+  item,
+  t,
+  viewMode,
+  readOnly,
+  dragging,
+  delayIndex,
+  stamp,
+  actionsRef,
+}: NoteCardProps) {
+  const itemTags = tagsOf(item).slice(0, 2);
+  const actions = useMemo<NoteCardActions>(
+    () => ({
+      openDetail: (id) => actionsRef.current?.openDetail(id),
+      openDetailForEdit: (id) => actionsRef.current?.openDetailForEdit(id),
+      prefetchDetail: (id) => actionsRef.current?.prefetchDetail(id),
+      dropNote: (id, target) => actionsRef.current?.dropNote(id, target),
+      setDragMemoId: (id) => actionsRef.current?.setDragMemoId(id),
+      setDropFolder: (folder) => actionsRef.current?.setDropFolder(folder),
+      setDropTrash: (on) => actionsRef.current?.setDropTrash(on),
+    }),
+    [actionsRef],
+  );
+  return (
+  <article
+    data-card-id={item.id}
+    draggable
+    onDragStart={(e) => {
+      actions.setDragMemoId(item.id);
+      e.dataTransfer.setData("text/plain", item.id);
+      e.dataTransfer.effectAllowed = "move";
+    }}
+    onDragEnd={() => {
+      actions.setDragMemoId(null);
+      actions.setDropFolder(null);
+      actions.setDropTrash(false);
+    }}
+    ref={(el) => {
+      // Entrance is CSS (`sn2-card-in`, `backwards` fill): it runs once per mount
+      // and leaves no inline transform behind, so the press scale below stays live.
+      if (el && !el.dataset.animated) el.dataset.animated = "1";
+    }}
+    onPointerEnter={() => actions.prefetchDetail(item.id)}
+    onTouchStart={() => actions.prefetchDetail(item.id)}
+    onFocus={() => actions.prefetchDetail(item.id)}
+    onClick={(e) => {
+      // A nested control (edit, tag, expand) handles its own press: a ghost
+      // tap that lands on one must not also open the note behind it.
+      if ((e.target as HTMLElement).closest("button, a, input, select")) return;
+      void actions.openDetail(item.id);
+    }}
+    className="stitch-card sn2-card flex cursor-pointer flex-col p-3.5 hover:opacity-90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)]"
+    style={{
+      opacity: dragging ? 0.5 : undefined,
+      contentVisibility: "auto",
+      containIntrinsicSize: "auto 120px",
+      animation: `sn2-card-in 260ms cubic-bezier(0.22, 1, 0.36, 1) ${Math.min(delayIndex * 26, 180)}ms backwards`,
+    }}
+  >
+    <div
+      className="mb-2 flex min-w-0 items-center justify-between gap-2 text-xs"
+      style={{ color: "var(--muted)" }}
+    >
+      <span className="flex shrink-0 items-center gap-1 whitespace-nowrap">
+        {/* A mouse can drag the card itself; this grip is the handle a finger
+            uses (the card around it keeps scrolling the list). */}
+        {!readOnly && <NoteDragGrip
+          id={item.id}
+          label={t("drag.grab")}
+          onStart={(id) => actions.setDragMemoId(id)}
+          onMove={(target) => {
+            actions.setDropFolder(target && "folder" in target ? target.folder : null);
+            actions.setDropTrash(Boolean(target && "trash" in target));
+          }}
+          onEnd={(id, target) => actions.dropNote(id, target)}
+        />}
+        {Boolean(item.pinned) && (
+          <Pin className="size-3 shrink-0" style={{ color: "var(--accent)" }} aria-label={t("note.pinned")} />
+        )}
+        <time className="stitch-tabular shrink-0" dateTime={item.updated_at}>
+          {stamp}
+        </time>
+      </span>
+      <span className="flex min-w-0 items-center gap-1 whitespace-nowrap">
+        {/* `text-overflow` does nothing on a flex container: the text needs an
+            inner element, or `owner-bootstrap` gets cut mid-word with no “…”. */}
+        <span className="flex min-w-0 items-center gap-1">
+          {/* `text-overflow` does nothing on a flex container: the text needs an
+              inner element, or `owner-bootstrap` gets cut mid-word with no “…”. */}
+          <Avatar name={item.last_actor} kind={actorKind(item.last_actor, item.actor_kind)} size={14} />
+          <span className="min-w-0 truncate">
+            {item.folder ? `${item.folder} · ` : ""}
+            {actorName(item.last_actor)} · v{item.version}
+          </span>
+        </span>
+      </span>
+    </div>
+    <h3
+      className={
+        viewMode === "gallery"
+          ? "line-clamp-3 text-[15.5px] font-semibold leading-snug"
+          : "truncate text-[15px] font-semibold"
+      }
+    >
+      {/* The card itself is a container, not a button: a `role="button"` around
+          the edit and drag controls was a serious nested-interactive axe
+          finding (QA manus-q P1). The title is the keyboard door into the
+          note — one focus stop, the same press the card answers to. */}
+      <button
+        type="button"
+        onClick={(e) => {
+          e.stopPropagation();
+          void actions.openDetail(item.id);
+        }}
+        onFocus={() => actions.prefetchDetail(item.id)}
+        title={item.title}
+        className={
+          viewMode === "gallery"
+            ? "block w-full text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)]"
+            : "block w-full truncate text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)]"
+        }
+      >
+        {item.title}
+      </button>
+    </h3>
+    <div className="my-2 h-px shrink-0" style={{ backgroundColor: "var(--border)" }} />
+    <p
+      // The card is ~900px wide on a desktop: at 12px that is ~144 characters
+      // a line, well past the readable 45–75. Only the summary is capped; the
+      // title, metadata and actions keep the full width.
+      className="line-clamp-3 max-w-[72ch] text-[12px] leading-relaxed"
+      style={{ color: "var(--muted)" }}
+    >
+      {stripWikiMarks(item.summary_l0)}
+    </p>
+      <div
+        className={
+          viewMode === "gallery"
+            ? // Two columns on a phone leave ~140px for this footer: the tag
+              // chips and the link share the width better stacked than side by
+              // side, where the chips collapsed to “#…” and the metadata was cut.
+              "mt-auto flex flex-col gap-1.5 pt-2.5"
+            : "mt-auto flex items-end justify-between gap-2 pt-2.5"
+        }
+      >
+      <div className="flex min-w-0 flex-wrap gap-1">
+        {itemTags.map((tag) => (
+          // `--muted` on `--surface-2` was 4.09:1 in the default light theme;
+          // the soft accent text token clears AA in every theme.
+          <span
+            key={tag}
+            className="min-w-14 max-w-full truncate rounded-full px-1.5 py-0.5 text-xs"
+            style={{ backgroundColor: "var(--surface-2)", color: "var(--accent-soft-text)" }}
+          >
+            #{tag}
+          </span>
+        ))}
+      </div>
+      <span
+        className={
+          viewMode === "gallery"
+            ? "flex shrink-0 items-center justify-end gap-1 self-end"
+            : "flex shrink-0 items-center gap-1"
+        }
+      >
+        {/* 수정은 카드에서도 한 번에: 목록에서 바로 편집기로 들어간다. */}
+        <button
+          type="button"
+          onClick={(e) => {
+            e.stopPropagation();
+            void actions.openDetailForEdit(item.id);
+          }}
+          aria-label={t("note.edit")}
+          title={t("note.edit")}
+          className="stitch-btn h-7 w-7 justify-center p-0 hover:bg-[var(--surface-2)]"
+          style={{ color: "var(--muted)" }}
+        >
+          <Pencil className="size-3.5" />
+        </button>
+        <span className="text-xs font-medium" style={{ color: "var(--accent-soft-text)" }}>
+          {t("note.expand")} →
+        </span>
+      </span>
+    </div>
+  </article>
+  );
+});
+
 export interface NoteFeedProps {
   t: ReturnType<typeof createTranslator>;
   locale: Locale;
@@ -124,6 +350,10 @@ export interface NoteFeedProps {
   searchText: string;
   setSearchText: Dispatch<SetStateAction<string>>;
   search: string;
+  /** True while the reader is still typing: the list is the loaded page filtered locally. */
+  typingSearch?: boolean;
+  /** The column that scrolls the feed (the shell's `main`): the window is computed from it. */
+  scrollRef?: RefObject<HTMLElement | null>;
   applySearch: (q: string) => void;
   clearSearch: () => void;
   searchRef: RefObject<HTMLInputElement>;
@@ -198,6 +428,8 @@ export function NoteFeed({
   searchText,
   setSearchText,
   search,
+  typingSearch,
+  scrollRef,
   applySearch,
   clearSearch,
   searchRef,
@@ -253,6 +485,120 @@ export function NoteFeed({
   handleWikiClick,
   setLightbox,
 }: NoteFeedProps) {
+  // One translator per locale, kept across renders: a card memoised on `t` is only memoised if
+  // `t` is the same function the last render used (`useWorkspace` builds a new one each render).
+  const tr = useMemo(() => createTranslator(locale), [locale]);
+
+  // What a card may do, in one object the memoised cards read at press time. The handlers are
+  // re-created on every render of the workspace, so passing them straight down would defeat
+  // `React.memo` on every keystroke elsewhere in the shell.
+  const actionsRef = useRef<NoteCardActions>({
+    openDetail,
+    openDetailForEdit,
+    prefetchDetail,
+    dropNote,
+    setDragMemoId,
+    setDropFolder,
+    setDropTrash,
+  });
+  actionsRef.current = {
+    openDetail,
+    openDetailForEdit,
+    prefetchDetail,
+    dropNote,
+    setDragMemoId,
+    setDropFolder,
+    setDropTrash,
+  };
+
+  // --- Windowing -------------------------------------------------------------------------------
+  //
+  // A 750-note workspace drew 750 cards, and `content-visibility: auto` then left the ones the
+  // browser had not reached as empty boxes while a thumb flew past them (the gate counted 29–30
+  // blank placeholders at 80 notes). The list now renders the rows around the viewport plus a few
+  // rows of overscan, with spacers above and below carrying the rest of the height, so every card
+  // that exists is painted. Below the threshold nothing changes: the whole list is the window.
+  const WAIT_WINDOW_AT = 60;
+  const OVERSCAN_ROWS = 6;
+  const ESTIMATED_ROW_PX = 136;
+  const listRef = useRef<HTMLDivElement | null>(null);
+  const heightsRef = useRef(new Map<string, number>());
+  const [windowRange, setWindowRange] = useState<{ start: number; end: number; top: number; bottom: number } | null>(null);
+  const windowed = viewMode === "list" && visibleItems.length > WAIT_WINDOW_AT;
+
+  const measureWindow = useCallback(() => {
+    const scroller = scrollRef?.current;
+    const list = listRef.current;
+    if (!scroller || !list) return;
+    const listTop =
+      list.getBoundingClientRect().top - scroller.getBoundingClientRect().top + scroller.scrollTop;
+    const viewTop = Math.max(0, scroller.scrollTop - listTop);
+    const viewBottom = viewTop + scroller.clientHeight;
+    const offsets: number[] = [];
+    let total = 0;
+    for (const item of visibleItems) {
+      offsets.push(total);
+      total += heightsRef.current.get(item.id) ?? ESTIMATED_ROW_PX;
+    }
+    const rowHeight = (index: number) => heightsRef.current.get(visibleItems[index].id) ?? ESTIMATED_ROW_PX;
+    let start = 0;
+    while (start < visibleItems.length - 1 && offsets[start] + rowHeight(start) < viewTop) start += 1;
+    let end = start;
+    while (end < visibleItems.length && offsets[end] < viewBottom) end += 1;
+    const from = Math.max(0, start - OVERSCAN_ROWS);
+    const to = Math.min(visibleItems.length, end + OVERSCAN_ROWS);
+    const top = offsets[from] ?? 0;
+    const bottom = total - (offsets[to] ?? total);
+    setWindowRange((prev) =>
+      prev && prev.start === from && prev.end === to && Math.abs(prev.top - top) < 1 && Math.abs(prev.bottom - bottom) < 1
+        ? prev
+        : { start: from, end: to, top, bottom },
+    );
+  }, [scrollRef, visibleItems]);
+
+  // Scroll and resize move the window; one animation frame per gesture keeps it off the scroll path.
+  useEffect(() => {
+    const scroller = scrollRef?.current;
+    if (!windowed || !scroller) return;
+    let frame = 0;
+    const onMove = () => {
+      if (frame) return;
+      frame = requestAnimationFrame(() => {
+        frame = 0;
+        measureWindow();
+      });
+    };
+    scroller.addEventListener("scroll", onMove, { passive: true });
+    window.addEventListener("resize", onMove);
+    return () => {
+      if (frame) cancelAnimationFrame(frame);
+      scroller.removeEventListener("scroll", onMove);
+      window.removeEventListener("resize", onMove);
+    };
+  }, [windowed, measureWindow, scrollRef]);
+
+  // A rendered row's real height (a narrower window wraps more lines) replaces the estimate.
+  useLayoutEffect(() => {
+    if (!windowed) {
+      if (windowRange !== null) setWindowRange(null);
+      return;
+    }
+    measureWindow();
+    const list = listRef.current;
+    if (!list) return;
+    let changed = false;
+    for (const el of list.querySelectorAll<HTMLElement>("[data-card-id]")) {
+      const id = el.dataset.cardId;
+      if (!id) continue;
+      const height = Math.round(el.getBoundingClientRect().height);
+      if (height > 0 && heightsRef.current.get(id) !== height) {
+        heightsRef.current.set(id, height);
+        changed = true;
+      }
+    }
+    if (changed) measureWindow();
+  });
+
   // The feed fills the main column: a centered `max-w` left wide empty margins on a desktop, and
   // the memo grid should use whatever width the window (or a narrower sidebar) gives it.
   return (
@@ -396,15 +742,21 @@ export function NoteFeed({
               {/* Feed toolbar: count + list/gallery */}
               <div className="mt-1 flex items-center justify-between gap-2 px-3 sm:px-0">
                 <span className="flex min-w-0 items-center gap-1.5 truncate text-[12px]" style={{ color: "var(--muted)" }}>
-                  {tagFilter
-                    ? `#${tagFilter} · ${visibleItems.length} / ${totalNotes}`
-                    : search
-                      ? listLoading
-                        ? `${t("search.applied")} · “${search}”`
-                        : `“${search}” · ${visibleItems.length} / ${totalNotes}`
-                      : listError
-                        ? `— / ${totalNotes}`
-                        : `${visibleItems.length} / ${totalNotes}`}
+                  {/* While the reader is still typing, the list is the loaded page filtered in the
+                      browser: that count is not the search's count, and printing it as
+                      `N / total` promised 4 results where the server found 19. The typing count
+                      says what it counts; the confirmed count is the server's. */}
+                  {typingSearch
+                    ? `${visibleItems.length} ${t("search.local")}`
+                    : tagFilter
+                      ? `#${tagFilter} · ${visibleItems.length} / ${totalNotes}`
+                      : search
+                        ? listLoading
+                          ? `${t("search.applied")} · “${search}”`
+                          : `“${search}” · ${visibleItems.length} / ${totalNotes}`
+                        : listError
+                          ? `— / ${totalNotes}`
+                          : `${visibleItems.length} / ${totalNotes}`}
                   {listLoading && items.length > 0 && (
                     <span
                       className="inline-block size-3 shrink-0 animate-spin rounded-full border border-current border-t-transparent"
@@ -514,6 +866,7 @@ export function NoteFeed({
               ) : (
                 <>
                 <div
+                  ref={listRef}
                   className={
                     viewMode === "gallery"
                       // Two columns on a phone: `minmax(270px,1fr)` only fits one column in a
@@ -524,172 +877,28 @@ export function NoteFeed({
                       : "flex flex-col gap-2.5"
                   }
                 >
-                  {visibleItems.map((item, cardIndex) => {
-                    const itemTags = tagsOf(item).slice(0, 2);
-                    return (
-                      <article
+                  {windowed && windowRange && windowRange.top > 0 ? (
+                    <div aria-hidden="true" style={{ height: windowRange.top }} />
+                  ) : null}
+                  {(windowed && windowRange ? visibleItems.slice(windowRange.start, windowRange.end) : visibleItems).map(
+                    (item, index) => (
+                      <NoteCard
                         key={item.id}
-                        draggable
-                        onDragStart={(e) => {
-                          setDragMemoId(item.id);
-                          e.dataTransfer.setData("text/plain", item.id);
-                          e.dataTransfer.effectAllowed = "move";
-                        }}
-                        onDragEnd={() => {
-                          setDragMemoId(null);
-                          setDropFolder(null);
-                          setDropTrash(false);
-                        }}
-                        ref={(el) => {
-                          // Entrance is CSS (`sn2-card-in`, `backwards` fill): it runs once per mount
-                          // and leaves no inline transform behind, so the press scale below stays live.
-                          if (el && !el.dataset.animated) el.dataset.animated = "1";
-                        }}
-                        onPointerEnter={() => prefetchDetail(item.id)}
-                        onTouchStart={() => prefetchDetail(item.id)}
-                        onFocus={() => prefetchDetail(item.id)}
-                        onClick={(e) => {
-                          // A nested control (edit, tag, expand) handles its own press: a ghost
-                          // tap that lands on one must not also open the note behind it.
-                          if ((e.target as HTMLElement).closest("button, a, input, select")) return;
-                          void openDetail(item.id);
-                        }}
-                        className="stitch-card sn2-card flex cursor-pointer flex-col p-3.5 hover:opacity-90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)]"
-                        style={{
-                          opacity: dragMemoId === item.id ? 0.5 : undefined,
-                          contentVisibility: "auto",
-                          containIntrinsicSize: "auto 120px",
-                          animation: `sn2-card-in 260ms cubic-bezier(0.22, 1, 0.36, 1) ${Math.min(cardIndex * 26, 180)}ms backwards`,
-                        }}
-                      >
-                        <div
-                          className="mb-2 flex min-w-0 items-center justify-between gap-2 text-xs"
-                          style={{ color: "var(--muted)" }}
-                        >
-                          <span className="flex shrink-0 items-center gap-1 whitespace-nowrap">
-                            {/* A mouse can drag the card itself; this grip is the handle a finger
-                                uses (the card around it keeps scrolling the list). */}
-                            {!readOnly && <NoteDragGrip
-                              id={item.id}
-                              label={t("drag.grab")}
-                              onStart={(id) => setDragMemoId(id)}
-                              onMove={(target) => {
-                                setDropFolder(target && "folder" in target ? target.folder : null);
-                                setDropTrash(Boolean(target && "trash" in target));
-                              }}
-                              onEnd={(id, target) => dropNote(id, target)}
-                            />}
-                            {Boolean(item.pinned) && (
-                              <Pin className="size-3 shrink-0" style={{ color: "var(--accent)" }} aria-label={t("note.pinned")} />
-                            )}
-                            <time className="stitch-tabular shrink-0" dateTime={item.updated_at}>
-                              {formatStamp(item.updated_at, locale)}
-                            </time>
-                          </span>
-                          <span className="flex min-w-0 items-center gap-1 whitespace-nowrap">
-                            {/* `text-overflow` does nothing on a flex container: the text needs an
-                                inner element, or `owner-bootstrap` gets cut mid-word with no “…”. */}
-                            <span className="flex min-w-0 items-center gap-1">
-                              {/* `text-overflow` does nothing on a flex container: the text needs an
-                                  inner element, or `owner-bootstrap` gets cut mid-word with no “…”. */}
-                              <Avatar name={item.last_actor} kind={actorKind(item.last_actor, item.actor_kind)} size={14} />
-                              <span className="min-w-0 truncate">
-                                {item.folder ? `${item.folder} · ` : ""}
-                                {actorName(item.last_actor)} · v{item.version}
-                              </span>
-                            </span>
-                          </span>
-                        </div>
-                        <h3
-                          className={
-                            viewMode === "gallery"
-                              ? "line-clamp-3 text-[15.5px] font-semibold leading-snug"
-                              : "truncate text-[15px] font-semibold"
-                          }
-                        >
-                          {/* The card itself is a container, not a button: a `role="button"` around
-                              the edit and drag controls was a serious nested-interactive axe
-                              finding (QA manus-q P1). The title is the keyboard door into the
-                              note — one focus stop, the same press the card answers to. */}
-                          <button
-                            type="button"
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              void openDetail(item.id);
-                            }}
-                            onFocus={() => prefetchDetail(item.id)}
-                            title={item.title}
-                            className={
-                              viewMode === "gallery"
-                                ? "block w-full text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)]"
-                                : "block w-full truncate text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)]"
-                            }
-                          >
-                            {item.title}
-                          </button>
-                        </h3>
-                        <div className="my-2 h-px shrink-0" style={{ backgroundColor: "var(--border)" }} />
-                        <p
-                          // The card is ~900px wide on a desktop: at 12px that is ~144 characters
-                          // a line, well past the readable 45–75. Only the summary is capped; the
-                          // title, metadata and actions keep the full width.
-                          className="line-clamp-3 max-w-[72ch] text-[12px] leading-relaxed"
-                          style={{ color: "var(--muted)" }}
-                        >
-                          {stripWikiMarks(item.summary_l0)}
-                        </p>
-                          <div
-                            className={
-                              viewMode === "gallery"
-                                ? // Two columns on a phone leave ~140px for this footer: the tag
-                                  // chips and the link share the width better stacked than side by
-                                  // side, where the chips collapsed to “#…” and the metadata was cut.
-                                  "mt-auto flex flex-col gap-1.5 pt-2.5"
-                                : "mt-auto flex items-end justify-between gap-2 pt-2.5"
-                            }
-                          >
-                          <div className="flex min-w-0 flex-wrap gap-1">
-                            {itemTags.map((tag) => (
-                              // `--muted` on `--surface-2` was 4.09:1 in the default light theme;
-                              // the soft accent text token clears AA in every theme.
-                              <span
-                                key={tag}
-                                className="min-w-14 max-w-full truncate rounded-full px-1.5 py-0.5 text-xs"
-                                style={{ backgroundColor: "var(--surface-2)", color: "var(--accent-soft-text)" }}
-                              >
-                                #{tag}
-                              </span>
-                            ))}
-                          </div>
-                          <span
-                            className={
-                              viewMode === "gallery"
-                                ? "flex shrink-0 items-center justify-end gap-1 self-end"
-                                : "flex shrink-0 items-center gap-1"
-                            }
-                          >
-                            {/* 수정은 카드에서도 한 번에: 목록에서 바로 편집기로 들어간다. */}
-                            <button
-                              type="button"
-                              onClick={(e) => {
-                                e.stopPropagation();
-                                void openDetailForEdit(item.id);
-                              }}
-                              aria-label={t("note.edit")}
-                              title={t("note.edit")}
-                              className="stitch-btn h-7 w-7 justify-center p-0 hover:bg-[var(--surface-2)]"
-                              style={{ color: "var(--muted)" }}
-                            >
-                              <Pencil className="size-3.5" />
-                            </button>
-                            <span className="text-xs font-medium" style={{ color: "var(--accent-soft-text)" }}>
-                              {t("note.expand")} →
-                            </span>
-                          </span>
-                        </div>
-                      </article>
-                    );
-                  })}
+                        item={item}
+                        t={tr}
+                        locale={locale}
+                        viewMode={viewMode}
+                        readOnly={readOnly}
+                        dragging={dragMemoId === item.id}
+                        delayIndex={windowed && windowRange ? windowRange.start + index : index}
+                        stamp={formatStamp(item.updated_at, locale)}
+                        actionsRef={actionsRef}
+                      />
+                    ),
+                  )}
+                  {windowed && windowRange && windowRange.bottom > 0 ? (
+                    <div aria-hidden="true" style={{ height: windowRange.bottom }} />
+                  ) : null}
                 </div>
                 {nextCursor && (
                   <button
