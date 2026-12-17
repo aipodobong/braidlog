@@ -68,6 +68,96 @@ export function registerImportRoute(app: App, prefix: ApiPrefix, ctx: AppContext
       } catch {
         return c.text(errText("invalid_json", 400).body, 400);
       }
+      // A JSON backup (`GET /api/v1/export`) re-imports as-is. Its document carries database rows
+      // (`notes`, `comments`, `edges`, `attachments`), not the `files` payload import reads, so
+      // the round trip used to die at the first step with `400 ERR|invalid_import_payload` and
+      // every agent had to hand-write a converter. Convert here into the same shape the Obsidian
+      // ZIP round trip produces — plain `.md` entries plus a synthetic `_braidlog/manifest.json`
+      // — so every privilege rule below is untouched and shared with the ZIP path: only an admin
+      // still restores ids, timestamps, comments, tags and edges, and a write token gets the note
+      // bodies and their folders, exactly as for a ZIP import.
+      const backupDoc = body as {
+        format?: unknown;
+        notes?: unknown;
+        comments?: unknown;
+        edges?: Array<Record<string, unknown>>;
+      } | null;
+      if (body && !Array.isArray(body.files) && backupDoc?.format === "braidlog" && Array.isArray(backupDoc.notes)) {
+        const commentsByMemo = new Map<string, ImportComment[]>();
+        if (Array.isArray(backupDoc.comments)) {
+          for (const raw of backupDoc.comments) {
+            if (!raw || typeof raw !== "object" || Array.isArray(raw)) continue;
+            const row = raw as Record<string, unknown>;
+            const memoId = typeof row.memo_id === "string" ? row.memo_id : "";
+            const content = typeof row.content === "string" ? row.content : "";
+            if (!memoId || !content.trim()) continue;
+            const list = commentsByMemo.get(memoId) ?? [];
+            list.push({
+              id: typeof row.id === "string" && row.id ? row.id : undefined,
+              content,
+              author: typeof row.author === "string" && row.author ? row.author : undefined,
+              created_at: typeof row.created_at === "string" ? row.created_at : undefined,
+              updated_at: typeof row.updated_at === "string" ? row.updated_at : undefined,
+            });
+            commentsByMemo.set(memoId, list);
+          }
+        }
+        const usedPaths = new Set<string>();
+        const manifestNotes: Array<Record<string, unknown>> = [];
+        body.files = (backupDoc.notes as Array<Record<string, unknown>>).map((row, index) => {
+          const content = typeof row.content === "string" ? row.content : "";
+          let tags: string[] = [];
+          try {
+            const parsed = JSON.parse(typeof row.tags_json === "string" ? row.tags_json : "[]") as unknown;
+            if (Array.isArray(parsed)) tags = parsed.filter((t): t is string => typeof t === "string");
+          } catch {
+            tags = [];
+          }
+          // A stable, unique path per note: the title, deduplicated the way the ZIP export does.
+          const base =
+            sanitizeZipEntryName(
+              (typeof row.title === "string" && row.title.trim() ? row.title : `note-${index + 1}`)
+                .replace(/[/\\:*?"<>|]/g, "_")
+                .trim() || `note-${index + 1}`,
+            ) || `note-${index + 1}`;
+          let path = `${base}.md`;
+          for (let attempt = 2; usedPaths.has(path.toLowerCase()); attempt++) path = `${base} (${attempt}).md`;
+          usedPaths.add(path.toLowerCase());
+          const memoId = typeof row.id === "string" ? row.id : "";
+          manifestNotes.push({
+            file: path,
+            id: memoId,
+            title: typeof row.title === "string" ? row.title : "",
+            folder: typeof row.folder === "string" ? row.folder : "",
+            pinned: row.pinned === 1 || row.pinned === true,
+            status: typeof row.status === "string" ? row.status : "normal",
+            version: typeof row.version === "number" ? row.version : 1,
+            created_at: typeof row.created_at === "string" ? row.created_at : "",
+            updated_at: typeof row.updated_at === "string" ? row.updated_at : "",
+            last_actor: typeof row.last_actor === "string" ? row.last_actor : "",
+            tags,
+            comments: commentsByMemo.get(memoId) ?? [],
+          });
+          return { path, content } satisfies ImportFile;
+        });
+        body.files.push({
+          path: "_braidlog/manifest.json",
+          content: JSON.stringify({ format: "braidlog", version: 1, notes: manifestNotes }),
+        });
+        // The export writes edge rows keyed `src_id`/`dst_id`; the import's edge payload says
+        // `src`/`dst`. Rename instead of losing the whole graph on the way back in.
+        if (Array.isArray(backupDoc.edges)) {
+          body.edges = backupDoc.edges.map((e) => ({
+            src: typeof e?.src_id === "string" ? e.src_id : "",
+            rel: typeof e?.rel === "string" ? e.rel : "",
+            dst: typeof e?.dst_id === "string" ? e.dst_id : "",
+            cardinality: e?.cardinality === "multi" ? "multi" : e?.cardinality === "single" ? "single" : undefined,
+            valid_from: typeof e?.valid_from === "string" ? e.valid_from : undefined,
+            valid_until: typeof e?.valid_until === "string" ? e.valid_until : undefined,
+            memo_id: typeof e?.memo_id === "string" ? e.memo_id : undefined,
+          }));
+        }
+      }
       if (!body || !Array.isArray(body.files)) return c.text(errText("invalid_import_payload", 400).body, 400);
       if (body.files.length > MAX_IMPORT_FILES) return c.text(errText("import_too_many_files", 400).body, 400);
       // Reject a malformed edge list before a single memo is written, so a bad payload can

@@ -318,7 +318,12 @@ now depends on usage, not on the architecture: a request costs a bucket, not a r
   (decompressed size re-checked), restores attachments under their original keys, and refuses an
   encoding it cannot read (`415`) instead of guessing. `POST /api/v1/export/verify` is the restore
   drill: note/comment/edge counts, orphan comments and edges, `ingest_hash` against content, and
-  whether the attachments a note links to still exist — it writes nothing.
+  whether the attachments a note links to still exist — it writes nothing. The round trip is
+  closed: import recognises the export's own document (`format: "braidlog"` with database rows,
+  not a `files` payload — it used to answer `400 ERR|invalid_import_payload`) and converts it on
+  the way in, so `GET /api/v1/export` → `POST /api/v1/import` restores ids, tags, folders,
+  comments and edges under the same privilege rules as the ZIP path, and a second import answers
+  all-duplicates instead of copying.
 - ✅ **Web Push, end to end.** `migrations/0013` adds `push_subscriptions` (plus the five public
   blog tables `0001`–`0012` never carried, all `IF NOT EXISTS` so the migration passes over the
   live database) and the additive blog/telemetry columns are added by the runtime ensure path

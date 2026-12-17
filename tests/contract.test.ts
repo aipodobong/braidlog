@@ -88,8 +88,8 @@ describe("Braidlog Contract Suite (48 checks)", () => {
     expect(guide.status).toBe(200);
     const guideText = await guide.text();
     expect(guideText).toContain("Braidlog");
-    // Phase 4 added lines 36–41 (sync, budget, MCP tools, push, export/import, blog publishing).
-    expect(guideText.split("\n").length).toBe(42);
+    // Phase 4 added lines 36–41; 23b is the update-a-note line the guide used to lack.
+    expect(guideText.split("\n").length).toBe(43);
     expect(guideText).toContain("GET /api/v1/sync");
     expect(guideText).toContain("write_budget");
     expect(guideText).toContain("/api/v1/tokens");
@@ -108,9 +108,11 @@ describe("Braidlog Contract Suite (48 checks)", () => {
     expect(llmsText).toContain("/api/v1/trash");
     expect(llmsText).toContain("/history");
     expect(llmsText).toContain("/comments");
-    // Phase 4 added five lines (sync, budget, MCP tools, push, export, blog); llms.txt stays a
-    // one-screen file, so the ceiling moves with the features and not to "however long it gets".
-    expect(llmsText.split("\n").length).toBeLessThanOrEqual(40);
+    // Phase 4 added five lines (sync, budget, MCP tools, push, export, blog); the update-a-note
+    // line followed (the complaint that started it: llms.txt never said how to edit). llms.txt
+    // stays a one-screen file, so the ceiling moves with the features and not to "however long
+    // it gets".
+    expect(llmsText.split("\n").length).toBeLessThanOrEqual(41);
     expect(llmsText).toContain("/api/v1/sync");
     expect(llmsText).toContain("/api/v1/push/settings");
   });

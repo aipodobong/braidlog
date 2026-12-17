@@ -118,7 +118,7 @@ curl -s -X POST 'https://braidlog-demo.aipodobong.workers.dev/api/v1/ingest' -H 
 - **每日写入预算与断路器。** 所有写入汇入一个计数器（`d1_write_budget`）。达到 **70%** 侧边栏警告；达到 **85%** 只停止辅助记录（遥测、博客浏览量、Webhook 最后状态），笔记、评论与账号写入不会停。状态通过 `/api/v1/health`（`write_budget`）与 `/api/v1/summary` 公开。
 - **`GET /api/v1/sync?cursor=…`** 返回 `(updated_at, id)` 光标之后的变化（精简行），弱 `ETag` 让空闲的一秒变成无正文的 `304` —— 这是不重读列表的一秒轮询。
 - **直接发布。** 发布提示词可编辑（`{{title}}`、`{{body}}`，一键恢复默认）；文章的 HTML 存为 `draft_html`，到预约的那一分钟由每分钟 cron 切换为 `published_html`；没有预烘焙时以 Markdown（GFM）作为回退。作者 HTML 经过白名单净化 —— 没有脚本、没有 `on*`、没有 `javascript:`/`data:` URL。
-- **可复原的导出。** `GET /api/v1/export` 以 JSON 流式导出整个工作区（`?blobs=1` 连附件），导入接受 48MiB / 5,000 个文件（含 gzip），并按原键恢复附件。`POST /api/v1/export/verify` 是复原演练：数量、孤立引用、`ingest_hash` 与内容一致、笔记引用的附件仍存在 —— 且不写入任何数据。
+- **可复原的导出。** `GET /api/v1/export` 以 JSON 流式导出整个工作区（`?blobs=1` 连附件），而 `POST /api/v1/import` **原样接受**同一份文档 —— 无需转换：导入能识别自己的备份格式，管理员恢复会带回 ID、标签、文件夹、评论和边（写入令牌得到正文与文件夹）。导入接受 48MiB / 5,000 个文件（含 gzip），并按原键恢复附件。`POST /api/v1/export/verify` 是复原演练：数量、孤立引用、`ingest_hash` 与内容一致、笔记引用的附件仍存在 —— 且不写入任何数据。
 - **手机通知。** 认真的 Web Push：用 Web Crypto 实现 VAPID **ES256** + **RFC 8291 `aes128gcm`**，`sw.js` 处理 `push`/`notificationclick`，设置面板提供过滤（全部／仅代理的笔记与评论／仅评论）与测试按钮。自己写的不会通知自己，`404`/`410` 的订阅会自动删除。
 - **MCP 从 3 个工具增至 6 个。** 新增 `get_summary`、`update_note`（过期的 `expected_version` 会被拒绝并带回当前版本）与 `add_comment`；每个工具都声明四项 `Tool.annotations`，`initialize` 告知 SSE 流、签名 Webhook 与 `/sync` 光标 —— 无需轮询的协作。
 - **旧标识符已清理。** `src/`、`web/src/`、`migrations/` 中 `flaremo`、`supernote`、`pcdoor` 为 0（统一为 `createBraidlogApp`，仅保留两行实体 D1 的 `database_name`）。CI 现在每次推送都会运行 10 功能 E2E、性能预算，以及 390×844、CPU 4 倍节流下的 INP 流程。
@@ -506,6 +506,7 @@ curl -s -X POST "$BASE/api/v1/files" -H "Authorization: Bearer $TOKEN" -F "file=
 | `PATCH /api/v1/pages/:id/blocks` | 块级补丁（`expected_version`） |
 | `GET /api/v1/graph/:id` | 边（含自动同步的 `wikilink`，`?as_of=`） |
 | `POST /api/v1/ingest` · `POST /api/v1/import` | 创建笔记（JSON/TOON）或批量导入 Markdown/Obsidian/Notion —— 单一事务（全部成功或全部回滚），管理员导入会还原 `_braidlog/manifest.json` |
+| `GET /api/v1/export` · `POST /api/v1/import` | JSON 备份流式传输 · 导出的文档原样再导入（管理员恢复保留 ID、标签、文件夹、评论、边） |
 | `GET /api/v1/export/obsidian` | 整个库导出为 Deflate 压缩 ZIP（方式 8），含 `_braidlog/manifest.json` |
 | `POST /api/v1/mcp` | MCP JSON-RPC 2.0（`initialize`、`tools/list`、`tools/call`） |
 | `GET /llms.txt` · `GET /api/v1/agent/guide` | 面向机器的接入说明 |

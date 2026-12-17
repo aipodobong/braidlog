@@ -25,7 +25,8 @@ const AGENT_GUIDE = [
   "21. Tokens (admin): GET/POST /api/v1/tokens, PATCH/DELETE /api/v1/tokens/:id; the plaintext `bl_...` token is shown once; the last admin cannot be demoted or revoked.",
   "22. Trash: GET /api/v1/trash lists trashed notes; POST /api/v1/pages/:id/restore restores one; DELETE ?hard=true (admin) purges for good.",
   "23. History: GET /api/v1/pages/:id/history returns memo_snapshots newest first; restore a version with PUT /api/v1/pages/:id + expected_version.",
-  "24. Comments: GET/POST /api/v1/pages/:id/comments (write+ to post; author = your token's agent id).",
+  "23b. Edit a note: PUT /api/v1/pages/:id {content_md, expected_version} is the full replace (409 ERR|version_conflict when stale; ?format=json returns the changed_blocks to merge); PATCH /api/v1/pages/:id {folder, pinned, status, tags} organises without touching the body.",
+  "24. Comments: GET/POST /api/v1/pages/:id/comments (write+ to post; author = your token's agent id); edit or delete your own (or admin) with PATCH/DELETE /api/v1/comments/:commentId ({ content }).",
   "25. Folders & tags: optional `folder` ('work/auction', no '..') on ingest/PUT/PATCH; GET /api/v1/folders lists folders with counts, GET /api/v1/tags lists every tag with its note count (takes the same `status`/`folder`/`actor`/`pinned` scope as /query, so a count equals the list that tag opens).",
   "26. Organise: PATCH /api/v1/pages/:id sets folder/pinned/status; POST .../pin, .../unpin, .../archive, .../unarchive.",
   "27. Scoped lists: GET /api/v1/query?status=normal|archived|all&folder=<path>&actor=<agent_id>&tag=<tag>&pinned=1; pinned notes sort first.",
@@ -41,7 +42,7 @@ const AGENT_GUIDE = [
   "37. Budget: GET /api/v1/health reports `write_budget` (day, used, budget, pct, state ok|warn|blocked). At 85% bookkeeping writes stop; note and comment writes do not.",
   "38. MCP tools: query_notes, read_note, ingest_note, get_summary, update_note (needs expected_version), add_comment — each with Tool.annotations.",
   "39. Phone alerts: POST /api/v1/push/subscribe {endpoint, keys:{p256dh,auth}, filter: all|agents|comments}; a write you made yourself is never pushed to you.",
-  "40. Restore a whole workspace: GET /api/v1/export (streamed JSON, `?blobs=1` inlines attachments), POST /api/v1/import (gzip accepted, 48 MiB / 5000 files), POST /api/v1/export/verify checks counts, references, hashes and blobs without writing.",
+  "40. Restore a whole workspace: GET /api/v1/export (streamed JSON, `?blobs=1` inlines attachments; the same document re-imports as-is), POST /api/v1/import (gzip accepted, 48 MiB / 5000 files), POST /api/v1/export/verify checks counts, references, hashes and blobs without writing.",
   "41. Blog: a person publishes with POST /api/v1/public-posts/publish ({memo_id, html?, slug?}); `html` is sanitised and served as-is. Bake, schedule and flip: PUT /public-posts/:id/draft-html, POST /public-posts/:id/schedule {at}, POST /public-posts/run-due. The prompt is editable at GET/PUT /api/v1/blog/publish-prompt ({{title}}, {{body}}).",
 ].join("\n");
 
