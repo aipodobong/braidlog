@@ -540,6 +540,25 @@ Commits `bb3c3f6` (the change) and `dc5fd49` (build) → staging version
 `2026-12-17T20:09:15.101Z`; `npm test` **410/410**, `npm run typecheck` clean on both programs,
 `npm run build` green, `npm run check:contrast` still 0 failures.
 
+**10-C (2026-12-18) — a hairline between the menus and the folders.** With 전체 moved to the tree's
+root, the two halves of the column still touched: 전체 메모 · 고정 · 보관함 · 활동 · 그래프 · 에이전트별
+바이트 통계 · 문서 뷰어 테스트, then 폴더 eight pixels later, so 폴더 read as one more menu row that
+happened to be small and grey. The menu `<nav>` is now closed by a single `border-t` in
+`var(--border)` — the same rule the sidebar already draws above 미분류 — and the folder section's own
+margin shrank by what the rule adds (`mt-3 md:mt-2` → `mt-1.5 md:mt-1`), so the gap under 문서 뷰어
+테스트 stays the size it was rather than doubling.
+
+Measured on the deployed worker in a real Chromium, drawer open, both themes: the rule is the `<nav>`'s
+next sibling and the 폴더 section's previous one, `1px solid`, its computed colour **equal to
+`--border`** in each theme (`rgb(226, 232, 240)` light, `rgb(38, 52, 73)` dark), `margin-left: 0` and
+**287 px wide — exactly the nav's width** at 390×844, with **10 px** from the last menu row to the rule
+and **12 px** from the rule to the 폴더 heading (**221 px, 8 px, 10 px** at 1280×800). 미분류 keeps its
+own rule, inset 6 px to the tree root. `tests/qa-sidebar-divider.test.tsx` renders the real `<Sidebar>`
+and holds that placement (4 tests). Commits `0f7ef8c` (the change) and `add46ad` (build) → staging
+version `9263cbb9-d331-443d-942d-9f0bbf3011e7`, `build_sha` **0f7ef8c**, `deployed_at`
+`2026-12-17T20:24:14.913Z`; `npm test` **414/414** (410 before + 4 new), `npm run typecheck` clean on
+both programs, `npm run build` green, `npm run check:contrast` **63 PASS / 0 FAIL**.
+
 ---
 
 ## How to verify a phase
