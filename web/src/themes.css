@@ -31,6 +31,9 @@
   --surface: #FFFFFF;
   --surface-2: #F0EDED;
   --border: #E2E8F0;
+  /* The folder tree's guide hairs (├ / └). `--border` was 1.16:1 on the sidebar and vanished;
+     this sits at 3.1:1 — a graphic's contrast floor — so the hierarchy reads without shouting. */
+  --tree-line: #7C8B9F;
   --text: #1C1B1B;
   /* #64748B read 4.09:1 on --surface-2; one step darker clears AA for secondary copy. */
   --muted: #475569;
@@ -54,6 +57,8 @@
   --surface: #162033;
   --surface-2: #1E293B;
   --border: #263449;
+  /* 3.6:1 on this sidebar; `--border` was 1.5:1 and the guide disappeared in dark mode. */
+  --tree-line: #5B7191;
   --text: #E2E8F0;
   --muted: #94A3B8;
   --accent: #4F46E5;
@@ -74,6 +79,8 @@
   --surface: #192922;
   --surface-2: #1F332A;
   --border: #284035;
+  /* 3.8:1 on this sidebar, keeping the green cast instead of a grey line. */
+  --tree-line: #5C8072;
   --text: #E2ECE7;
   --muted: #98B2A5;
   /* White on #34D399 was 1.92:1. The deeper green keeps the primary button legible (5.48:1)
@@ -96,6 +103,8 @@
   --surface: #FAF7F0;
   --surface-2: #E5DAC4;
   --border: #D5CBB8;
+  /* 3.3:1 on this sidebar in the palette's own warm brown. */
+  --tree-line: #8A7A5E;
   --text: #29221A;
   --muted: #65594A;
   --accent: #B45309;
@@ -117,6 +126,8 @@
   --surface: #FFFFFF;
   --surface-2: #E2E8F0;
   --border: #CBD5E1;
+  /* 3.1:1 on this sidebar. */
+  --tree-line: #7C8B9F;
   --text: #0F172A;
   --muted: #475569;
   --accent: #0F766E;
@@ -138,6 +149,8 @@
   --surface: #281D26;
   --surface-2: #31232E;
   --border: #3E2D3A;
+  /* 3.3:1 on this sidebar, in the rose palette rather than a neutral grey. */
+  --tree-line: #7E6475;
   --text: #F5EBF0;
   --muted: #C0AAB7;
   --accent: #BE185D;
@@ -158,6 +171,8 @@
   --surface: #3B4252;
   --surface-2: #434C5E;
   --border: #4C566A;
+  /* 3.5:1 on this sidebar; `--border` was 1.7:1 here as well. */
+  --tree-line: #7A899F;
   --text: #ECEFF4;
   --muted: #D8DEE9;
   --accent: #0369A1;

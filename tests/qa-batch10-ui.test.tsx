@@ -22,7 +22,15 @@ import { CommentsSection } from "../web/src/components/CommentsSection";
 import { createTranslator } from "../web/src/i18n";
 import { proxiedImageSrc } from "../web/src/lib/image-src";
 import { COMMENT_CONTENT_BUDGET, commentContentBytes, commentContent, fitsCommentContent } from "../web/src/lib/comment-photos";
-import { folderGuideInset, folderGuideSegments, folderRowInset, folderTickWidth } from "../web/src/lib/folder-tree";
+import {
+  folderChildAncestors,
+  folderGuideInset,
+  folderGuideSegments,
+  folderRowInset,
+  folderTickWidth,
+  FOLDER_TREE_ROOT_DEPTH,
+  FOLDER_TREE_TOP_LEVEL_DEPTH,
+} from "../web/src/lib/folder-tree";
 
 declare global {
   // eslint-disable-next-line no-var
@@ -204,41 +212,87 @@ describe("2026-12-18 · Ctrl+V puts a picture in the comment box", () => {
   });
 });
 
-describe("2026-12-18 · the folder tree's lines sit on the chevrons they belong to", () => {
-  it("indents one step per level and puts each guide on its parent's chevron centre", () => {
-    // "전체" and a top-level folder share the same inset, so their folder icons line up.
-    expect(folderRowInset(0)).toBe(folderRowInset(0));
-    expect(folderRowInset(1) - folderRowInset(0)).toBe(18);
+describe("2026-12-18 · the folder tree hangs off 전체 and its lines are visible in every theme", () => {
+  it("puts 전체 at the root and every folder one step inside it, one step per level", () => {
+    // 전체 is the leftmost row; a top-level folder is drawn one level in from it.
+    expect(FOLDER_TREE_ROOT_DEPTH).toBe(0);
+    expect(FOLDER_TREE_TOP_LEVEL_DEPTH).toBe(1);
+    expect(folderRowInset(FOLDER_TREE_TOP_LEVEL_DEPTH) - folderRowInset(FOLDER_TREE_ROOT_DEPTH)).toBe(18);
     expect(folderRowInset(2) - folderRowInset(1)).toBe(18);
-    // The guide for a folder's children is halfway into that folder's chevron slot.
+    // The guide for a row's children is halfway into that row's chevron slot…
     expect(folderGuideInset(0)).toBe(folderRowInset(0) + 10);
     expect(folderGuideInset(1)).toBe(folderRowInset(1) + 10);
-    // The tick reaches from the guide to the child's own chevron; constant at every depth.
+    // …and the tick reaches from the guide to the child's own chevron; constant at every depth.
     for (const depth of [1, 2, 3]) expect(folderRowInset(depth) - folderGuideInset(depth - 1)).toBe(folderTickWidth());
   });
 
-  it("draws a guide and a tick in the sidebar, and keeps the old wrapper indent out", () => {
+  it("draws 전체 as the root with the folders under its guide, and keeps the old wrapper indent out", () => {
     const sidebar = read("../web/src/components/Sidebar.tsx");
+    // 전체 is drawn at the root depth, and the first folder list starts one level in.
+    expect(sidebar).toContain('renderFolderNodes("", FOLDER_TREE_TOP_LEVEL_DEPTH, onClose)');
+    expect(sidebar.match(/paddingLeft: folderRowInset\(FOLDER_TREE_ROOT_DEPTH\)/g)).toHaveLength(2);
     expect(sidebar).toContain("folderRowInset(depth)");
     expect(sidebar).toContain("folderGuideInset(segment.level)");
     expect(sidebar).toContain("folderTickWidth()");
     expect(sidebar).toContain("folderGuideSegments(depth, isLastSibling, ancestorsLast)");
+    // The guides use the tree token, not the page border (which read 1.2:1 on the sidebar).
+    expect(sidebar.match(/backgroundColor: "var\(--tree-line\)"/g)).toHaveLength(2);
     // The double indent (padding + wrapper margin-left/border) is what made the line miss.
     expect(sidebar).not.toContain("ml-[13px] border-l pl-1.5");
     expect(sidebar).not.toContain("4 + depth * 10");
   });
 
   it("ends a branch at its last child instead of drawing a spine under it", () => {
-    // The only child: one elbow, no full line.
+    // The only folder under 전체: one elbow, no full line.
     expect(folderGuideSegments(1, true, [])).toEqual([{ level: 0, half: true }]);
-    // A child with a sibling after it: the line continues.
+    // A folder with a sibling after it: the line continues.
     expect(folderGuideSegments(1, false, [])).toEqual([{ level: 0, half: false }]);
-    // Two levels deep under a last-place ancestor: only the parent's elbow is drawn.
-    expect(folderGuideSegments(2, true, [true, true])).toEqual([{ level: 1, half: true }]);
-    // …while an ancestor with siblings below it keeps its spine all the way down.
-    expect(folderGuideSegments(2, false, [false, false])).toEqual([
+    // Two levels deep under a last-place parent: only the parent's elbow is drawn.
+    expect(folderGuideSegments(2, true, folderChildAncestors([], 1, true))).toEqual([{ level: 1, half: true }]);
+    // …while a parent with siblings below it keeps the spine all the way down.
+    expect(folderGuideSegments(2, false, folderChildAncestors([], 1, false))).toEqual([
       { level: 0, half: false },
       { level: 1, half: false },
     ]);
+    // The row's own last-place flag lands on its own depth, which is what its children read.
+    expect(folderChildAncestors([], 1, true)).toEqual([undefined, true] as unknown as boolean[]);
+    expect(folderChildAncestors([undefined, false], 2, true)[1]).toBe(false);
+  });
+
+  it("gives the tree line 3:1 against the sidebar in every theme", () => {
+    const css = read("../web/src/themes.css");
+    const channel = (v: number) => {
+      const s = v / 255;
+      return s <= 0.03928 ? s / 12.92 : Math.pow((s + 0.055) / 1.055, 2.4);
+    };
+    const lum = (hex: string) => {
+      const n = parseInt(hex.slice(1), 16);
+      return 0.2126 * channel((n >> 16) & 255) + 0.7152 * channel((n >> 8) & 255) + 0.0722 * channel(n & 255);
+    };
+    const ratio = (a: string, b: string) => {
+      const [x, y] = [lum(a), lum(b)];
+      return (Math.max(x, y) + 0.05) / (Math.min(x, y) + 0.05);
+    };
+    const blocks = css.split("\n[").slice(1);
+    const themes = blocks
+      // `[data-theme="default"]` shares the :root block, which is checked on its own below.
+      .filter((block) => !block.includes('data-theme="default"'))
+      .map((block) => ({
+        token: (name: string) => block.match(new RegExp(`--${name}: (#[0-9A-Fa-f]{6})`))?.[1],
+      }))
+      .filter((t) => t.token("sidebar"));
+    // :root itself is the `default` theme and is checked through the same tokens.
+    const root = css.slice(0, css.indexOf('[data-theme="midnight-indigo"]'));
+    const rootToken = (name: string) => root.match(new RegExp(`--${name}: (#[0-9A-Fa-f]{6})`))?.[1];
+    const pairs: Array<[string | undefined, string | undefined]> = [
+      [rootToken("tree-line"), rootToken("sidebar")],
+      ...themes.map((t) => [t.token("tree-line"), t.token("sidebar")] as [string | undefined, string | undefined]),
+    ];
+    expect(pairs.length).toBe(7);
+    for (const [line, sidebar] of pairs) {
+      expect(line).toMatch(/^#[0-9A-Fa-f]{6}$/);
+      expect(sidebar).toMatch(/^#[0-9A-Fa-f]{6}$/);
+      expect(ratio(line as string, sidebar as string)).toBeGreaterThanOrEqual(3);
+    }
   });
 });

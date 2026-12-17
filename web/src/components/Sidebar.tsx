@@ -41,7 +41,15 @@ import type { createTranslator, Locale } from "../i18n";
 import { LOCALE_OPTIONS } from "../i18n";
 import { animateFade } from "../lib/motion";
 import { actorName } from "../lib/actor";
-import { folderRowInset, folderGuideInset, folderTickWidth, folderGuideSegments } from "../lib/folder-tree";
+import {
+  folderRowInset,
+  folderGuideInset,
+  folderTickWidth,
+  folderGuideSegments,
+  folderChildAncestors,
+  FOLDER_TREE_ROOT_DEPTH,
+  FOLDER_TREE_TOP_LEVEL_DEPTH,
+} from "../lib/folder-tree";
 import { Avatar } from "./Avatar";
 import { roleLabel } from "../lib/note-utils";
 import { THEMES } from "../types";
@@ -323,6 +331,8 @@ export function Sidebar({
   const showUncategorized = !(hideEmptyUncategorized && foldersLoaded && uncategorizedCount === 0);
   const realFolders = folderPaths.filter(Boolean);
 
+  // `depth` is the tree depth: "전체" is drawn at FOLDER_TREE_ROOT_DEPTH and a top-level folder
+  // one step inside it, so the folders hang off the root's guide instead of sharing its column.
   const renderFolderNodes = (parent: string, depth: number, onClose?: () => void, ancestorsLast: boolean[] = []): ReactNode => {
     const siblings = folderChildren.children.get(parent) ?? [];
     return siblings.map((path, siblingIndex) => {
@@ -364,9 +374,11 @@ export function Sidebar({
                 className="pointer-events-none absolute w-px"
                 style={{
                   left: folderGuideInset(segment.level),
-                  top: 0,
+                  // 2px above the row so the spine meets the previous row's piece across the
+                  // list's `gap-0.5` instead of breaking into dashes between rows.
+                  top: -2,
                   bottom: segment.half ? "50%" : 0,
-                  backgroundColor: "var(--border)",
+                  backgroundColor: "var(--tree-line)",
                 }}
               />
             ))}
@@ -378,7 +390,7 @@ export function Sidebar({
                   left: folderGuideInset(depth - 1),
                   top: "50%",
                   width: folderTickWidth(),
-                  backgroundColor: "var(--border)",
+                  backgroundColor: "var(--tree-line)",
                 }}
               />
             )}
@@ -547,7 +559,7 @@ export function Sidebar({
             // The children carry their own guides (see above), so this block only keeps them in
             // order — no second indent, or the line would drift away from the chevron it belongs to.
             <div className="flex flex-col">
-              {renderFolderNodes(path, depth + 1, onClose, [...ancestorsLast, isLastSibling])}
+              {renderFolderNodes(path, depth + 1, onClose, folderChildAncestors(ancestorsLast, depth, isLastSibling))}
             </div>
           )}
         </div>
@@ -1061,9 +1073,9 @@ export function Sidebar({
             </form>
           )}
           <div className="flex flex-col gap-0.5">
-            {/* "All folders" is a view of every folder, not a folder of its own (it used to read
-                미분류, which made the five folders below look like its children). It takes the
-                same chevron slot as a depth-0 folder so both columns line up. */}
+            {/* "전체" is the tree's root: every folder hangs off it, one step to the right under
+                the guide that drops from this row's chevron column (├ / └). It used to share the
+                folders' column, which made the five top-level folders look like its siblings. */}
             <button
               type="button"
               aria-pressed={folderFilter === null}
@@ -1074,10 +1086,9 @@ export function Sidebar({
               className={`flex min-h-11 items-center gap-1 rounded-lg border border-transparent pr-1 text-left text-[12.5px] transition-colors md:min-h-8 md:py-0.5 ${
                 folderFilter === null ? "stitch-accent-soft" : "hover:bg-white/5"
               }`}
-              // The same inset and the same chevron slot as a depth-0 folder: "전체" is the list's
-              // root item, so its folder icon has to sit exactly on the column the folder icons
-              // below it start in (it used to be 3px to the left of them).
-              style={{ paddingLeft: folderRowInset(0) }}
+              // The root keeps only the chevron slot (a spacer, since the root never folds): the
+              // folders below start one step in, and the guide from this slot joins them.
+              style={{ paddingLeft: folderRowInset(FOLDER_TREE_ROOT_DEPTH) }}
             >
               <span className="size-5 shrink-0" aria-hidden="true" />
               <span className="flex min-w-0 flex-1 items-center gap-1.5 py-1 md:py-0.5">
@@ -1088,17 +1099,17 @@ export function Sidebar({
                 </span>
               </span>
             </button>
-            {renderFolderNodes("", 0, onClose)}
+            {renderFolderNodes("", FOLDER_TREE_TOP_LEVEL_DEPTH, onClose)}
             {folderPaths.filter(Boolean).length === 0 && foldersLoaded && (
               <span className="px-2 py-1 text-[12px]" style={{ color: "var(--muted)" }}>
                 {t("folder.empty")}
               </span>
             )}
-            {/* Notes that sit in no folder are their own list: a sibling row under a hairline,
-                the same icon column as the folders, so it never reads as their parent. */}
+            {/* Notes that sit in no folder are their own list: a row under a hairline at the root's
+                left edge, no tree guide, so it never reads as a folder in the tree. */}
             {showUncategorized && (
               <>
-                <div className="my-0.5 border-t" style={{ borderColor: "var(--border)", marginLeft: folderRowInset(0) }} aria-hidden="true" />
+                <div className="my-0.5 border-t" style={{ borderColor: "var(--border)", marginLeft: folderRowInset(FOLDER_TREE_ROOT_DEPTH) }} aria-hidden="true" />
                 <div className="flex flex-col">
                   <div
                     {...dropTargetProps("")}
@@ -1106,7 +1117,7 @@ export function Sidebar({
                     className={`flex min-h-11 items-center gap-1 rounded-lg border border-transparent pr-1 transition-colors md:min-h-8 ${
                       dropFolder === "" && dragMemoId ? "ring-1 ring-[var(--accent)]" : ""
                     } ${folderFilter === "" ? "stitch-accent-soft" : "hover:bg-white/5"}`}
-                    style={{ paddingLeft: folderRowInset(0) }}
+                    style={{ paddingLeft: folderRowInset(FOLDER_TREE_ROOT_DEPTH) }}
                   >
                     <span className="size-5 shrink-0" aria-hidden="true" />
                     <button
