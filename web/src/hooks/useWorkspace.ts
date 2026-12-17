@@ -33,7 +33,12 @@ import { blobToDataUrl, headingsOf, previewSummary, readInviteToken, stripWikiMa
 import { useNoteCache } from "./useNoteCache";
 import { listCacheKey, useListCache } from "./useListCache";
 import {
-  isSortOrder,
+  defaultFeedCacheKeys,
+  normalizeSummary,
+  readBootState,
+  summaryCacheKey,
+} from "./boot-feed";
+import {
   matchesListText,
   sortParams,
   type ActivityListBody,
@@ -71,6 +76,10 @@ export function useWorkspace() {
   const [accountSub, setAccountSub] = useState<"none" | "lang" | "theme">("none");
 
   const [token, setToken] = useState<string>(() => localStorage.getItem("sn2.token") || "");
+  // Batch 8-D: the snapshot this reader's last visit wrote, read here — synchronously, inside the
+  // first render — so the feed's first card does not wait for an effect and, through it, for
+  // `/api/v1/query`. `token` is empty on the sign-in screen, and that read returns nothing.
+  const [boot] = useState(() => readBootState(token));
   // Password change dialog (the only credential a person manages from inside the app).
   const [pwOpen, setPwOpen] = useState(false);
   const [pwCurrent, setPwCurrent] = useState("");
@@ -106,13 +115,15 @@ export function useWorkspace() {
     () => (localStorage.getItem("sn2.view") as "list" | "gallery") || "list",
   );
 
-  const [items, setItems] = useState<MemoSummary[]>([]);
-  const [allItems, setAllItems] = useState<MemoSummary[]>([]);
-  const [workspaceTotal, setWorkspaceTotal] = useState<number | null>(null);
-  const [listLoading, setListLoading] = useState(true);
+  const [items, setItems] = useState<MemoSummary[]>(() => boot.feed?.items ?? []);
+  const [allItems, setAllItems] = useState<MemoSummary[]>(() => boot.feed?.items ?? []);
+  const [workspaceTotal, setWorkspaceTotal] = useState<number | null>(() => boot.feed?.total ?? null);
+  // A painted snapshot is not a loading list: the skeleton belongs to a reader with nothing to
+  // show, and this one has their last page on screen from the first frame.
+  const [listLoading, setListLoading] = useState(() => boot.feed === null);
   const [listError, setListError] = useState<"auth" | "error" | null>(null);
-  const [totalNotes, setTotalNotes] = useState(0);
-  const [nextCursor, setNextCursor] = useState<string | null>(null);
+  const [totalNotes, setTotalNotes] = useState(() => boot.feed?.total ?? 0);
+  const [nextCursor, setNextCursor] = useState<string | null>(() => boot.feed?.nextCursor ?? null);
   const [loadingMore, setLoadingMore] = useState(false);
   const [search, setSearch] = useState("");
   const [searchText, setSearchText] = useState("");
@@ -121,11 +132,9 @@ export function useWorkspace() {
   // The feed's order: the four the API supports, remembered per device. `recent` is the default
   // (pinned first, then newest update) and sends no parameter; the other three go to the
   // whitelisted `sort_by`/`order` on `/query`.
-  const [sortOrder, setSortOrderState] = useState<SortOrder>(() => {
-    if (typeof window === "undefined") return "recent";
-    const stored = window.localStorage.getItem("sn2.sort");
-    return isSortOrder(stored) ? stored : "recent";
-  });
+  // The boot read already resolved it (`readStoredSort`), so the picker and the painted snapshot
+  // can never disagree about which order the first page is in.
+  const [sortOrder, setSortOrderState] = useState<SortOrder>(() => boot.sort);
   // #12: tags come from the whole workspace, not from the one page of notes the list has loaded.
   const [globalTags, setGlobalTags] = useState<Array<{ tag: string; count: number }>>([]);
   // True once a `/tags` answer (or a 304) has landed for the current scope: until then the sidebar
@@ -134,8 +143,8 @@ export function useWorkspace() {
   // The workspace's own totals (`/api/v1/summary`): notes, tags and actors in one batched read.
   // `summaryLoaded` is what the chrome checks before painting a count — a number that starts wrong
   // and corrects itself reads as a bug, so the first frames show a dash instead.
-  const [summary, setSummary] = useState<WorkspaceSummary | null>(null);
-  const [summaryLoaded, setSummaryLoaded] = useState(false);
+  const [summary, setSummary] = useState<WorkspaceSummary | null>(() => boot.summary);
+  const [summaryLoaded, setSummaryLoaded] = useState(() => boot.summary !== null);
   // Organisation: folder tree, pinned/archived/activity views, actor filter.
   const [scope, setScope] = useState<ViewScope>("all");
   const [folders, setFolders] = useState<FolderRow[]>([]);
@@ -889,6 +898,16 @@ export function useWorkspace() {
    */
   const loadSummary = async () => {
     if (!token) return;
+    const key = summaryCacheKey();
+    // Batch 8-D: the totals this reader last saw paint the sidebar at 0 ms; the read below
+    // revalidates them. The boot already painted them for the first frame — this catches the
+    // calls that follow a write without one.
+    const snapshot = listCache.peek<unknown>(key);
+    const cached = snapshot ? normalizeSummary(snapshot.body) : null;
+    if (cached) {
+      setSummary(cached);
+      setSummaryLoaded(true);
+    }
     try {
       const res = await fetch("/api/v1/summary", { headers: authHeaders() });
       if (res.status === 401) {
@@ -896,20 +915,25 @@ export function useWorkspace() {
         return;
       }
       if (!res.ok) return;
-      const data = (await res.json()) as WorkspaceSummary;
-      setSummary({
-        notes: Number(data.notes ?? 0),
-        archived: Number(data.archived ?? 0),
-        pinned: Number(data.pinned ?? 0),
-        tags: (data.tags ?? []).filter((row) => row && typeof row.tag === "string"),
-        actors: (data.actors ?? []).filter((row) => row && typeof row.name === "string"),
-        humans: Number(data.humans ?? 0),
-        agents: Number(data.agents ?? 0),
-      });
+      const data = normalizeSummary(await res.json());
+      if (!data) return;
+      setSummary(data);
       setSummaryLoaded(true);
+      listCache.put(key, data, res.headers.get("ETag"));
     } catch {
       // Chrome only: the list and the note pane do not depend on it.
     }
+  };
+
+  /**
+   * Batch 8-D: a write can move a row to the top of the feed, take it away or bring one back —
+   * so the snapshot a *reload* would paint is dropped before the list is asked again. A note that
+   * was just deleted can then never be the first card of the next boot, and the answer that follows
+   * (the `loadList` each of these calls) writes the fresh page in its place.
+   */
+  const forgetBootFeed = () => {
+    for (const key of defaultFeedCacheKeys()) listCache.forget(key);
+    listCache.forget(summaryCacheKey());
   };
 
   const loadMore = async () => {
@@ -1309,6 +1333,7 @@ export function useWorkspace() {
       }));
       showToast(folder ? t("drag.moved") : t("drag.movedRoot"));
       if (detail?.id === id) await openDetail(id);
+      forgetBootFeed();
       await loadList(searchTermRef.current);
       void loadFolders();
     } catch {
@@ -1329,6 +1354,7 @@ export function useWorkspace() {
       cache.forgetDetail(id);
       cache.forgetComments(id);
       if (detail?.id === id) closeDetail();
+      forgetBootFeed();
       await loadList(searchTermRef.current);
       void loadFolders();
     } catch {
@@ -2061,6 +2087,7 @@ export function useWorkspace() {
         // to re-open the note and then reload the list, back to back — two serial round trips on
         // the save button, while the note on screen was already correct. The detail is not
         // re-opened now: a re-read would close an editor the reader had already opened again.
+        forgetBootFeed();
         void loadList(searchTermRef.current);
       } else if (res.status === 409) {
         // Optimistic lock lost: someone edited (or moved) this note first. Keep the draft and
@@ -2540,6 +2567,7 @@ export function useWorkspace() {
       });
       if (res.ok) {
         setDraft("");
+        forgetBootFeed();
         await loadList(searchTermRef.current);
       } else {
         // A silent failure left the draft looking saved-but-lost; say what happened (M9).
@@ -2570,6 +2598,7 @@ export function useWorkspace() {
       }));
       cache.forgetComments(targetId);
       closeDetail();
+      forgetBootFeed();
       await loadList(searchTermRef.current);
       // A soft delete is reversible for as long as the toast lives: offer the way back instead
       // of making the reader open the trash dialog to undo a mis-tap.

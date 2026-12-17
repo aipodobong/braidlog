@@ -186,15 +186,44 @@ function createNamespacedCache(namespace: string): ListCache {
 }
 
 /**
- * Remember the credential-scoped cache namespace for the current token without side effects on
- * mount (safe under React StrictMode double-mounting).
+ * The cache for one credential, outside React.
+ *
+ * Batch 8-D reads the feed snapshot while `useState` builds its initial value — before the first
+ * render, so before any hook of this module could run. That read needs the same namespace the
+ * hook would use, and one entry cell per credential rather than a new closure per render.
+ *
+ * The raw token never reaches a storage key: the namespace is an FNV-1a hash in base36, so a
+ * different credential is a different namespace and no previous reader's rows can be read under
+ * it. An empty token (the sign-in screen) is not a namespace at all — `null` means "nothing is
+ * cached for this reader", never "the anonymous reader's cache".
  */
-export function useListCache(token: string): {
-  peek<T>(key: string): ListSnapshot<T> | null;
-  put<T>(key: string, body: T, etag: string | null): void;
-  forget(key: string): void;
-  clear(): void;
-} {
-  const namespace = useMemo(() => fnv1aBase36(token), [token]);
-  return useMemo(() => createNamespacedCache(namespace), [namespace]);
+const CACHES = new Map<string, ListCache>();
+
+export function listCacheFor(token: string): ListCache | null {
+  if (!token) return null;
+  const namespace = fnv1aBase36(token);
+  let cache = CACHES.get(namespace);
+  if (!cache) {
+    cache = createNamespacedCache(namespace);
+    CACHES.set(namespace, cache);
+  }
+  return cache;
+}
+
+/** A reader-less cache: reads nothing, remembers nothing. The signed-out screen's surface. */
+const NULL_CACHE: ListCache = {
+  peek: () => null,
+  put: () => undefined,
+  forget: () => undefined,
+  clear: () => undefined,
+};
+
+/**
+ * Remember the credential-scoped cache namespace for the current token without side effects on
+ * mount (safe under React StrictMode double-mounting). The signed-out screen gets the null cache,
+ * so a component using it never touches another reader's rows by accident.
+ */
+export function useListCache(token: string): ListCache {
+  const namespace = useMemo(() => (token ? fnv1aBase36(token) : ""), [token]);
+  return useMemo(() => (namespace ? (listCacheFor(token) as ListCache) : NULL_CACHE), [namespace, token]);
 }

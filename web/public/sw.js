@@ -7,11 +7,16 @@
  * - Content-hashed build output under /assets/ and /viewer/ is cache-first and kept for a year.
  * - Other same-origin static files use stale-while-revalidate.
  * - /api/ is never intercepted: a note body is private data with its own cache in the app.
+ *
+ * Batch 8-D: the entry files are served `immutable` for a year (`web/public/_headers`), so a
+ * cache-first hit here is the same answer the browser would have used anyway; the version is
+ * bumped with the deploy so this worker's caches are replaced in one activation, and the shell
+ * now pre-caches `/index.html` too (a link straight to that URL used to need the network).
  */
-const VERSION = "v5";
+const VERSION = "v6";
 const SHELL_CACHE = `braidlog-shell-${VERSION}`;
 const RUNTIME_CACHE = `braidlog-runtime-${VERSION}`;
-const SHELL_URLS = ["/", "/manifest.webmanifest"];
+const SHELL_URLS = ["/", "/index.html", "/manifest.webmanifest"];
 const STATIC_FILE_RE = /\.(?:css|js|mjs|png|jpe?g|gif|svg|webp|avif|ico|woff2?|ttf|otf|webmanifest)$/i;
 /** Old hashed assets must not pile up forever in the runtime cache across deploys. */
 const RUNTIME_LIMIT = 120;
