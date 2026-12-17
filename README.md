@@ -76,6 +76,26 @@ Every image below is a live capture on seed data (no personal data). Five are th
 | --- | --- |
 | <img src="docs/assets/mobile-gallery-390.png" width="240" alt="Braidlog gallery at 390x844: note cards laid out in two columns"> | <img src="docs/assets/mobile-detail-390.png" width="240" alt="Braidlog note at 390x844: the note toolbar over the body"> |
 
+## What changed on 2026-12-18 — batch 8-D (the first card no longer waits for the network)
+
+Batch 8-C ended on an honest limit: the first card was one `/api/v1/query` round trip plus the entry bundle's boot, and nothing inside the press could shorten it. This batch takes the round trip out of the first card instead of making it faster — a reader who has been here before already has their first page on the device.
+
+- **The feed paints from the reader's own snapshot, before any request.** New `web/src/hooks/boot-feed.ts` reads what the last visit stored in `localStorage` (`sn2.lc.v1.<hash of the token>.<key>`) *synchronously*, inside `useState`'s initial value, so the very first render already holds the 40 cards, the total and the next cursor. `/api/v1/query` still answers behind that paint — with the stored `ETag`, so most reloads end in a 304 — and replaces the rows when it does.
+- **The sidebar's numbers come from the same read.** `GET /api/v1/summary` is stored beside the list, so a reload paints 노트 · 태그 · 폴더 · 에이전트 in its first frame instead of a dash (measured: the sidebar's first paint at 71–97 ms already reads 전체 73).
+- **Guards, because stored rows now reach the screen unasked.** No credential reads nothing (an empty token is not a cache namespace); the key carries an FNV-1a hash of the token, never the token itself; another credential or another feed order is another entry; an entry older than 7 days, a page longer than the 40 asked for, or a row that is not the shape `/query` answers is discarded rather than painted. Logging out, or a 401 anywhere, still clears every surface.
+- **A write drops the stored first page.** Create, save, delete and drag-to-trash forget it (and the summary) before the list is asked again, so a note that was just deleted can never be the first card of the next reload.
+- **Content-hashed files are immutable for a year.** `/assets/*` and `/viewer/*` were already served `public, max-age=31536000, immutable`; this batch verified the header actually reaches the browser through the worker-first route, locally and on `braidlog-staging`. The service worker (`v6`) pre-caches the shell and its entry files and never intercepts `/api/*` — no note body sits in a cache.
+
+Measured with one harness on both builds — 390×844, CPU 4×, 73-note corpus, alternating A/B on the same host, 6 runs each:
+
+| | before | after |
+|---|---|---|
+| reload → first card (first reload) | 337 ms | **256 ms** |
+| reload → first card (steady) | 206 ms | **158 ms** (−23%) |
+| first card vs. `/query` answering (steady) | 101 ms before the answer | **309 ms before the answer** |
+
+INP is unchanged (open 32–64 ms, back 56–80 ms, one search keystroke 16–24 ms, folder switch 40 ms, 더 불러오기 56 ms). What is left of the 158 ms is the entry bundle's boot, which grew by 2 KB for this batch (`index.js` 272,345 → 274,425 B; gzip 82,303 → 82,989 B). **310/310** tests (20 files, 9 new for this batch), `tsc` 0 errors on both programs, build green, 390×844 smoke 18/18.
+
 ## What changed on 2026-12-18 — batch 8-C (the press ends at the paint)
 
 The 2026-12-17 phone measurement (`038512ba`, staging build `609ef3b`, 390×844 at CPU 4×) found four interactions far outside the gate: opening a note **1.5–4.3 s**, coming back to the list **2.7–3.6 s**, one search keystroke **712–960 ms**, and the first card **4.0 s cold / 2.1 s warm**. They had one thing in common — work done inside the press that did not have to be there.

@@ -26,7 +26,7 @@
 | Phase | Priority | Theme | Status | Exit gate |
 |---|---|---|---|---|
 | 1 | P0 | Reliability recovery (batch 7) | **Delivered 2026-12-15** | E2E 10/10 PASS, console 4xx/5xx 0 |
-| 2 | P0 | Perceived speed & gate fixes (batch 8) | **8-A 2026-12-16 · 8-B 2026-12-17 · 8-C 2026-12-18** | CPU 4x INP < 200 ms, write API < 800 ms, first list < 400 ms |
+| 2 | P0 | Perceived speed & gate fixes (batch 8) | **8-A 2026-12-16 · 8-B 2026-12-17 · 8-C 2026-12-18 · 8-D 2026-12-18** | CPU 4x INP < 200 ms, write API < 800 ms, first list < 400 ms |
 | 3 | P1 | D1 operating safety (batch 9-A) | Planned | D1 writes < 10,000 rows/day, 304 hit rate > 95% |
 | 4 | P1 | Direct blog publishing & `Z:` backup (batch 9-B) | Planned | Scheduled publish E2E PASS, zero-token backup + restore drill PASS |
 | 5 | P2 | Legacy cleanup & CI quality gates (batch 9-C) | Planned | Legacy identifiers 0 in code/config, CI gates on E2E + INP regression |
@@ -198,6 +198,70 @@ needs a shorter entry and a faster first query, not more client-side work.
 mounted sibling, the body waits for `yieldToMain`, the search box keeps its own text, the sidebar
 needs 768px, and Batch 8-B's windowing/`ESTIMATED_ROW_PX` contract is intact. Suite **301/301**.
 
+### Batch 8-D (delivered 2026-12-18)
+
+Source: 8-C's own honest limit — "a 400 ms first list needs a shorter entry and a faster first
+query, not more client-side work", with the first card at **4.0 s cold / 2.1 s warm** on the phone
+and **1325 → 695 ms cold / 383 → 409 ms warm** on the local harness. This batch does not make the
+query faster. It takes the query out of the first card: a reader who has been here before already
+has their first page on the device.
+
+- ✅ **The feed's first page is painted from the reader's own snapshot, before any request.**
+  New `web/src/hooks/boot-feed.ts` reads what the last visit stored — the list cache's
+  `localStorage` entry under `sn2.lc.v1.<fnv1a(token)>.<key>` (8-A) — **synchronously**, inside
+  `useState`'s initial value, so the very first render already holds the 40 rows, the total and the
+  next cursor. `/api/v1/query` still answers behind that paint, with the stored `ETag`, so most
+  reloads end in a 304 and the painted page stays.
+- ✅ **The chrome's totals come from the same read.** `GET /api/v1/summary` is stored beside the
+  list (`surface=summary`), so a reload paints 노트 · 태그 · 폴더 · 에이전트 in its first frame rather
+  than a dash. Verified: the sidebar's first paint at **71–97 ms** already reads 전체 **73**.
+- ✅ **Guards, because stored rows now reach the screen unasked.** No credential → nothing is read
+  (an empty token is not a namespace, and `listCacheFor("")` is `null`); the key carries an FNV-1a
+  hash of the token, never the token; another credential, another workspace or another feed order is
+  another entry; an entry older than 7 days, a page longer than the request (kept to 40) or a row
+  that is not the shape `/query` answers is discarded instead of painted; logging out, or a 401
+  anywhere, still clears every surface (`resetSessionSurfaces` → `listCache.clear()`).
+- ✅ **A write drops the boot page.** Create, save, delete (button and drag-to-trash) forget the
+  stored first page for every order and the summary before the list is asked again, so a note that
+  was just deleted can never be the first card of the next reload.
+- ✅ **Static assets are immutable for a year, verified end to end.** `web/public/_headers` has
+  served `/assets/*` and `/viewer/*` as `public, max-age=31536000, immutable` since 2026-12-09; this
+  batch verified the rule actually reaches the browser through the worker-first route —
+  `curl -I /assets/index-*.js` answers `cache-control: public, max-age=31536000, immutable` locally
+  and on `braidlog-staging`, through `run_worker_first: ["/assets/*"]` (the worker passes the asset
+  response through `withSecurityHeaders`, which keeps its headers).
+- ✅ **The app shell is pre-cached, and `/api` never is.** `web/public/sw.js` → `v6`: the shell
+  pre-caches `/`, `/index.html`, `/manifest.webmanifest` and the entry's own `modulepreload` JS and
+  CSS; `/assets/*` is cache-first, navigation is still network-first (a deploy must not be served
+  a build behind), and `/api/*` returns from the fetch handler untouched — no note body is in a
+  cache. Verified in a browser: after one reload the control is the v6 worker, the shell cache holds
+  `/index.html` and the entry bundle, and the `/api` count in every cache is **0**.
+
+Measured with one harness on both builds — 390×844, CPU 4×, 73-note corpus, alternating A/B on the
+same host (`/workspace/tmp/braidlog-perf/coldwarm.py`, 2 rounds × 3 runs each):
+
+| interaction | before | after |
+|---|---|---|
+| reload → first card (first reload) | 337 ms | **256 ms** |
+| reload → first card (steady) | 206 ms | **158 ms** (−23%) |
+| first card, cold (nothing stored) | 757 ms | 682 ms (within noise) |
+| first card vs. `/query` answering (steady) | 101 ms before the answer | **309 ms before the answer** |
+| INP: open / back / search / folder / 더 불러오기 | 32–64 / 56–80 / 16–24 / 40 / 56 ms | unchanged |
+
+**Honest limit.** What is left of the 158 ms is the entry bundle's boot (parse + execute of
+274 KB), which this batch grew by 2 KB (gzip +686 B: `index.js` 272,345 → 274,425 B, 82,303 →
+82,989 B gzip). A first card under 100 ms on a warm reload needs a smaller entry, not another
+cache; the feed's own rows and the chrome's totals now cost nothing on the way in.
+
+**Regression guard.** `tests/qa-batch8-d-ui.test.ts` (9 tests) asserts the shape: the boot key is
+built by the same helper `loadList` writes with and carries no search/tag/actor/folder; a stored
+page and its totals paint; no credential and another credential's namespace read nothing; a
+malformed, empty or 8-day-old entry is refused; the four READMEs still say immutable for `/assets`;
+the worker is `v6`, pre-caches `/index.html` and never intercepts `/api`; the workspace initialises
+from `boot` and drops it on a write. Suite **310/310** (20 files). Browser checks: 390×844 smoke
+**18/18**, boot check **16/16** (snapshot, painted-before-`/query`, real card text, shell cache, a
+refused credential), full INP flow re-run on the new build with no regression.
+
 
 ## Phase 3 — D1 operating safety (P1) · batch 9-A
 
@@ -248,7 +312,7 @@ still names the `supernote-v2-*` databases.
 ## How to verify a phase
 
 ```bash
-npm test                 # contract + unit + DOM suites (301 today)
+npm test                 # contract + unit + DOM suites (310 today)
 npm run typecheck        # tsc --noEmit, server
 npm --prefix web run build
 npx wrangler deploy -c wrangler.staging.jsonc   # braidlog-staging
