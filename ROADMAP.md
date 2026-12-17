@@ -31,6 +31,7 @@
 | 4 | P1 | Direct blog publishing, export parity, Web Push & MCP (batch 9-B) | **Delivered 2026-12-18** | Scheduled publish E2E PASS, restore drill PASS, push payload decrypts |
 | 5 | P2 | Legacy cleanup & CI quality gates (batch 9-C) | **Delivered 2026-12-18** | Legacy identifiers 0 in code/config (two documented D1 names), CI gates E2E + perf + INP on every push |
 | 6 | P1 | Markdown that cannot lie, a table a phone can read, checks that leave no trace (batch 9-D) | **Delivered 2026-12-18** | A write answers `warnings` for an unclosed fence / a wrong cell count / a dangling `[[link]]`; a 103-row table keeps its header at 390px; a live check leaves no note on the feed; `npm run test:workerd` green |
+| 7 | P0 | The table, the photo and the folder tree the reader actually sees (batch 10) | **Delivered 2026-12-18** | No table scrolls inside the page; a Korean word is never cut in a cell; `<br>` in a cell is a break; a `CORP: same-origin` picture displays; Ctrl+V in a comment posts its photo; the folder tree draws its own lines |
 
 ---
 
@@ -393,13 +394,11 @@ header four rows in; and every live check wrote a note into the real feed.
   before pressing save. The editor files each note's warnings under its id: a quiet card above the
   body (`마크다운 경고 3건`, expandable to the line numbers, dismissible), and a toast with a
   `보기` action right after a create.
-- ✅ **A sticky header at 390 px, and 0 KB.** The table wrapper is now `max-h-[70vh] overflow-auto`
-  and `thead th` is `sticky top-0` with an opaque `var(--surface-2)` background. The height cap is
-  the load-bearing part: any overflow already makes the wrapper the scroll container, and a header
-  pinned inside a box that never scrolls vertically never moves. A short table never reaches the
-  cap and looks exactly as before. The published post's inline CSS got the same rule
-  (`min(70vh, 40rem)`), so a blog reader on a phone gets it without downloading the app. No new
-  dependency: initial JS+CSS **564 KB** of the 620 KB budget.
+- ✅ **A sticky header at 390 px, and 0 KB.** ~~The table wrapper is now `max-h-[70vh] overflow-auto`
+  and `thead th` is `sticky top-0`~~ — **superseded on 2026-12-18 (Phase 7)**: the cap made the box
+  a second scroll container, and the page stopped moving whenever the pointer was over the table.
+  The page scrolls the table now; only the sideways box and the cell rules remain. No new
+  dependency either way: initial JS+CSS **564 KB** of the 620 KB budget.
 - ✅ **A check leaves nothing behind.** `scripts/live-probe.mjs` (`npm run probe`) is the one way a
   check touches a deployed worker. It is **read-only by default** — health, `POST /lint` on a draft
   (which stores nothing) and the probe tag's count — because the cheapest way to keep a feed clean is
@@ -451,10 +450,80 @@ Chromium at that viewport.
 
 ---
 
+## Phase 7 — The table, the photo and the folder tree the reader actually sees (P0) · batch 10 · delivered 2026-12-18
+
+Source: the note `5f9441bc` ("브레이드로그 표 줄바꿈·스크롤 수정 요청") and its three comments, written
+while its author was editing the 보유 기기 memo — the same memo whose tables Phase 6 had "fixed".
+
+- ✅ **A table is as tall as it is.** The 70vh wrapper is gone from the app and from the published
+  post. Two scrollbars on one page is a trap, not a feature: the inner box captured the wheel, so
+  the page stopped moving whenever the pointer was over a long table. `overflow-x-auto` keeps the
+  sideways box (a wide table must not widen the column it sits in); vertical travel belongs to the
+  page. The sticky header went with the cap, because a header pinned inside a box that never
+  scrolls vertically never moves.
+- ✅ **A Korean word is not cut in half.** `word-break: keep-all` on every `th`/`td` — 네트워/크,
+  컴퓨/터, 현관 감/지 were the reported cases — plus a **6.5rem** floor under the first column and
+  `overflow-wrap: break-word` so a lone URL still wraps instead of pushing the table sideways
+  forever. The same three rules are in the blog renderer's inline CSS.
+- ✅ **`<br>` in a cell is a break.** `<br>`, `<br/>` and `<br />` become one real line break each,
+  in the app (the inline renderer gained the tag) and in `markdownToHtml` for a published post
+  (where the body is HTML-escaped first, so the pass puts back exactly those three spellings).
+  Every other tag stays text in both — a note is untrusted input.
+- ✅ **A picture whose host refuses to be embedded.** muse.ai sends
+  `Cross-Origin-Resource-Policy: same-origin` with every file, so the browser fetched a `200
+  image/jpeg` and then discarded it: the note painted a broken-image icon even after the
+  click-to-load gate was passed. External `http(s)` images now point at the same-origin Worker
+  proxy (`GET /api/v1/proxy/image`) the clip flow already used — CORP no longer applies, the host
+  never learns the reader's address, and the lightbox shows the identical URL instead of a second
+  broken request. The published post's images take the same route.
+- ✅ **Ctrl+V puts a picture in a comment.** The comment box had no paste handler, so a screenshot
+  pasted into it did nothing. The paste now hands each image file to the same chip the camera
+  button uses — a `data:` URI inside the comment text, which needs no R2 and therefore works on
+  this deployment (`blob_enabled: false`). A comment's text plus photos is measured against the
+  server's own cap before a send (`web/src/lib/comment-photos.ts`), so a second photo says so in
+  the UI instead of coming back as `comment_too_large`.
+- ✅ **A folder tree that shows where a folder is.** One geometry (`web/src/lib/folder-tree.ts`):
+  18 px per level, a hairline on each ancestor's chevron centre, an 8 px tick into the row, and an
+  elbow at the last child — `folderGuideSegments()` decides which spine ends where, so a branch
+  that ends stops instead of drawing a dangling line. The old double indent (row padding **plus** a
+  wrapper's `margin-left`/`border-left`) is what made the line miss the chevron it belonged to.
+  "전체" now shares the folders' inset and chevron slot (its folder icon used to sit 3 px to the
+  left of theirs), 미분류 and its separator follow the same inset, and every row reserves a
+  transparent 1 px border so selecting one no longer shifts it by a pixel.
+
+**Exit gate.** `npm test` **409/409** (26 files; +16 — 12 in `tests/qa-batch10-ui.test.tsx`, 4 in
+`tests/qa-batch10.test.ts`; two 9-D source contracts rewritten to the new table rule),
+`npm run typecheck` clean on both programs, `npm run build` green, `npm run e2e` **10/10**,
+`npm run perf:gate` **6/6** (query p95 2 ms, write p95 4 ms, `10/10 → 304` on `/changes` and
+`/sync`, initial JS+CSS 566 KB of the 605 KB budget).
+
+**Deployed and measured on the live worker.** Commits `a377df4` (the batch) and `d7527e8` (build)
+→ `origin/main`; CI, CodeQL and the secret scan **3/3 success**; staging version
+`4c18f681-8ae5-471a-bd30-37d401cc5dd7`, `build_sha` **a377df4**, `deployed_at`
+`2026-12-17T19:44:18.134Z`. Measured in a real Chromium at 390×844 on the deployed worker, on the
+very note that reported it (`97c2d2c0`, 보유 기기 & 네트워크): **5** table boxes, **0** of them
+scrolling vertically, `max-height: none`, `word-break: keep-all`, first column **104 px**, and the
+muse.ai diagram — the one that used to paint a broken icon — loading through
+`/api/v1/proxy/image?url=…` at **1152 × 864**. Live `GET /api/v1/proxy/image` answers `200
+image/jpeg` for that URL.
+
+The same measurement was run on a local instance for the pieces the live note does not carry: a
+fourth table with `<br>` cells renders two lines per cell, and a pasted screenshot (a synthetic
+`ClipboardEvent` with a real PNG) becomes a chip, posts, and comes back in the discussion with its
+picture.
+
+**Not measurable live, and said so.** Staging has no published post, so the blog's table CSS and
+its proxied images are covered by `tests/qa-batch10.test.ts` and by the deployed worker bundle
+(`build_sha a377df4`) rather than by a `/p/:slug` page. And `blob_enabled: false` is unchanged:
+attachments still answer `501 ERR|blob_not_configured`, which is why the comment's photo is a
+`data:` URI and why a note's own image upload waits on R2 (Phase-4 backlog).
+
+---
+
 ## How to verify a phase
 
 ```bash
-npm test                 # contract + unit + DOM suites (366 today)
+npm test                 # contract + unit + DOM suites (409 today)
 npm run typecheck        # tsc --noEmit, server
 npm --prefix web run build
 npm run e2e              # 10 features over HTTP against dist/node.js
