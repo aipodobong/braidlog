@@ -49,6 +49,13 @@ const DIAGRAM_LABELS = (t: ReturnType<typeof createTranslator>) => ({
   d2LoadingLabel: t("diagram.d2Loading"),
 });
 
+/** A table's names: the scrolling region and the two drag handles (batch 10-D). */
+const TABLE_LABELS = (t: ReturnType<typeof createTranslator>) => ({
+  tableLabel: t("table.label"),
+  tableColumnResizeLabel: t("table.resizeColumn"),
+  tableRowResizeLabel: t("table.resizeRow"),
+});
+
 export type EditConflict = {
   draft: string;
   latest: string;
@@ -248,6 +255,7 @@ function EditBody({
             externalImageLabel={t("image.loadExternal")}
             htmlLabels={HTML_LABELS(t)}
             {...DIAGRAM_LABELS(t)}
+            {...TABLE_LABELS(t)}
           />
         ) : (
           <span className="text-xs" style={{ color: "var(--muted)" }}>
@@ -706,6 +714,7 @@ export function NoteDetail({
                           externalImageLabel={t("image.loadExternal")}
                           htmlLabels={HTML_LABELS(t)}
                           {...DIAGRAM_LABELS(t)}
+                          {...TABLE_LABELS(t)}
                         />
                         {insightUpdatedAt && (
                           <p className="mt-1 text-[11px]" style={{ color: "var(--muted)" }}>
@@ -941,6 +950,7 @@ export function NoteDetail({
                   <div ref={detailContentRef}>
                     <MarkdownView
                       content={detail.content_md}
+                      tableScope={detail.id}
                       onWikiClick={handleWikiClick}
                       onToggleTask={demoMode ? undefined : toggleTaskAt}
                       onImageClick={(src, alt) => setLightbox({ src, alt })}
@@ -950,6 +960,7 @@ export function NoteDetail({
                       mermaidErrorLabel={t("mermaid.error")}
                       htmlLabels={HTML_LABELS(t)}
                       {...DIAGRAM_LABELS(t)}
+                      {...TABLE_LABELS(t)}
                     />
                   </div>
                 )}
@@ -1098,10 +1109,13 @@ export function PublicNotePage({ token, t }: { token: string; t: ReturnType<type
           <article className="stitch-card p-5">
             <MarkdownView
               content={note.content_md}
+              /* A share page has no id: the body's own hash keys the table shape, the same one the
+                 composer preview uses, so a published note keeps what the writer set. */
               externalImageLabel={t("image.loadExternal")}
               mermaidErrorLabel={t("mermaid.error")}
               htmlLabels={HTML_LABELS(t)}
               {...DIAGRAM_LABELS(t)}
+              {...TABLE_LABELS(t)}
             />
             {note.tags.length > 0 && (
               <div className="mt-4 flex flex-wrap gap-1.5 border-t pt-3 text-[12px]" style={{ borderColor: "var(--border)", color: "var(--muted)" }}>

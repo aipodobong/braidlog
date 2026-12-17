@@ -1,10 +1,11 @@
-import { Suspense, lazy, useState } from "react";
+import { Suspense, lazy, useMemo, useState } from "react";
 import type { CSSProperties, ReactNode } from "react";
 import { isTableDelimiterRow, parseInlineLink, splitTableRow } from "./markdown-inline";
 import { isSafeUrl as isSafeMarkdownUrl } from "./safe-url";
 import { proxiedImageSrc } from "./image-src";
 import { isPreviewableDocument } from "./doc-kinds";
 import { looksLikeHtml } from "./html-sandbox-core";
+import { ResizableTable } from "../components/ResizableTable";
 
 // Heavy renderers (Mermaid, D2, DOMPurify for SVG/HTML) are lazy-loaded so the initial feed
 // bundle stays small and only loads them when a note actually renders such a block.
@@ -23,6 +24,16 @@ type Block =
   | { type: "image"; alt: string; src: string }
   | { type: "hr" }
   | { type: "spacer" };
+
+/** FNV-1a over a body: the id a table's remembered shape uses when the caller has no note id. */
+function hashContent(text: string): string {
+  let hash = 0x811c9dc5;
+  for (let i = 0; i < text.length; i++) {
+    hash ^= text.charCodeAt(i);
+    hash = Math.imul(hash, 0x01000193);
+  }
+  return (hash >>> 0).toString(36);
+}
 
 /** Group lines into block-level elements (fences, tables, lists, headings). */
 function parseBlocks(content: string): Block[] {
@@ -369,6 +380,9 @@ export function MarkdownView({
   allowInlineDataImages,
   compact,
   tableLabel,
+  tableColumnResizeLabel,
+  tableRowResizeLabel,
+  tableScope,
 }: {
   content: string;
   onWikiClick?: (title: string) => void;
@@ -398,8 +412,19 @@ export function MarkdownView({
   compact?: boolean;
   /** Localised accessible name for a table that scrolls inside its own box. */
   tableLabel?: string;
+  /** Localised accessible name for a column drag handle; `{n}` becomes the column number. */
+  tableColumnResizeLabel?: string;
+  /** Localised accessible name for a row drag handle; `{n}` becomes the row number. */
+  tableRowResizeLabel?: string;
+  /**
+   * What a resized table is remembered by, per table: the note's id where the caller has one. A
+   * share page or a composer preview passes none and gets the body's own hash, so the same note
+   * keeps its shape even before it is saved.
+   */
+  tableScope?: string;
 }) {
   const blocks = parseBlocks(content);
+  const scope = useMemo(() => tableScope ?? `h${hashContent(content)}`, [content, tableScope]);
   const imageLabel = externalImageLabel ?? "Load external image";
   // Every inline run gets the same label, so a paragraph image is gated the same way as a list one.
   const ri = (text: string, key: string) =>
@@ -574,49 +599,22 @@ export function MarkdownView({
             // (the auction sheet is what reported it). The table is as tall as it is; the page
             // scrolls it. Sideways still needs its own box because a wide table must not widen the
             // column it sits in.
+            //
+            // Its shape is the reader's (batch 10-D): `ResizableTable` draws the same cells and adds
+            // a drag handle on every column and row boundary, remembered per note and per table.
+            // That file holds the why; this switch only hands it the cells it already renders.
             return (
-              <div
-                key={i}
-                className="my-1 overflow-x-auto rounded-lg border"
-                style={{ borderColor: "var(--border)" }}
-                tabIndex={0}
-                role="region"
-                aria-label={tableLabel ?? "Table"}
-              >
-                <table className="w-full border-collapse text-left text-[12.5px]">
-                  <thead>
-                    <tr>
-                      {block.header.map((cell, j) => (
-                        <th
-                          key={j}
-                          className={`whitespace-nowrap border-b px-2.5 py-1.5 font-semibold [word-break:keep-all] ${j === 0 ? "min-w-[6.5rem]" : ""}`}
-                          style={{ borderColor: "var(--border)", backgroundColor: "var(--surface-2)" }}
-                        >
-                          {ri(cell, `th${i}-${j}`)}
-                        </th>
-                      ))}
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {block.rows.map((row, r) => (
-                      <tr key={r}>
-                        {row.map((cell, c) => (
-                          <td
-                            key={c}
-                            // `keep-all` is what stops 네트워/크 and 현관 감/지: Korean breaks
-                            // only between words, never inside one. `break-words` still lets an
-                            // unbroken URL wrap instead of pushing the table sideways forever.
-                            className={`border-b px-2.5 py-1.5 align-top break-words [word-break:keep-all] ${c === 0 ? "min-w-[6.5rem]" : ""}`}
-                            style={{ borderColor: "var(--border)" }}
-                          >
-                            {ri(cell, `td${i}-${r}-${c}`)}
-                          </td>
-                        ))}
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
+              <ResizableTable
+                key={`${i}-${block.header.length}`}
+                header={block.header}
+                rows={block.rows}
+                scope={scope}
+                index={i}
+                renderCell={(cell, cellKey) => ri(cell, cellKey)}
+                tableLabel={tableLabel ?? "Table"}
+                columnResizeLabel={tableColumnResizeLabel ?? "Resize column {n} (drag, or ← →; double-click resets)"}
+                rowResizeLabel={tableRowResizeLabel ?? "Resize row {n} (drag, or ↑ ↓; double-click resets)"}
+              />
             );
           case "image":
             return isAllowedImageTarget(block.src, allowInlineDataImages) ? (

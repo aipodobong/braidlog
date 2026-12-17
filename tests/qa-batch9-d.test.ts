@@ -224,7 +224,10 @@ describe("9-D · POST /lint checks a draft without storing it", () => {
 
 describe("9-D · the table header stays in sight on a phone", () => {
   it("scrolls the table sideways only — the 70vh height cap was removed on 2026-12-18", () => {
-    const markdown = read("../web/src/lib/markdown.tsx");
+    // Batch 10-D moved the table's markup into its own component (one boundary per column and row
+    // is a drag handle), so the rule this note asked for is read across both files.
+    const markdown =
+      read("../web/src/lib/markdown.tsx") + read("../web/src/components/ResizableTable.tsx");
     // The cap made the box a second scroll container: a thumb inside a thumb, and the page
     // stopped moving while the pointer was over the table. The page scrolls the table now, so
     // the wrapper keeps only its sideways box (`overflow-x-auto`).
