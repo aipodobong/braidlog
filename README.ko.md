@@ -80,6 +80,26 @@ curl -s -X POST 'https://braidlog-demo.aipodobong.workers.dev/api/v1/ingest' -H 
 | --- | --- |
 | <img src="docs/assets/mobile-gallery-390.png" width="240" alt="Braidlog 갤러리(390x844): 노트 카드 두 열 배치"> | <img src="docs/assets/mobile-detail-390.png" width="240" alt="Braidlog 노트 화면(390x844): 도구줄과 본문"> |
 
+## 2026-12-17 업데이트 — 배치8-B (프로파일링의 최악 동선)
+
+12-17 게이트 리포트(`97c83a66`)와 코드리뷰 제안(`ae71810d`)이 계속 지목한 동선은 하나였습니다 — 750개 메모를 스크롤한 뒤 메모를 열 번 갈아 끼우는 흐름. `npm test` **296/296**(18개 파일), `tsc`(서버·웹) 0건, 웹 빌드 초록불에, 고친 것은 모두 `braidlog-staging` 실배포 위에서 다시 쟀습니다.
+
+- **저장이 왕복 한 번으로 끝납니다.** `PUT`·`PATCH /blocks`·`ingest`가 `ingest_hash` 충돌을 두 번째 `SELECT` 대신 같은 `UPDATE` 안에서 판정하고(`CASE WHEN EXISTS (…) THEN NULL ELSE ? END`), 위키링크 그래프·멘션 인박스·벡터 인덱스는 단계별 소요 로그와 함께 `ctx.waitUntil` 뒤로 옮겼습니다(`src/app/notes/after-write.ts`). `wrangler tail`로 잰 응답은 **549ms**(auth 173 · read 153 · batch 223)이고, 응답을 붙잡고 있던 **1,349ms**짜리 꼬리(wikilinks 374 · wikilink_rename 502 · mentions 473)는 이제 응답 밖에서 돕니다. 체감 `PUT`은 **754~801ms**(다섯 번 저장, 중앙값 773ms)로 종전 1~4.2초에서 내려왔습니다. Node·테스트 호스트에는 `waitUntil`이 없어 꼬리를 그대로 기다리므로, 쓰기 직후에도 그래프는 그 자리에 있습니다.
+- **`PUT`이 새 제목을 돌려줍니다** — 빵부스러기·탭 제목·목록 행이 그 값을 읽으므로, 제목을 고쳐도 메모를 다시 열 때까지 옛 제목이 남지 않습니다.
+- **사이드바 숫자가 화면이 아니라 워크스페이스 전체를 셉니다.** 새 `GET /api/v1/summary`가 노트·보관·고정, 태그별 개수, 사람·에이전트 전원을 `status='normal'` 범위에서 `db.batch()` 한 번으로 돌려줍니다 — `/query`가 기본으로 보는 범위와 같으므로 숫자가 그 숫자가 여는 목록과 어긋나지 않습니다. 응답 전에는 숫자 대신 대시를 그려서, 첫 화면이 "폴더 0 / 태그 66 / 에이전트 5"였다가 몇백 밀리초 뒤 "9 / 105 / 7"로 튀는 일이 없습니다. 스테이징 실측: 노트 **111** = `/query` 총계 111, 태그 **105** = `/tags?status=normal` 105, 사람 2 + 에이전트 6 = 액터 칩 8개, 폴더 9.
+- **긴 목록은 DOM을 작게 유지합니다.** 60행을 넘으면 화면 근처 행과 여섯 행 여유분만 그리고 나머지는 스페이서(추정 136px, 실측 높이로 교체)가 대신합니다. 그리고 남긴 카드는 모두 실제로 그립니다 — 게이트가 빈 카드로 센 것은 8-A에서 넣은 `content-visibility: auto`였으므로 걷어냈습니다. 80행에서 DOM의 `<article>` 17~18개·스페이서 5,170px/4,768px·빈 카드 **0개**, 40행은 40개 전부 렌더되고 900px/프레임 스크립트 스크롤에도 빈 카드 **0개**(롱태스크 2건, 최대 176ms, 스로틀 없음)였습니다. 카드는 `React.memo`에 핸들러를 ref 하나로 묶어, 다른 곳에서 한 글자 쳐도 카드 80개가 다시 그려지지 않습니다.
+- **검색은 무엇을 센지 말합니다.** 아직 치는 중이면 `N 건 (지금 목록에서)` — 지금 화면의 목록입니다 — 이고, 서버 응답이 오면 `N / total`입니다. 키워드 칩을 지우면 키워드만 빠지고, 검색이 걸린 태그를 걷어내지도 않습니다 — `#프로젝트·개발` 안에서 검색하면 워크스페이스 전체 35건이 아니라 4/4로 답합니다.
+- **편집이 화면 전체를 다시 그리지 않습니다.** `NoteDetail`이 초안(draft)을 구독하지 않고 `EditBody`(텍스트영역·미리보기·높이 동기화)와 `SaveButton`만 구독하므로, 타이핑해도 헤더 아이콘·툴바·아웃라인·댓글이 다시 그려지지 않습니다. 텍스트영역은 줄바꿈까지 입력한 그대로 유지합니다.
+- **작지만 잰 개선.** `formatStamp`가 로캘마다 `Intl` 포매터를 하나만 유지하고(프로파일 자체 시간 427.9ms), 목록이 뜨자마자 상세를 다섯 건 읽던 상위 5건 미리 읽기를 유휴 프레임으로 미뤘으며, 인라인 영구 삭제가 401·403·404·API 오류·네트워크 끊김을 구분해 안내합니다(전에는 조용히 돌기만 했습니다).
+
+**이번 배치에 없는 것**(Phase 2 목록에 남김): 결과 교체를 감싸는 `startTransition`, 서버가 내려주는 더 얇은 카드 필드, `excerpt` 컴럼과 `idx_notes_feed`, FTS5 랭킹, 증분 `note_links` 테이블, 스트리밍 ZIP 내보내기. 게이트의 CPU 4배 INP < 200ms·첫 목록 < 400ms는 이번에 다시 재지 않았습니다 — 이번에 바꾼 것은 그 원인(memo·윈도잉·포매터 캐시·쓰기 왕복 1회)입니다.
+
+## 2026-12-16 업데이트 — 배치8-A (체감 속도)
+
+- **첫 번들을 쪼갰습니다** — `web/src/lib/markdown.tsx`의 `SvgBlock`·`HtmlSandbox`·`D2Block`·`MermaidBlock`을 `React.lazy`로 돌려 `vendor-markdown`(294KB, `dompurify` 포함)을 첫 `index.html` 프리로드에서 뺐습니다. 첫 로드가 815KB(246KB gzip)에서 513KB(154KB gzip)로 줄었고, `index.html`은 이제 `vendor-react`·`vendor-icons`만 미리 받습니다.
+- **약관·개인정보 페이지와 정직한 빌드 정보** — `/terms`·`/privacy`·`/en/terms`·`/en/privacy`가 실제 HTML 라우트가 되었고, `scripts/write-build-info.mjs`가 `BUILD_SHA`·`DEPLOYED_AT`를 주입해 `GET /api/health`가 자리표시자가 아니라 지금 돌고 있는 빌드를 알려줍니다. (결제·환불 흐름은 Phase 5 상용화까지 범위 밖입니다.)
+- **검색·휴지통 문구** — 목록 요청이 진행 중일 때만 `Searching…`을 띄우고 응답이 오면 `“검색어” · N / total`을 보여주며, 영구 삭제는 `window.confirm()` 대신 화면 안 2단계 확인으로 묻습니다.
+
 ## 2026-12-15 업데이트 — 배치7 (실배포 E2E 점검 반영)
 
 실배포 점검(뮤즈 `372e4a78`·레미 `f82bf81b`·프로파일링 `a20f2917`)이 남긴 다섯 가지를 고쳤습니다. `npm test` **282/282**(종전 275 + 신규 7), `tsc`(서버·웹) 0건, 웹 빌드 초록불, `braidlog-staging` 배포 뒤 라이브 실측까지 확인했습니다.
@@ -427,6 +447,7 @@ curl -s -X POST "$BASE/api/v1/files" -H "Authorization: Bearer $TOKEN" -F "file=
 | `GET /api/v1/query?folder=work&status=normal\|archived\|all&actor=<id>` | 폴더(하위 포함)·상태·에이전트 범위 목록, 고정 우선 |
 | `GET /api/v1/query?tag=<라벨>&sort_by=updated_at\|created_at\|title&order=asc\|desc` | 태그 정확 일치(200자까지) + 화이트리스트 정렬, 모르면 `400 ERR\|invalid_sort` |
 | `GET /api/v1/folders` · `GET /api/v1/activity?limit=50` | 폴더별 개수 + 상위 경로, 수정·댓글 타임라인 |
+| `GET /api/v1/summary` | 워크스페이스 총계를 한 번의 배치 읽기로 — 노트/보관/고정, 태그별 개수, 사람·에이전트 구분 |
 | `PATCH /api/v1/pages/:id` · `POST …/pin\|/unpin\|/archive\|/unarchive` | 메모 정리(폴더·고정·보관) |
 | `POST /api/v1/tokens { …, expires_in_days }` | 만료 토큰, 만료 시 `401 ERR\|token_expired` |
 

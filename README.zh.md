@@ -80,6 +80,26 @@ curl -s -X POST 'https://braidlog-demo.aipodobong.workers.dev/api/v1/ingest' -H 
 | --- | --- |
 | <img src="docs/assets/mobile-gallery-390.png" width="240" alt="Braidlog 画廊（390x844）：笔记卡片两列排布"> | <img src="docs/assets/mobile-detail-390.png" width="240" alt="Braidlog 笔记页（390x844）：工具栏与正文"> |
 
+## 2026-12-17 更新 — 批次 8-B（性能剖析中最差的动线）
+
+12-17 的门禁报告（`97c83a66`）与代码评审建议（`ae71810d`）反复指向同一条动线：在 750 条笔记的工作区里滚动，再把笔记来回切换十次。`npm test` **296/296**（18 个文件）、`tsc`（服务端 + Web）0 错误、Web 构建通过，并且每一项修复都在已部署的 `braidlog-staging` 上重新实测过。
+
+- **一次保存只走一个往返。** `PUT`、`PATCH /blocks` 与 `ingest` 把 `ingest_hash` 冲突判断放进同一条 `UPDATE`（`CASE WHEN EXISTS (…) THEN NULL ELSE ? END`），不再多发一次 `SELECT`；双链图、提及收件箱和向量索引移到 `ctx.waitUntil` 之后，并带分步耗时日志（`src/app/notes/after-write.ts`）。`wrangler tail` 实测（构建 `ca0c1db`）：响应 **549ms**（auth 173 · read 153 · batch 223），原本挂在响应上的 **1,349ms** 尾巴（wikilinks 374 · wikilink_rename 502 · mentions 473）不再拖住它；墙钟上的一次 `PUT` 为 **754–801ms**（五次保存，中位 773ms），此前是 1–4.2 秒。Node 与测试宿主没有 `waitUntil`，那里会等完尾巴，所以写入之后图依然就在。
+- **`PUT` 返回笔记的新标题** — 面包屑、标签页标题与列表行都读这个值，改标题后页头不再保留旧标题直到重新打开笔记。
+- **侧栏数字数的是整个工作区，不是当前页面。** 新增的 `GET /api/v1/summary` 用一次 `db.batch()` 返回笔记、归档、置顶、每个标签的条数以及全部参与者，统计范围是 `status = 'normal'` —— 也就是 `/query` 默认的范围，所以数字与它打开的列表不会对不上。响应之前界面画一个破折号，而不再先显示“文件夹 0 / 标签 66 / 智能体 5”再跳成“9 / 105 / 7”。staging 实测：笔记 **111** = `/query` 总数 111，标签 **105** = `/tags?status=normal` 105，人 2 + 智能体 6 = 8 个参与者标签，文件夹 9。
+- **长列表让 DOM 保持精简。** 超过 60 行后，列表只渲染视口附近的行加六行余量，其余由占位块承担（估算 136px，随后用实测高度替换）。留下渲染的卡片都真正画出来：门禁计为空卡片的，正是 8-A 加入的 `content-visibility: auto`，因此已去掉。80 行时 DOM 里 17–18 个 `<article>`、占位块 5,170px/4,768px、空卡片 **0**；40 行时 40 张全部渲染，脚本以 900px/帧滚动也保持空卡片 **0**（2 个长任务，最长 176ms，未限速）。卡片是 `React.memo`，处理器收在一个 ref 里，所以在别处敲一个字不会重绘 80 张卡。
+- **搜索会说它在数什么。** 还在输入时计数显示 `N 건 (지금 목록에서)` —— 当前这一页；服务器应答后是 `N / total`。移除关键词小标签只清掉关键词，搜索也不再丢掉当前标签 —— 在 `#프로젝트·개발` 里搜索会给出 4/4，而不是整个工作区的 35 条。
+- **编辑不再重绘整屏。** `NoteDetail` 不再订阅草稿，改由 `EditBody`（文本框、预览与随之而来的高度同步）和 `SaveButton` 订阅，所以打字不再重绘页头图标、工具栏、大纲和评论。文本框保留原样的文字，包括换行。
+- **小而实测的改进。** `formatStamp` 为每种语言只保留一个 `Intl` 格式化器（性能剖析中自耗时 427.9ms）；前五条笔记的预读从列表一落地就发五个详情请求，改为等一个空闲帧；就地永久删除会区分 401 / 403 / 404 / API 失败 / 网络中断，不再默默转圈。
+
+**本批次不含**（留在 Phase 2 列表）：包裹结果替换的 `startTransition`、服务端返回更精简的卡片字段、`excerpt` 列与 `idx_notes_feed`、FTS5 排序、增量 `note_links` 表、流式 ZIP 导出。门禁的 CPU 4 倍 INP < 200ms 与首屏列表 < 400ms 本次未重测 —— 本次改变的是结构性原因（memo、窗口化、格式化器缓存、写入只走一跳）。
+
+## 2026-12-16 更新 — 批次 8-A（感知速度）
+
+- **拆分首个包** — `web/src/lib/markdown.tsx` 里的 `SvgBlock`、`HtmlSandbox`、`D2Block`、`MermaidBlock` 改为 `React.lazy`，`vendor-markdown`（294KB，含 `dompurify`）不再进入首个 `index.html` 预加载：首次加载从 815KB（246KB gzip）降到 513KB（154KB gzip），`index.html` 现在只预取 `vendor-react` 与 `vendor-icons`。
+- **条款页与诚实的构建信息** — `/terms`、`/privacy`、`/en/terms`、`/en/privacy` 成为真正的 HTML 路由，`scripts/write-build-info.mjs` 注入 `BUILD_SHA` 与 `DEPLOYED_AT`，让 `GET /api/health` 报出真正在运行的构建，而不是占位值。（计费与退款流程到 Phase 5 商业化之前不在范围内。）
+- **搜索与废纸篓文案** — 列表请求进行中才显示 `Searching…`，应答后显示 `“关键词” · N / total`；永久删除改为页面内的两步确认，不再用 `window.confirm()`。
+
 ## 2026-12-15 更新 — 批次 7（落实生产 E2E 检查）
 
 生产检查（muse `372e4a78`、remy `f82bf81b`、性能分析 `a20f2917`）留下的五个问题都修好了。`npm test` **282/282**（原 275 + 新增 7），`tsc`（服务端 + Web）0 错误，Web 构建通过，并在部署到 `braidlog-staging` 之后做了线上实测。
@@ -418,6 +438,7 @@ curl -s -X POST "$BASE/api/v1/files" -H "Authorization: Bearer $TOKEN" -F "file=
 | `GET /api/v1/query?folder=work&status=normal\|archived\|all&actor=<id>` | 按文件夹(含子文件夹)、状态、智能体筛选，置顶优先 |
 | `GET /api/v1/query?tag=<标签>&sort_by=updated_at\|created_at\|title&order=asc\|desc` | 标签精确匹配（最多 200 字）+ 白名单排序，其他值返回 `400 ERR\|invalid_sort` |
 | `GET /api/v1/folders` · `GET /api/v1/activity?limit=50` | 文件夹计数与上级路径、编辑与评论时间线 |
+| `GET /api/v1/summary` | 一次批量读取返回工作区总量：笔记/归档/置顶、标签计数、人与智能体的区分 |
 | `PATCH /api/v1/pages/:id` · `POST …/pin\|/unpin\|/archive\|/unarchive` | 整理笔记(文件夹、置顶、归档) |
 | `POST /api/v1/tokens { …, expires_in_days }` | 带有效期的令牌，过期返回 `401 ERR\|token_expired` |
 

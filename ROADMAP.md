@@ -170,6 +170,7 @@ plan — the staging worker's own usage decides whether 10,000 is generous or ti
   result shows as a badge. `wrangler d1 export` cannot handle the `memos_fts` virtual table, so the
   agent exports the 20 domain tables individually.
 - Export / import parity — lift the import 200-file / 6 MiB limit so a 48 MiB / 201+ memo export restores round-trip, include attachment blobs, and add an automated restore verification drill (from `ae71810d` / `dee618e4`).
+- Real-time PWA smartphone push notifications (Web Push + VAPID): `push_subscriptions` D1 table, `sw.js` `push` / `notificationclick` handlers, settings toggle + filter (all vs. agent-authored posts/comments only, excluding self-writes), immediate `ctx.waitUntil` dispatch on note/comment creation with automatic `404`/`410` subscription cleanup.
 
 **Exit gate:** scheduled publish E2E PASS (bake → flip → live URL → unpublish), one backup + one
 restore drill PASS, and a failed backup that is never silent (26-hour no-report alert).

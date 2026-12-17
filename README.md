@@ -76,6 +76,26 @@ Every image below is a live capture on seed data (no personal data). Five are th
 | --- | --- |
 | <img src="docs/assets/mobile-gallery-390.png" width="240" alt="Braidlog gallery at 390x844: note cards laid out in two columns"> | <img src="docs/assets/mobile-detail-390.png" width="240" alt="Braidlog note at 390x844: the note toolbar over the body"> |
 
+## What changed on 2026-12-17 — batch 8-B (the profile's worst flow)
+
+The 2026-12-17 gate report (`97c83a66`) and the code-review proposal (`ae71810d`) kept pointing at one flow: scroll a 750-note workspace, then switch notes ten times. **296/296** tests (18 files), `tsc` (server + web) 0 errors, web build green, and every fix re-measured on the deployed `braidlog-staging` worker.
+
+- **A save answers in one round trip.** `PUT`, `PATCH /blocks` and `ingest` decide the `ingest_hash` clash inside the same `UPDATE` (`CASE WHEN EXISTS (…) THEN NULL ELSE ? END`) instead of a second `SELECT`, and the wikilink graph, the mention inbox and the vector index moved behind `ctx.waitUntil` with per-step timings (`src/app/notes/after-write.ts`). On `wrangler tail` (build `ca0c1db`) the response is **549 ms** (auth 173 · read 153 · batch 223) and the **1,349 ms** tail (wikilinks 374 · wikilink_rename 502 · mentions 473) no longer rides on it; a `PUT` at the wall took **754–801 ms** (median 773, five saves) against 1–4.2 s before. A Node or test host has no `waitUntil`, so there the tail is awaited and the graph is still there right after a write.
+- **`PUT` answers the note's new title** — the breadcrumb, the tab title and the list row read it, so editing a title no longer leaves the old one in the header until the note is reopened.
+- **The sidebar counts the workspace, not the page.** New `GET /api/v1/summary` returns notes, archived, pinned, every tag with its count and the whole actor cast in one `db.batch()`, all counted over `status = 'normal'` — the scope `/query` defaults to, so a number is exactly the list it opens. The chrome paints a dash until it answers instead of saying 폴더 0 / 태그 66 / 에이전트 5 for a few hundred milliseconds and then jumping. Live on staging: 노트 **111** = `/query` total 111, 태그 **105** = `/tags?status=normal` 105, 사람 2 + 에이전트 6 = the 8 actor chips, 폴더 9.
+- **A long feed keeps the DOM small.** Past 60 rows the feed renders the rows around the viewport plus six rows of overscan, and spacers carry the rest (136 px estimated, replaced by measured heights). Every card it keeps is painted: the `content-visibility: auto` added in 8-A was what drew the blank placeholders the gate counted, so it is gone. At 80 rows: 17–18 `<article>` in the DOM, spacers of 5,170 px and 4,768 px, **0 empty cards**; at 40 rows all 40 render, and a scripted 900 px/frame scroll keeps **0 empty** (2 long tasks, max 176 ms, unthrottled). Each card is `React.memo` with its handlers behind one ref, so a keystroke elsewhere no longer re-renders 80 of them.
+- **Search says what it counts.** While you are still typing the count reads `N 건 (지금 목록에서)` — this page — and once the server answers it is `N / total`. Removing the keyword chip clears the keyword only, and a search no longer drops the active tag: inside `#프로젝트·개발` it answers 4 / 4 instead of 35 across the workspace.
+- **Editing stops re-rendering the note.** `NoteDetail` no longer subscribes to the draft; `EditBody` (textarea, preview and the height sync that goes with them) and `SaveButton` do, so typing no longer repaints the header icons, the toolbar, the outline and the comments. The textarea keeps the exact text, newlines included.
+- **Smaller, measured wins.** `formatStamp` keeps one `Intl` formatter per locale (427.9 ms of self time in the profile), the top-five note prefetch waits for an idle frame instead of firing five detail reads the moment the list lands, and inline permanent delete tells 401 / 403 / 404 / API failure / dead network apart instead of spinning silently.
+
+**Not in this batch** (they stay on the Phase 2 list): `startTransition` around the result swap, thinner card fields from the server, the `excerpt` column with `idx_notes_feed`, FTS5 ranking work, an incremental `note_links` table, and a streamed ZIP export. The gate's CPU-4x INP < 200 ms and first-list < 400 ms were not re-measured here — what changed is the structural cause (memo, windowing, formatter cache, one write round trip).
+
+## What changed on 2026-12-16 — batch 8-A (perceived speed)
+
+- **The first bundle is split.** `SvgBlock`, `HtmlSandbox`, `D2Block` and `MermaidBlock` are `React.lazy` in `web/src/lib/markdown.tsx`, so `vendor-markdown` (294 KB, `dompurify` included) left the initial `index.html` preload: the first load fell from 815 KB (246 KB gzip) to 513 KB (154 KB gzip), and `index.html` now preloads only `vendor-react` and `vendor-icons`.
+- **Legal pages and honest build metadata.** `/terms`, `/privacy`, `/en/terms` and `/en/privacy` are real HTML routes, and `scripts/write-build-info.mjs` injects `BUILD_SHA` / `DEPLOYED_AT` so `GET /api/health` names the build that is actually running instead of a placeholder. (Billing and refund flows stay out of scope until Phase 5.)
+- **Search and trash copy.** The feed says `Searching…` only while the list request is in flight and shows `“query” · N / total` once it lands, and permanent delete asks in an inline two-step control instead of `window.confirm()`.
+
 ## What changed on 2026-12-15 — batch 7 (from the live E2E reports)
 
 Five findings from the live checks (muse `372e4a78`, remy `f82bf81b`, profiling `a20f2917`) are fixed. **282/282** tests (275 before + 7 new), `tsc` (server + web) 0 errors, web build green, and the fixes were measured against the deployed `braidlog-staging` worker.
@@ -456,6 +476,7 @@ Batch 2 turns the flat note list into a small workspace without adding a second 
 | `GET /api/v1/query?folder=work&status=normal\|archived\|all&actor=<id>` | Scoped list (folder + descendants), pinned first |
 | `GET /api/v1/query?tag=<label>&sort_by=updated_at\|created_at\|title&order=asc\|desc` | Exact tag match (up to 200 characters) + whitelisted order; anything else is `400 ERR\|invalid_sort` |
 | `GET /api/v1/folders` · `GET /api/v1/activity?limit=50` | Folder counts + ancestor paths; edit/comment timeline |
+| `GET /api/v1/summary` | Workspace totals in one batched read: notes/archived/pinned, tag counts, actor cast split human/agent |
 | `PATCH /api/v1/pages/:id` · `POST …/pin\|/unpin\|/archive\|/unarchive` | Organise a note (folder, pinned, status) |
 | `POST /api/v1/tokens { …, expires_in_days }` | Expiring token; expired → `401 ERR\|token_expired` |
 | `GET /api/v1/graph?limit=400&history=1&as_of=<iso>` | Whole-workspace link map (nodes + edges) for the graph view |
