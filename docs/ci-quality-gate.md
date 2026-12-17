@@ -56,6 +56,27 @@ The scripts it runs are on `main` and are exercised locally (`npm run e2e`, `npm
 | E2E | 10 features answer correctly over HTTP against a freshly booted `dist/node.js` | `scripts/e2e-suite.mjs` |
 | Perf | `/query` p95 < 400 ms, `PUT` p95 < 800 ms, `/changes` and `/sync` revalidate `10/10 → 304` with 0 bytes, initial JS+CSS ≤ 620 KB | `scripts/perf-gate.mjs` |
 | INP | INP p95 < 200 ms at 390×844 with CPU throttled 4× (Event Timing, three real interactions × 3 rounds) | `scripts/inp-gate.mjs` |
+| workerd | The Worker in Miniflare's `workerd` against a **local** D1 (`remoteBindings` off): D1's own batch/JSON behaviour, the lint on a write, and the blog tables landing on a bare database | `tests/workerd/*.workerd.test.ts` (`npm run test:workerd`) |
+
+`npm run test:workerd` is opt-in and is **not** in the workflow yet, for the same permission reason:
+pushing a new job means touching `.github/workflows/ci.yml`. It runs in about five seconds on a
+machine that can start `workerd` (Miniflare downloads its own runtime), which is what made it worth
+breaking the tests out of Node's SQLite in the first place — it caught a D1 `exec()` bug on its
+first run (batch 9-D, `ROADMAP.md` Phase 6).
+
+## A check against a deployed worker (`npm run probe`)
+
+The gates above never touch a real workspace: `scripts/gate-lib.mjs` boots a server on a fresh
+`mkdtemp` SQLite. A *deployment* check is different, and `scripts/live-probe.mjs` is the only way
+this project does one:
+
+- **Read-only by default** — health, `POST /api/v1/lint` on a draft (stores nothing), and the count
+  of the reserved `probe-e2e` tag. Nothing is written, so nothing can be left behind.
+- **`--write`** — the deliberate mode: notes carry the `probe-e2e` tag and the `[probe]` title
+  prefix, each created id is purged in `finally` with `?hard=true` (a soft delete when the token is
+  not an admin, and the output says how many rows went to the trash), then each id must read `404`
+  and `?tag=probe-e2e` must be `0`. A leftover exits 1 with its id.
+
 
 `tests/qa-batch9-c.test.ts` fails if the gate scripts, the `package.json` wiring or this record of
 the workflow job go missing — so the gate cannot quietly become a sentence in a roadmap.

@@ -2,6 +2,7 @@
 // module can ask for. Route modules receive this object and never build their own.
 import { createAuthHelpers } from "./auth.js";
 import { createWikilinkSync } from "./notes/graph.js";
+import { createMarkdownLint } from "./notes/lint.js";
 import { createNoteWriteHelpers } from "./notes/write.js";
 import { createRealtime } from "./realtime.js";
 import { createAppState } from "./state.js";
@@ -27,6 +28,7 @@ export function createAppContext(rawDeps: AppDeps) {
 
   const state = createAppState(deps);
   const wikilinks = createWikilinkSync(deps);
+  const markdownLint = createMarkdownLint(deps);
   const noteWrite = createNoteWriteHelpers(deps);
   const auth = createAuthHelpers(deps, { forgetHumanActorCache: state.forgetHumanActorCache });
   const realtime = createRealtime(deps);
@@ -35,6 +37,7 @@ export function createAppContext(rawDeps: AppDeps) {
     deps,
     ...state,
     ...wikilinks,
+    ...markdownLint,
     ...noteWrite,
     ...auth,
     ...realtime,

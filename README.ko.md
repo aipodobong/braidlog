@@ -80,6 +80,17 @@ curl -s -X POST 'https://braidlog-demo.aipodobong.workers.dev/api/v1/ingest' -H 
 | --- | --- |
 | <img src="docs/assets/mobile-gallery-390.png" width="240" alt="Braidlog 갤러리(390x844): 노트 카드 두 열 배치"> | <img src="docs/assets/mobile-detail-390.png" width="240" alt="Braidlog 노트 화면(390x844): 도구줄과 본문"> |
 
+## 2026-12-18 업데이트 — 배치9-D (메모가 스스로 잘못된 곳을 말합니다)
+
+- **마크다운 검사를 정규식이 아니라 파서로 합니다.** `src/lib/markdown-lint.ts`가 `mdast-util-from-markdown`(GFM 포함)이 만든 트리를 읽습니다. 그래서 코드는 코드로 남습니다 — 펜스 안, 들여쓴 코드 블록 안, 인라인 코드 안의 펜스·파이프·`[[링크]]`는 경고로 올리지 않습니다. 검사는 셋이고, 셋 다 볼 줄 번호를 함께 줍니다. **닫히지 않은 코드 펜스**, **머리행과 셀 수가 다른 표 행**(셀을 나누는 규칙이 렌더러와 같아서 경고와 표가 어긋나지 않습니다), **제목이 같은 메모가 없는 `[[위키링크]]`**(인덱스 한 번 조회, 휴지통 제외, 자기 제목은 예외).
+- **경고는 저장 옆에 붙고, 저장을 막지 않습니다.** `POST /api/v1/ingest`와 `PUT /api/v1/pages/:id`가 말할 것이 있을 때만 `warnings`를 함께 답합니다(깨끗한 본문에는 키 자체가 없어서 예전 클라이언트가 보던 응답 그대로입니다). `POST /api/v1/lint`는 아무것도 저장하지 않고 초안만 검사합니다(읽기 권한). 에디터는 메모 위에 경고 건수를 조용히 띄우고, 펼치면 줄 번호가 나오며, 닫을 수 있습니다.
+- **긴 표가 폰에서 머리행을 놓치지 않습니다. 번들 0KB.** 표 상자를 `max-h-[70vh]`로 묶고 가로·세로로 스크롤하며, `thead th`는 불투명 배경으로 `sticky top-0`입니다. 높이 제한이 핵심입니다 — 넘치는 순간 상자가 스크롤 컨테이너가 되는데, 세로로 스크롤하지 않는 상자에 붙인 헤더는 움직이지 않습니다. 103행 표도 390px에서 머리행을 보며 읽히고, 발행한 글의 CSS에도 같은 규칙을 넣었습니다.
+- **실피드 점검은 흔적을 남기지 않습니다.** `npm run probe`(`scripts/live-probe.mjs`)는 기본이 읽기 전용입니다 — health, 초안 `POST /lint`, 예약 태그 개수까지. 피드를 깨끗하게 두는 가장 싼 방법은 거기에 쓰지 않는 것입니다. `--write`는 일부러 켜는 모드입니다: `[probe]` 제목 접두와 `probe-e2e` 태그를 단 메모를 만들고, 만든 id를 즉시 기억해 `finally`에서 `?hard=true`로 지우며, 관리자 토큰이 아니면 소프트 삭제로 내려가고 휴지통에 남긴 행 수를 출력에 적습니다. 각 id가 `404`, `?tag=probe-e2e`가 `0`인지 확인하고, 남은 것이 있으면 그 id를 대며 exit 1로 끝납니다. 게이트(`npm test`·`e2e`·`perf:gate`)는 임시 SQLite에 자기 서버를 띄우므로 실피드에 닿지 않습니다.
+- **Worker를 실제 런타임에서 돌리는 로컬 테스트.** `npm run test:workerd`가 Miniflare `workerd`에서 로컬 D1로 `tests/workerd/`를 돌립니다(`@cloudflare/vitest-plugin`, `remoteBindings` 꺼짐). 첫 실행에서 진짜 버그를 잡았습니다 — D1의 `exec()`는 입력을 줄바꿈으로 쪼개 한 줄씩 실행해서, 블로그 표를 만드는 폴백이 지금까지 아무것도 만들지 못했습니다. 그 실패가 요청마다 되풀이되어 매 요청이 `PRAGMA` 5회와 실패한 DDL을 다시 치르고 `public_blog_schema_failed`를 남기고 있었습니다. 이제 준비된 문장으로 실행하고, 테스트가 빈 D1에 다섯 표가 실제로 생기는지 확인합니다.
+- **실제 폰에서 `켜기`가 `400 ERR|invalid_push_keys`로 실패했습니다.** 클라이언트가 구독을 `{ endpoint, p256dh, auth }`로 펼쳐 보내는데 서버는 `body.keys.*`만 읽었습니다. 클라이언트는 표준 형태(`{ endpoint, keys: { p256dh, auth }, filter }`)로 보내고, 서버는 두 형태를 모두 받습니다 — 캐시된 예전 빌드도 구독됩니다.
+
+게이트: `npm test` **393/393**, `npm run e2e` **10/10**, `npm run perf:gate` **6/6**(query p95 4ms, write p95 5ms, `/changes`·`/sync` 304 10/10, 초기 JS+CSS 564KB/620KB), `npm run test:workerd` **5/5**, `tsc`·웹 빌드 0오류.
+
 ## 2026-12-18 업데이트 — 배치9-A·9-B·9-C (Phase 3·4·5)
 
 로드맵의 마지막 세 단계를 한 번에 마무리했습니다. 셋 다 비용이거나 기능이고, 셋 다 말이 아니라 측정으로 닫았습니다.
@@ -511,6 +522,7 @@ npm run typecheck
 npm run build:server
 npm --prefix web install && npm --prefix web run build
 npm test          # 210/210 계약 테스트 (tests/contract.test.ts)
+npm run test:workerd  # Worker를 Miniflare workerd + 로컬 D1로 (자체 런타임이라 선택 실행)
 npm run bench
 ```
 

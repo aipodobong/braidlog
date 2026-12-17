@@ -114,6 +114,7 @@ export function App() {
     setKeepOriginal, composerFolder, setComposerFolder, composerTab, setComposerTab, editFolder, setEditFolder,
     setEditFolderBase, editorTab, setEditorTab, uploading, selectedId, detail, detailLoading, detailError,
     submitting, demoMode, blobEnabled, drawerOpen, setDrawerOpen, dragX, setDragX, dragging, setDragging,
+    noteWarnings, dismissWarnings,
     swipeRef, prefetchDetail, detailBodyPending, detailPreview, detailContentRef, commentsFadeRef, outlineWidth,
     setOutlineWidth, mainRef, searchRef, insightMd, insightVersion, insightUpdatedAt, insightLoading, copied, setCopied, deleteOpen, setDeleteOpen,
     editing, setEditing, editSaving, editError, setEditError, editConflict,
@@ -740,6 +741,8 @@ export function App() {
                 detailBodyPending={detailBodyPending}
                 detailPreview={detailPreview}
                 detailError={detailError}
+                detailWarnings={noteWarnings[detail.id] ?? []}
+                dismissDetailWarnings={() => dismissWarnings(detail.id)}
                 copied={copied}
                 setCopied={setCopied}
                 copyText={copyText}

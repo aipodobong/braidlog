@@ -19,6 +19,7 @@ export function registerDiscoveryRoutes(app: App): void {
       "- Keyset paging: GET /api/v1/query?cursor=<updated_at>|<id> (list mode, returns next_cursor)",
       "- Wikilink graph: [[Title]] mentions auto-sync `wikilink` edges (read GET /api/v1/graph/<id>)",
       "- Ingest: POST /api/v1/ingest (Bearer write token; identity is token-derived)",
+      "- Lint: POST /api/v1/lint ({content}) → `warnings` for an unclosed code fence, a table row whose cell count disagrees with its header, and a [[wikilink]] no note answers to (writes nothing; the same `warnings` ride beside a successful `POST /ingest` and `PUT /pages/<id>` and never refuse one)",
       "- Attachments: POST /api/v1/files (multipart `file`), GET /api/v1/files/<key>",
       "- Telemetry: GET /api/v1/agent/stats",
       "- Who am I: GET /api/v1/auth/me (agent_id, role)",
@@ -279,7 +280,8 @@ export function registerDiscoveryRoutes(app: App): void {
         delete: { summary: "Revoke a token (admin only; the last admin cannot be revoked)", responses: { "200": { description: "Revoked" }, "403": { description: "Admin required" }, "404": { description: "Not found" }, "409": { description: "Last admin protected" } } },
       },
       "/api/v1/pages/{id}/reindex": { post: { summary: "Recompute hash/outline/vector index", responses: { "200": { description: "Reindexed" } } } },
-      "/api/v1/ingest": { post: { summary: "Create note from Markdown or TOON (auto-syncs [[wikilink]] edges; body capped at 1 MiB -> 413)", responses: { "201": { description: "Created" }, "413": { description: "Payload too large" } } } },
+      "/api/v1/ingest": { post: { summary: "Create note from Markdown or TOON (auto-syncs [[wikilink]] edges; a non-blocking `warnings` array rides beside `201` when the body has an unclosed fence, a table row with the wrong cell count or a [[link]] no note answers to; body capped at 1 MiB -> 413)", responses: { "201": { description: "Created" }, "413": { description: "Payload too large" } } } },
+      "/api/v1/lint": { post: { summary: "Check a Markdown draft without storing it: `{ content }` → `{ warnings, counts }` (read+; stores nothing)", responses: { "200": { description: "Warnings" }, "400": { description: "ERR|empty_content" }, "401": { description: "Unauthorized" } } } },
       "/api/v1/files": {
         post: {
           summary: "Upload attachment (multipart field `file`, max 10 MB) — write token required",

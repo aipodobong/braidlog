@@ -76,6 +76,17 @@ Every image below is a live capture on seed data (no personal data). Five are th
 | --- | --- |
 | <img src="docs/assets/mobile-gallery-390.png" width="240" alt="Braidlog gallery at 390x844: note cards laid out in two columns"> | <img src="docs/assets/mobile-detail-390.png" width="240" alt="Braidlog note at 390x844: the note toolbar over the body"> |
 
+## What changed on 2026-12-18 — batch 9-D (a note that says what is wrong with it)
+
+- **Markdown is now checked by a parser, not a regex.** `src/lib/markdown-lint.ts` reads the tree `mdast-util-from-markdown` (with GFM) builds, so code stays code — a fence, a pipe or a `[[link]]` inside a fenced block, an indented block or an inline span is never reported. Three checks, each with the line to look at: an **unclosed code fence**, a **table row whose cell count disagrees with its header** (counted the way the renderer splits cells, so the warning and the table never disagree), and a **`[[wikilink]]` whose title no note carries** (one indexed lookup, trashed notes excluded, a note's own title exempt).
+- **The warning rides beside the save, and never refuses it.** `POST /api/v1/ingest` and `PUT /api/v1/pages/:id` answer `warnings` when there is something to say — absent when the body is clean, so an older client sees the response it always saw. `POST /api/v1/lint` checks a draft without storing anything (read+). The editor shows the count above the note, expandable to the line numbers, and dismissible.
+- **A long table keeps its header on a phone, for 0 KB.** The table wrapper caps at `max-h-[70vh]` and scrolls both ways; `thead th` is `sticky top-0` with an opaque background. The height cap is what makes sticky work at all — any overflow already makes the wrapper the scroll container, so without a cap a header pinned inside it never moves. A 103-row table now reads with its header in sight at 390 px, and the published post's CSS got the same rule.
+- **A live check leaves no note behind.** `npm run probe` (`scripts/live-probe.mjs`) is read-only by default: health, `POST /lint` on a draft, and the probe tag's count — the cheapest way to keep a feed clean is not to write to it. `--write` is the deliberate mode: notes tagged `probe-e2e` with the `[probe]` title prefix, purged in `finally` with `?hard=true` (a soft delete when the token is not an admin, named in the output), each id verified `404` and `?tag=probe-e2e` verified `0`, any leftover exits 1 with its id. The gates never write to a feed at all: they boot their own server on a throwaway SQLite.
+- **The Worker now has a local runtime suite.** `npm run test:workerd` runs `tests/workerd/` in Miniflare's `workerd` against a local D1 (`@cloudflare/vitest-plugin`, `remoteBindings` off). It caught a real bug on the first run: D1's `exec()` splits its input on newlines, so the fallback that creates the blog tables had never created anything — every request re-paid its PRAGMAs and the failing DDL, and logged `public_blog_schema_failed`. It now runs through prepared statements, and the suite proves the tables land on a bare D1.
+- **`켜기` (turn on notifications) answered `400 ERR|invalid_push_keys` on a real phone.** The client flattened the subscription (`{ endpoint, p256dh, auth }`) while the route read `body.keys.*`. The client sends the spec shape now (`{ endpoint, keys: { p256dh, auth }, filter }`) and the route reads both, so an older cached client still subscribes.
+
+Gates: `npm test` **393/393**, `npm run e2e` **10/10**, `npm run perf:gate` **6/6** (query p95 4 ms, write p95 5 ms, `10/10 → 304` on `/changes` and `/sync`, initial JS+CSS 564 KB of the 620 KB budget), `npm run test:workerd` **5/5**, `tsc` and the web build clean.
+
 ## What changed on 2026-12-18 — batches 9-A / 9-B / 9-C (Phases 3, 4 and 5)
 
 The last three roadmap phases closed in one pass. Each is a cost or a capability, and each is measured rather than declared.
@@ -543,6 +554,7 @@ npm run typecheck
 npm run build:server
 npm --prefix web install && npm --prefix web run build
 npm test          # 210/210 contract checks (tests/contract.test.ts)
+npm run test:workerd  # the Worker in Miniflare's workerd against a local D1 (opt-in: its own runtime)
 npm run bench
 ```
 

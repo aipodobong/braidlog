@@ -1130,10 +1130,14 @@ function skinCssOnly(skin: BlogSkin): string {
     .braidlog-article-content pre { background: #0f172a; color: #e2e8f0; padding: 1.5rem; border-radius: 0.5rem; overflow-x: auto; margin: 1.5rem 0; }
     .braidlog-article-content pre code { background: transparent; padding: 0; font-size: 0.875rem; line-height: 1.6; }
     .braidlog-article-content img { max-width: 100%; height: auto; border-radius: 0.5rem; }
-    .braidlog-table-wrap { margin: 1.5rem 0; overflow-x: auto; }
+    /* Batch 9-D: a long table scrolls inside its own box so its header can stick to the top of
+       that box. The height cap is what makes a sticky header visible at all on a phone — an
+       overflow-x-only wrapper is already a scroll container, and a header pinned to a box that
+       never scrolls vertically does not move. */
+    .braidlog-table-wrap { margin: 1.5rem 0; overflow: auto; max-height: min(70vh, 40rem); }
     .braidlog-table { width: 100%; border-collapse: collapse; font-size: 0.9375rem; }
     .braidlog-table th, .braidlog-table td { border: 1px solid #e2e8f0; padding: 0.5rem 0.75rem; text-align: left; vertical-align: top; }
-    .braidlog-table thead th { background: #f8fafc; font-weight: 600; color: #0f172a; white-space: nowrap; }
+    .braidlog-table thead th { position: sticky; top: 0; z-index: 1; background: #f8fafc; font-weight: 600; color: #0f172a; white-space: nowrap; }
     .braidlog-article-content figure { margin: 1.5rem 0; }
     .braidlog-article-content figcaption { text-align: center; font-size: 0.875rem; color: #64748b; margin-top: 0.5rem; }
     .braidlog-ad-slot { margin: 2rem 0; border-radius: 0.5rem; overflow: hidden; }

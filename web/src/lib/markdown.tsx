@@ -359,6 +359,7 @@ export function MarkdownView({
   htmlLabels,
   allowInlineDataImages,
   compact,
+  tableLabel,
 }: {
   content: string;
   onWikiClick?: (title: string) => void;
@@ -386,6 +387,8 @@ export function MarkdownView({
   allowInlineDataImages?: boolean;
   /** A discussion card reads at 13px with tighter blocks than a note body. */
   compact?: boolean;
+  /** Localised accessible name for a table that scrolls inside its own box. */
+  tableLabel?: string;
 }) {
   const blocks = parseBlocks(content);
   const imageLabel = externalImageLabel ?? "Load external image";
@@ -555,13 +558,32 @@ export function MarkdownView({
             );
           }
           case "table":
+            // Batch 9-D: a wide table already scrolled sideways; a long one (the 103-row auction
+            // sheet is the case that asked for this) also scrolls inside a box of its own, so the
+            // header row can stick to the top of that box while the reader is 60 rows down.
+            // `overflow-x` alone cannot do it: any overflow makes the box the scroll container,
+            // and a header that sticks to a box which never scrolls vertically never moves — hence
+            // the height cap. A short table never reaches the cap and looks exactly as before.
             return (
-              <div key={i} className="my-1 overflow-x-auto rounded-lg border" style={{ borderColor: "var(--border)" }}>
+              <div
+                key={i}
+                className="my-1 max-h-[70vh] overflow-auto rounded-lg border"
+                style={{ borderColor: "var(--border)" }}
+                tabIndex={0}
+                role="region"
+                aria-label={tableLabel ?? "Table"}
+              >
                 <table className="w-full border-collapse text-left text-[12.5px]">
-                  <thead style={{ backgroundColor: "var(--surface-2)" }}>
+                  <thead>
                     <tr>
                       {block.header.map((cell, j) => (
-                        <th key={j} className="whitespace-nowrap border-b px-2.5 py-1.5 font-semibold" style={{ borderColor: "var(--border)" }}>
+                        <th
+                          key={j}
+                          className="sticky top-0 z-[1] whitespace-nowrap border-b px-2.5 py-1.5 font-semibold"
+                          // The header must be opaque: a translucent one lets the rows below it show
+                          // through the letters as they scroll under.
+                          style={{ borderColor: "var(--border)", backgroundColor: "var(--surface-2)" }}
+                        >
                           {ri(cell, `th${i}-${j}`)}
                         </th>
                       ))}

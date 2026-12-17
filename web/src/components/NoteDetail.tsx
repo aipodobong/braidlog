@@ -21,6 +21,7 @@ import { createTranslator } from "../i18n";
 import type { Locale } from "../i18n";
 import { actorKind, actorName } from "../lib/actor";
 import { Avatar } from "./Avatar";
+import { MarkdownWarnings } from "./MarkdownWarnings";
 import { setDraftText, useDraftText } from "../lib/draft-store";
 import { formatStamp } from "../lib/note-utils";
 import { markdownToHtml } from "../lib/html-sandbox-core";
@@ -29,7 +30,7 @@ import type { EditorKind } from "../lib/editor";
 import { MarkdownView } from "../lib/markdown";
 import { MarkdownToolbar, type ToolbarAction } from "../lib/markdown-toolbar";
 import { yieldToMain } from "../lib/schedule";
-import type { CommentRow, MemoDetail, ViewScope } from "../types";
+import type { CommentRow, MarkdownWarning, MemoDetail, ViewScope } from "../types";
 import { CommentsSection } from "./CommentsSection";
 
 /** Labels for the sandboxed HTML preview, shared by every markdown surface in this screen. */
@@ -65,6 +66,9 @@ export interface NoteDetailProps {
   detailBodyPending: boolean;
   detailPreview: { title: string; summary: string } | null;
   detailError: "notfound" | "error" | null;
+  /** Non-blocking markdown remarks the last save (or create) of this note brought back. */
+  detailWarnings: MarkdownWarning[];
+  dismissDetailWarnings: () => void;
 
   copied: boolean;
   setCopied: Dispatch<SetStateAction<boolean>>;
@@ -317,6 +321,8 @@ export function NoteDetail({
   detailBodyPending,
   detailPreview,
   detailError,
+  detailWarnings,
+  dismissDetailWarnings,
   copied,
   setCopied,
   copyText,
@@ -621,6 +627,11 @@ export function NoteDetail({
                     </button>
                   </div>
                 )}
+
+                {/* Batch 9-D: what the last save had to say about the body itself — a fence that
+                    never closes, a table row that lost a cell, a [[link]] no note answers to. The
+                    note is saved either way; this is for the writer, and it can be dismissed. */}
+                <MarkdownWarnings warnings={detailWarnings} onDismiss={dismissDetailWarnings} t={t} />
 
                 {insightMd && (
                   <div

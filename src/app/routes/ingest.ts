@@ -11,7 +11,7 @@ import type { MemoMeta } from "../notes/meta.js";
 import type { ApiPrefix, App } from "../types.js";
 
 export function registerIngestRoute(app: App, prefix: ApiPrefix, ctx: AppContext): void {
-  const { deps, actorSet, safeSyncWikilinkEdges, syncInboundWikilinks, authenticate, emitChange } = ctx;
+  const { deps, actorSet, safeSyncWikilinkEdges, syncInboundWikilinks, lintNote, authenticate, emitChange } = ctx;
 
     // 3. Ingest
     app.post(`${prefix}/ingest`, async (c) => {
@@ -133,6 +133,11 @@ export function registerIngestRoute(app: App, prefix: ApiPrefix, ctx: AppContext
         return c.text(errText("too_many_tags", 400).body, 400);
       }
 
+      // Non-blocking remarks about the body (batch 9-D): an unclosed fence, a table row with the
+      // wrong number of cells, a `[[link]]` no note answers to. They never refuse the write; they
+      // travel back with it so the writer sees the problem in the same answer.
+      const lint = await lintNote(cleanContent, title);
+
       try {
         await timer.step("insert", () => deps.storage.execute(
           `INSERT INTO memos (id, content, title, summary_l0, headings_json, tags_json, version, last_actor, status, ingest_hash, created_at, updated_at, folder, pinned)
@@ -184,7 +189,10 @@ export function registerIngestRoute(app: App, prefix: ApiPrefix, ctx: AppContext
       ]);
       await emitChange(c, "note.created", { id, title, version: 1 }, actor, { folder: meta.folder ?? "", tags });
       logWriteTiming("ingest", id, timer, { phase: "response" });
-      return c.json({ ok: true, id, version: 1, title, dedup: 0 }, 201);
+      return c.json(
+        { ok: true, id, version: 1, title, dedup: 0, ...(lint.warnings.length ? { warnings: lint.warnings } : {}) },
+        201,
+      );
     });
 
 }

@@ -66,6 +66,19 @@ export interface ActivityRow {
 
 export type ViewScope = "all" | "pinned" | "archived" | "activity" | "graph";
 
+/**
+ * One non-blocking remark the server sent back with a save (batch 9-D).
+ * `code` is what the UI translates; `message` is the English text an agent would read.
+ */
+export type MarkdownWarningCode = "unclosed_code_fence" | "table_column_mismatch" | "missing_wikilink";
+export type MarkdownWarning = {
+  code: MarkdownWarningCode;
+  message: string;
+  line: number;
+  column?: number;
+  detail?: Record<string, string | number>;
+};
+
 export type Role = "read" | "write" | "admin";
 
 export interface TokenRow {

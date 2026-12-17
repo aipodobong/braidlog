@@ -9,7 +9,9 @@
     "noEmit": true,
     "esModuleInterop": true,
     "resolveJsonModule": true,
-    "types": ["@cloudflare/workers-types", "node", "vitest/globals"]
+    "types": ["@cloudflare/workers-types", "node", "vitest/globals", "@cloudflare/vitest-plugin/types"],
+    // The workerd suite (`tests/workerd`) declares its own bindings in tests/workerd/env.d.ts;
+    // the ambient `cloudflare:test` module comes from the plugin's types entry above.
   },
   "include": ["src/**/*.ts", "tests/**/*.ts"],
   // The jsdom-only converter test needs the DOM lib, which the Worker/Node program must not

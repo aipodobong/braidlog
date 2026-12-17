@@ -6,13 +6,13 @@ import { R2BlobAdapter } from "./storage/blob-adapter.js";
 import { CloudflareVectorAdapter, D1StorageAdapter } from "./storage/d1-adapter.js";
 import {
   AVATAR_DDL,
+  BLOG_DDL,
   GUARDRAIL_COLUMNS,
   FOLDER_DDL,
   HUMAN_AUTH_DDL,
   MENTIONS_DDL,
   SHARE_DDL,
   ensureBlogColumns as ensureBlogColumnsStorage,
-  ensurePublicBlogSchema,
 } from "./storage/schema.js";
 import { flipDuePosts } from "./lib/publish-schedule.js";
 
@@ -270,20 +270,33 @@ function ensureGuardrailSchema(db: D1Database): Promise<void> {
  * This ran on every request: five `PRAGMA table_info` reads plus the `CREATE TABLE IF NOT
  * EXISTS` batch, which on `/blog` was 21 of the 24 D1 statements one page load cost (E1). The
  * migration is still the normal path; this is only for a deploy-only token that cannot run one.
+ *
+ * Batch 9-D: every statement goes through `prepare(...).run()`. `D1Database.exec()` splits its
+ * input on **newlines** and runs each line as a statement, so a multi-line `CREATE TABLE` reached
+ * it as `CREATE TABLE IF NOT EXISTS blog_subscribers (` and answered `incomplete input` — this
+ * fallback never created anything, and because the failed promise was cleared for a retry, every
+ * single request paid the five PRAGMAs and the failed DDL again and logged the error. A newline is
+ * only whitespace to a prepared statement. The local `workerd` suite
+ * (`tests/workerd/batch9-d.workerd.test.ts`) proves the tables land on a bare D1.
  */
 let blogSchemaReady: Promise<void> | null = null;
 function ensureBlogSchema(db: D1Database): Promise<void> {
   if (!blogSchemaReady) {
-    blogSchemaReady = Promise.resolve()
-      .then(() => ensurePublicBlogSchema(db as any))
-      .catch((err) => {
-        // Let the next request try again instead of caching a failure forever.
-        blogSchemaReady = null;
-        console.error("public_blog_schema_failed", err instanceof Error ? err.message : String(err));
-        throw err;
-      });
+    blogSchemaReady = ensureBlogSchemaD1(db).catch((err) => {
+      // Let the next request try again instead of caching a failure forever.
+      blogSchemaReady = null;
+      console.error("public_blog_schema_failed", err instanceof Error ? err.message : String(err));
+      throw err;
+    });
   }
   return blogSchemaReady;
+}
+
+/** The same ensure, written for D1's own statement API (exported so the `workerd` suite can call it). */
+export async function ensureBlogSchemaD1(db: D1Database): Promise<void> {
+  for (const sql of BLOG_DDL) {
+    await db.prepare(sql).run();
+  }
 }
 
 /**

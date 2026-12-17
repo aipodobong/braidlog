@@ -57,6 +57,7 @@ import type {
   CommentRow,
   FolderRow,
   HistoryRow,
+  MarkdownWarning,
   MemoDetail,
   MemoSummary,
   Role,
@@ -296,6 +297,28 @@ export function useWorkspace() {
   const setEditDraft = (next: string | ((prev: string) => string)) => setDraftText("edit", next);
   const [editSaving, setEditSaving] = useState(false);
   const [editError, setEditError] = useState<string | null>(null);
+  // Batch 9-D: the non-blocking remarks the server sent back with a write, kept per note so the
+  // note's own pane can show them and a dismissed note stays dismissed after a reload of the list.
+  const [noteWarnings, setNoteWarnings] = useState<Record<string, MarkdownWarning[]>>({});
+  const rememberWarnings = (memoId: string, warnings: unknown) => {
+    const rows = Array.isArray(warnings) ? (warnings as MarkdownWarning[]).filter((row) => row && typeof row.line === "number") : [];
+    setNoteWarnings((prev) => {
+      if (rows.length === 0) {
+        if (!(memoId in prev)) return prev;
+        const next = { ...prev };
+        delete next[memoId];
+        return next;
+      }
+      return { ...prev, [memoId]: rows };
+    });
+  };
+  const dismissWarnings = (memoId: string) =>
+    setNoteWarnings((prev) => {
+      if (!(memoId in prev)) return prev;
+      const next = { ...prev };
+      delete next[memoId];
+      return next;
+    });
   // R1/#14: what the user had typed when a 409 arrived, kept next to the version that won.
   const [editConflict, setEditConflict] = useState<{
     draft: string;
@@ -2056,7 +2079,11 @@ export function useWorkspace() {
           pinned?: boolean;
           status?: string;
           updated_at?: string;
+          warnings?: unknown;
         };
+        // The non-blocking remarks about what was just written (batch 9-D). The save itself is not
+        // refused for any of them; they wait in the note's own pane until the reader dismisses them.
+        rememberWarnings(detail.id, saved.warnings);
         const prev = cache.detailOf(detail.id) ?? detail;
         const savedDetail = {
           ...prev,
@@ -2566,9 +2593,20 @@ export function useWorkspace() {
         body: JSON.stringify({ content, ...(composerFolder.trim() ? { folder: composerFolder.trim() } : {}) }),
       });
       if (res.ok) {
+        const created = (await res.json().catch(() => ({}))) as { id?: string; title?: string; warnings?: unknown };
         setDraft("");
+        // Warnings for the note that was just written belong to that note, not to a toast that
+        // scrolls away: they are filed under its id and wait in its pane (batch 9-D).
+        if (created.id) rememberWarnings(created.id, created.warnings);
+        const count = Array.isArray(created.warnings) ? created.warnings.length : 0;
         forgetBootFeed();
         await loadList(searchTermRef.current);
+        if (count > 0 && created.id) {
+          showToast(t("mdWarn.createdWith").replace("{n}", String(count)), {
+            label: t("mdWarn.title").replace("{n}", String(count)),
+            run: () => void openDetail(created.id!),
+          });
+        }
       } else {
         // A silent failure left the draft looking saved-but-lost; say what happened (M9).
         showToast(statusMessage(res.status));
@@ -3022,6 +3060,7 @@ export function useWorkspace() {
     setKeepOriginal, composerFolder, setComposerFolder, composerTab, setComposerTab, editFolder, setEditFolder,
     setEditFolderBase, editorTab, setEditorTab, uploading, selectedId, detail, detailLoading, detailError,
     submitting, demoMode, blobEnabled, drawerOpen, setDrawerOpen, dragX, setDragX, dragging, setDragging,
+    noteWarnings, dismissWarnings,
     swipeRef, prefetchDetail, detailBodyPending, detailPreview, detailContentRef, commentsFadeRef, outlineWidth,
     setOutlineWidth, mainRef, searchRef, insightMd, insightVersion, insightUpdatedAt, insightLoading, copied, setCopied, deleteOpen, setDeleteOpen,
     editing, setEditing, editSaving, editError, setEditError, editConflict,

@@ -478,7 +478,7 @@ export function registerNoteBlockRoutes(app: App, prefix: ApiPrefix, ctx: AppCon
 }
 
 export function registerNoteWriteRoutes(app: App, prefix: ApiPrefix, ctx: AppContext): void {
-  const { deps, actorSet, safeSyncWikilinkEdges, syncRenamedWikilinks, computeTags, memoWriteApplied, memoIngestHash, authenticate, emitChange } = ctx;
+  const { deps, actorSet, safeSyncWikilinkEdges, syncRenamedWikilinks, computeTags, memoWriteApplied, memoIngestHash, lintNote, authenticate, emitChange } = ctx;
 
     // 6b. Replace Full Markdown (optimistic locking)
     app.put(`${prefix}/pages/:id`, async (c) => {
@@ -619,10 +619,24 @@ export function registerNoteWriteRoutes(app: App, prefix: ApiPrefix, ctx: AppCon
         folder: nextFolder,
         tags: nextTags,
       });
+      // Lint after the commit: the note is already saved when these are computed, so a slow read
+      // here can cost the writer milliseconds but never their edit.
+      const lint = await lintNote(nextContent, nextTitle);
       logWriteTiming("put.page", id, timer, { phase: "response" });
       // `title` travels back with the save: the list row, the breadcrumb and the document title
       // all read it from this answer instead of re-reading the note to find out what it became.
-      return c.json({ ok: true, id, version: nextVersion, title: nextTitle, folder: nextFolder, pinned: Boolean(nextPinned), status: nextStatus, tags: nextTags, updated_at: now });
+      return c.json({
+        ok: true,
+        id,
+        version: nextVersion,
+        title: nextTitle,
+        folder: nextFolder,
+        pinned: Boolean(nextPinned),
+        status: nextStatus,
+        tags: nextTags,
+        updated_at: now,
+        ...(lint.warnings.length ? { warnings: lint.warnings } : {}),
+      });
     });
 
     // 6c. Organise a note without editing its body: folder, pin, archive.

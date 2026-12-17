@@ -80,6 +80,17 @@ curl -s -X POST 'https://braidlog-demo.aipodobong.workers.dev/api/v1/ingest' -H 
 | --- | --- |
 | <img src="docs/assets/mobile-gallery-390.png" width="240" alt="Braidlog ギャラリー（390x844）: ノートカードが 2 列に並ぶ"> | <img src="docs/assets/mobile-detail-390.png" width="240" alt="Braidlog ノート画面（390x844）: ツールバーと本文"> |
 
+## 2026-12-18 の更新 — バッチ9-D（メモが自分のどこがおかしいかを言います）
+
+- **Markdown の検査は正規表現ではなくパーサーです。** `src/lib/markdown-lint.ts` は `mdast-util-from-markdown`（GFM 込み）が作るツリーを読みます。だからコードはコードのままです — フェンスの中、インデントされたコードブロックの中、インラインコードの中のフェンス・パイプ・`[[リンク]]` は警告になりません。検査は三つで、どれも見るべき行番号を返します。**閉じていないコードフェンス**、**見出し行とセル数が違う表の行**（セルの分割規則がレンダラーと同じなので、警告と表が食い違いません）、**同じタイトルのメモがない `[[ウィキリンク]]`**（インデックス1回の照会、ゴミ箱は除外、自分のタイトルは除外）。
+- **警告は保存の隣に付き、保存を止めません。** `POST /api/v1/ingest` と `PUT /api/v1/pages/:id` は言うことがあるときだけ `warnings` を返します（きれいな本文ではキー自体がないので、古いクライアントが見ていた応答のままです）。`POST /api/v1/lint` は何も保存せずに下書きだけを検査します（読み取り権限）。エディターはメモの上に警告件数を静かに出し、開けば行番号が並び、閉じられます。
+- **長い表はスマホでも見出し行を失いません。バンドル 0KB。** 表の箱を `max-h-[70vh]` で区切り、縦横にスクロールし、`thead th` は不透明な背景で `sticky top-0` です。効いているのは高さの上限です — あふれた時点で箱がスクロールコンテナになり、縦にスクロールしない箱に貼った見出しは動きません。103行の表も 390px で見出し行を見ながら読めます。公開した記事の CSS にも同じ規則を入れました。
+- **実フィードの点検は痕跡を残しません。** `npm run probe`（`scripts/live-probe.mjs`）は既定が読み取り専用です — health、下書きの `POST /lint`、予約タグの件数まで。フィードをきれいに保つ一番安い方法は、そこに書かないことです。`--write` は意図して付けるモードです。`[probe]` のタイトル接頭辞と `probe-e2e` タグを付けたメモを作り、作った id をすぐ覚えて `finally` で `?hard=true` により消し、管理者トークンでなければソフト削除に落ちてゴミ箱に残した行数を出力に書きます。各 id が `404`、`?tag=probe-e2e` が `0` であることを確かめ、残りがあればその id を示して exit 1 で終わります。ゲート（`npm test`・`e2e`・`perf:gate`）は一時 SQLite に自前のサーバーを起動するので、実フィードには触れません。
+- **Worker を実際のランタイムで動かすローカルテスト。** `npm run test:workerd` が Miniflare の `workerd` でローカル D1 に対し `tests/workerd/` を実行します（`@cloudflare/vitest-plugin`、`remoteBindings` は無効）。最初の実行で本物の不具合を捕まえました — D1 の `exec()` は入力を改行で分割して1行ずつ実行するため、ブログの表を作るフォールバックはこれまで何も作れていませんでした。失敗した約束は再試行用に消されるので、リクエストごとに `PRAGMA` 5回と失敗した DDL を払い直し、`public_blog_schema_failed` を記録していました。いまは準備済みステートメントで実行し、テストが空の D1 に5つの表ができることを確かめます。
+- **実際の端末で「켜기」（通知をオン）が `400 ERR|invalid_push_keys` で失敗しました。** クライアントが購読を `{ endpoint, p256dh, auth }` に平らにして送り、サーバーは `body.keys.*` だけを読んでいました。クライアントは標準の形（`{ endpoint, keys: { p256dh, auth }, filter }`）で送り、サーバーは両方を受けます — キャッシュされた古いビルドでも購読できます。
+
+ゲート: `npm test` **393/393**、`npm run e2e` **10/10**、`npm run perf:gate` **6/6**（query p95 4ms、write p95 5ms、`/changes`・`/sync` 304 10/10、初期 JS+CSS 564KB/620KB）、`npm run test:workerd` **5/5**、`tsc`・ウェブビルド 0 エラー。
+
 ## 2026-12-18 の更新 — バッチ9-A・9-B・9-C（Phase 3・4・5）
 
 ロードマップ最後の三段階を一度に閉じました。どれもコストか機能で、どれも言葉ではなく計測で完了としています。
@@ -502,6 +513,7 @@ npm run typecheck
 npm run build:server
 npm --prefix web install && npm --prefix web run build
 npm test          # 210/210 の契約テスト（tests/contract.test.ts）
+npm run test:workerd  # Miniflare の workerd とローカル D1 で Worker を実行（任意）
 npm run bench
 ```
 

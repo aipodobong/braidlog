@@ -165,7 +165,13 @@ export const BLOG_DDL: string[] = [
   "CREATE INDEX IF NOT EXISTS idx_blog_series_drafts_series ON blog_series_drafts(series_id)",
 ];
 
-/** One string for D1's multi-statement `exec()`. */
+/**
+ * One string of every blog statement, for a host whose `exec()` really runs a script.
+ *
+ * Not for D1: `D1Database.exec()` splits its input on newlines and runs one line at a time, so a
+ * multi-line `CREATE TABLE` inside this string arrives as a syntax error. D1 code paths use the
+ * statements in `BLOG_DDL` through prepared statements (see `ensureBlogSchemaD1` in worker.ts).
+ */
 export const BLOG_SQL = BLOG_DDL.join(";\n") + ";";
 
 /**

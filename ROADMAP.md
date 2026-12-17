@@ -30,6 +30,7 @@
 | 3 | P1 | D1 operating safety (batch 9-A) | **Delivered 2026-12-18** | A request writes a bucket, not a row; 304 hit rate 10/10 on `/changes` and `/sync`; breaker at 70/85% visible in the UI |
 | 4 | P1 | Direct blog publishing, export parity, Web Push & MCP (batch 9-B) | **Delivered 2026-12-18** | Scheduled publish E2E PASS, restore drill PASS, push payload decrypts |
 | 5 | P2 | Legacy cleanup & CI quality gates (batch 9-C) | **Delivered 2026-12-18** | Legacy identifiers 0 in code/config (two documented D1 names), CI gates E2E + perf + INP on every push |
+| 6 | P1 | Markdown that cannot lie, a table a phone can read, checks that leave no trace (batch 9-D) | **Delivered 2026-12-18** | A write answers `warnings` for an unclosed fence / a wrong cell count / a dangling `[[link]]`; a 103-row table keeps its header at 390px; a live check leaves no note on the feed; `npm run test:workerd` green |
 
 ---
 
@@ -362,6 +363,78 @@ Lenovo-side encrypted copy of the D1 export on a schedule — and is *not* re-im
 **Exit gate.** Identifier gate green (the test walks the directories), CI green on all three gates,
 `npm test` **366/366**.
 
+## Phase 6 — Markdown that cannot lie, a table a phone can read, checks that leave no trace (P1) · batch 9-D · delivered 2026-12-18
+
+Source: the day's retro — three things the earlier batches kept paying for by hand. A body that
+refers to a note nobody wrote, a fence nobody closed or a table row that lost a cell reached the
+reader and was only found by reading the note again; a 103-row auction sheet on a phone lost its
+header four rows in; and every live check wrote a note into the real feed.
+
+- ✅ **A parser, not a regex.** `src/lib/markdown-lint.ts` reads the tree `mdast-util-from-markdown`
+  (with GFM) builds, so code is code: a fence, a `|` run or a `[[link]]` **inside** a fenced block,
+  an indented block or an inline `` `span` `` is never a problem to report, and the workspace's own
+  notes — which document Markdown constantly — are the reason that matters. Three checks, each
+  carrying `{ code, message, line, column?, detail }`:
+  - **unclosed code fence** — a fenced code node whose own last line is not a closer of the same
+    character at least as long as the opener. An unclosed fence runs to the end of the document,
+    so the check is exact and indented code (which has no opener line) is skipped.
+  - **table column mismatch** — a row whose cell count differs from its header's. Cells are counted
+    the way the renderer splits them (`\|` stays content, a pipe inside a code span stays content),
+    so a warning and a rendering never disagree; that parity is asserted provider-by-provider in
+    `tests/qa-batch9-d.test.ts` against `web/src/lib/markdown-inline.ts`.
+  - **missing `[[wikilink]]`** — one indexed lookup per write (`LOWER(TRIM(title)) IN (…)`,
+    `status != 'trashed'`), capped at 60 targets, with a note's own title exempt. Titles compare
+    the way the wikilink graph compares them, so a link the graph resolves is never called broken.
+  At most five warnings of one kind travel back: a broken note is not a compiler log.
+- ✅ **Non-blocking, on the write itself.** `POST /api/v1/ingest` and `PUT /api/v1/pages/:id` carry
+  `warnings` **beside** `ok: true` when there are any, and the key is absent when the body is clean —
+  an older client sees exactly the response it always saw. `POST /api/v1/lint` checks a draft
+  without storing it (read+), so an agent can ask before it writes and a person can see the problem
+  before pressing save. The editor files each note's warnings under its id: a quiet card above the
+  body (`마크다운 경고 3건`, expandable to the line numbers, dismissible), and a toast with a
+  `보기` action right after a create.
+- ✅ **A sticky header at 390 px, and 0 KB.** The table wrapper is now `max-h-[70vh] overflow-auto`
+  and `thead th` is `sticky top-0` with an opaque `var(--surface-2)` background. The height cap is
+  the load-bearing part: any overflow already makes the wrapper the scroll container, and a header
+  pinned inside a box that never scrolls vertically never moves. A short table never reaches the
+  cap and looks exactly as before. The published post's inline CSS got the same rule
+  (`min(70vh, 40rem)`), so a blog reader on a phone gets it without downloading the app. No new
+  dependency: initial JS+CSS **564 KB** of the 620 KB budget.
+- ✅ **A check leaves nothing behind.** `scripts/live-probe.mjs` (`npm run probe`) is the one way a
+  check touches a deployed worker. It is **read-only by default** — health, `POST /lint` on a draft
+  (which stores nothing) and the probe tag's count — because the cheapest way to keep a feed clean is
+  not to write to it. `--write` is the deliberate mode: notes carry the reserved tag `probe-e2e` and
+  the title prefix `[probe]`, every created id is remembered the moment the create lands, the purge
+  runs in `finally` as `DELETE …?hard=true`, a non-admin token falls back to a soft delete and the
+  check **says** how many rows it left in the trash, each id must then read `404`, `?tag=probe-e2e`
+  must be `0`, and any leftover exits 1 with its id. The gates never had this problem and still
+  don't: `scripts/gate-lib.mjs` boots a server on a fresh `mkdtemp` SQLite.
+- ✅ **The Worker's own runtime, locally.** `@cloudflare/vitest-plugin` (1.12.1, vitest 5) runs
+  `tests/workerd/*.workerd.test.ts` in Miniflare's `workerd` against a **local** D1
+  (`remoteBindings` off): `npm run test:workerd` **5/5**. It paid for itself in the first run — see
+  the D1 `exec()` finding below.
+- ✅ **`켜기` failed on a real phone: `400 ERR|invalid_push_keys`.** The client had flattened the
+  subscription to `{ endpoint, p256dh, auth }` while the route read `body.keys.p256dh/auth`. The
+  client now sends the spec shape (`{ endpoint, keys: { p256dh, auth }, filter }`), the route reads
+  both shapes so an older cached client build still subscribes, and four regression assertions
+  (nested 201 · flat 201 with its filter · half-flat 400 · the hook's own source) hold it down.
+
+**Found by the `workerd` suite — a real D1 bug, fixed here.** `D1Database.exec()` splits its input
+on **newlines** and runs one line at a time, so the multi-line `CREATE TABLE` in
+`ensurePublicBlogSchema` reached D1 as `CREATE TABLE IF NOT EXISTS blog_subscribers (` and answered
+`incomplete input`. That is the fallback meant to create the blog tables for a deploy token that
+cannot run a migration: it had never created anything, and because the failed promise was cleared
+for a retry, **every request** re-paid five `PRAGMA table_info` reads plus the failing DDL and logged
+`public_blog_schema_failed`. `ensureBlogSchemaD1` (src/worker.ts) now runs `BLOG_DDL` through
+prepared statements, where a newline is only whitespace, and `tests/workerd` proves the five tables
+land on a bare D1 and that a second run is a no-op. Node's SQLite hid this for months; the runtime
+the Worker actually ships on does not.
+
+**Exit gate.** `npm test` **393/393** (+22: 21 in `tests/qa-batch9-d.test.ts`, 1 push regression),
+`npm run typecheck` clean on both programs, `npm run build` green, `npm run e2e` **10/10**,
+`npm run perf:gate` **6/6** (query p95 4 ms, write p95 5 ms, `/changes` and `/sync` `10/10 → 304`,
+initial JS+CSS 564 KB), `npm run test:workerd` **5/5**.
+
 ---
 
 ## How to verify a phase
@@ -373,8 +446,13 @@ npm --prefix web run build
 npm run e2e              # 10 features over HTTP against dist/node.js
 npm run perf:gate        # latency + 304 + bundle budgets
 npm run inp:gate         # Chromium 390×844, CPU 4×, Event Timing INP
+npm run test:workerd     # the Worker in Miniflare's workerd, against a local D1
 npx wrangler deploy -c wrangler.staging.jsonc   # braidlog-staging
 ```
+
+A check against a *deployed* worker goes through `npm run probe` (read-only by default; `--write`
+for the writing variant that purges itself), never through a hand-made `curl` that leaves a note in
+the feed.
 
 Then measure on the deployed URL (never on a local build): the tag filter, `/query` sort
 parameters, a trashed note read, a published post, and the feed at 390×844 with the network panel

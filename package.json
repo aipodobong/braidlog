@@ -12,6 +12,7 @@
     "build:server": "tsc -p tsconfig.build.json",
     "start:node": "node dist/node.js",
     "test": "vitest run --api.host 127.0.0.1 --pool=forks",
+    "test:workerd": "vitest run --config vitest.workerd.config.ts",
     "typecheck": "tsc --noEmit",
     "bench": "npm run build:server && node scripts/bench-payload.mjs",
     "seed:demo": "node scripts/seed-demo.mjs",
@@ -19,6 +20,7 @@
     "deploy:demo": "npm run build && wrangler d1 migrations apply DB -c wrangler.demo.jsonc --remote && wrangler deploy -c wrangler.demo.jsonc",
     "check:contrast": "node scripts/check-contrast.mjs web/src/themes.css",
     "e2e": "node scripts/e2e-suite.mjs",
+    "probe": "node scripts/live-probe.mjs",
     "perf:gate": "node scripts/perf-gate.mjs",
     "inp:gate": "node scripts/inp-gate.mjs",
     "gate": "npm run build:server && npm run e2e && npm run perf:gate"
@@ -27,9 +29,13 @@
     "@hono/node-server": "^2.1.11",
     "@hono/zod-openapi": "^1.6.4",
     "hono": "^4.13.23",
+    "mdast-util-from-markdown": "^2.1.0",
+    "mdast-util-gfm": "^3.1.0",
+    "micromark-extension-gfm": "^3.0.0",
     "zod": "^4.6.7"
   },
   "devDependencies": {
+    "@cloudflare/vitest-plugin": "^1.12.1",
     "@cloudflare/workers-types": "^4.20250529.0",
     "@libsql/client": "^0.18.0",
     "@types/node": "^22.15.29",

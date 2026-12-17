@@ -80,6 +80,17 @@ curl -s -X POST 'https://braidlog-demo.aipodobong.workers.dev/api/v1/ingest' -H 
 | --- | --- |
 | <img src="docs/assets/mobile-gallery-390.png" width="240" alt="Braidlog 画廊（390x844）：笔记卡片两列排布"> | <img src="docs/assets/mobile-detail-390.png" width="240" alt="Braidlog 笔记页（390x844）：工具栏与正文"> |
 
+## 2026-12-18 更新 — 批次 9-D（笔记自己说出哪里不对）
+
+- **Markdown 检查用的是解析器，不是正则。** `src/lib/markdown-lint.ts` 读取 `mdast-util-from-markdown`（含 GFM）生成的语法树，因此代码始终是代码 —— 代码围栏里、缩进代码块里、行内代码里的围栏、竖线和 `[[链接]]` 都不会成为警告。检查有三项，每一项都给出该看的行号：**没有闭合的代码围栏**、**单元格数与表头不一致的表格行**（拆单元格的规则与渲染器一致，所以警告和表格不会互相矛盾）、**没有同名笔记的 `[[维基链接]]`**（一次索引查询，排除回收站，自己的标题除外）。
+- **警告附在保存旁边，从不阻止保存。** `POST /api/v1/ingest` 和 `PUT /api/v1/pages/:id` 只在有话说时返回 `warnings`（正文干净时连这个键都没有，旧客户端看到的响应与从前一致）。`POST /api/v1/lint` 不保存任何东西，只检查草稿（读权限）。编辑器在笔记上方安静地显示警告条数，展开就是行号，可以关闭。
+- **长表格在手机上不会丢掉表头，零 KB。** 表格容器用 `max-h-[70vh]` 限高并双向滚动，`thead th` 以不透明背景 `sticky top-0`。真正起作用的是限高 —— 一旦溢出，容器本身就成了滚动容器，而钉在从不纵向滚动的容器上的表头不会移动。103 行的表格在 390px 宽度下也能看着表头读，发布文章的 CSS 也加了同样的规则。
+- **对真实信息流的检查不留痕迹。** `npm run probe`（`scripts/live-probe.mjs`）默认只读：health、对草稿调用 `POST /lint`、以及预留标签的条数 —— 保持信息流干净最便宜的办法就是不往里写。`--write` 是明确开启的模式：写入带 `[probe]` 标题前缀和 `probe-e2e` 标签的笔记，创建成功就记住 id，在 `finally` 用 `?hard=true` 删除；令牌不是管理员时降级为软删除，并在输出里写明回收站留下了多少行。随后逐个确认 id 返回 `404`、`?tag=probe-e2e` 为 `0`，有残留就以该 id 退出 1。各个门禁（`npm test`、`e2e`、`perf:gate`）自己启动临时 SQLite 上的服务器，从不接触真实信息流。
+- **在真实运行时里跑 Worker 的本地测试。** `npm run test:workerd` 在 Miniflare 的 `workerd` 里用本地 D1 运行 `tests/workerd/`（`@cloudflare/vitest-plugin`，`remoteBindings` 关闭）。第一次运行就抓到真正的缺陷 —— D1 的 `exec()` 按换行切分输入并逐行执行，因此创建博客表格的兜底逻辑一直没有创建任何东西。失败的 Promise 会被清掉以便重试，于是每个请求都要重新付五次 `PRAGMA` 和失败的 DDL，并记录 `public_blog_schema_failed`。现在改为执行预编译语句，测试证明空 D1 上确实建出五张表。
+- **真机上「켜기」（打开通知）返回 `400 ERR|invalid_push_keys`。** 客户端把订阅压平成 `{ endpoint, p256dh, auth }` 发送，而服务器只读 `body.keys.*`。客户端改为标准结构（`{ endpoint, keys: { p256dh, auth }, filter }`），服务器两种都接受 —— 缓存了旧版本的客户端也能订阅成功。
+
+门禁：`npm test` **393/393**、`npm run e2e` **10/10**、`npm run perf:gate` **6/6**（query p95 4ms、write p95 5ms、`/changes`·`/sync` 304 10/10、初始 JS+CSS 564KB/620KB）、`npm run test:workerd` **5/5**、`tsc` 与网页构建 0 错误。
+
 ## 2026-12-18 更新 — 批次 9-A·9-B·9-C（Phase 3·4·5）
 
 路线图最后的三个阶段一次收尾。每一项都是成本或能力，也都以实测而非声明关闭。
@@ -502,6 +513,7 @@ npm run typecheck
 npm run build:server
 npm --prefix web install && npm --prefix web run build
 npm test          # 210/210 契约测试（tests/contract.test.ts）
+npm run test:workerd  # 在 Miniflare 的 workerd 与本地 D1 中运行 Worker（可选）
 npm run bench
 ```
 
