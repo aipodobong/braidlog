@@ -140,10 +140,6 @@ export function ResizableTable({
     window.addEventListener("pointercancel", stop);
   };
 
-  /** Every column becomes explicit at the first drag, one at a time, so a drag cannot move a neighbour. */
-  const baseWidths = () =>
-    Array.from({ length: columns }, (_, j) => clampColumnWidth(sizesRef.current.w[j] ?? natural(j), j));
-
   /** A column's edge as it renders now: the reader's width, else the table's own. */
   const baseWidth = (j: number) => clampColumnWidth(sizesRef.current.w[j] ?? natural(j), j);
 
