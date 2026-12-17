@@ -20,7 +20,7 @@ export function registerDiscoveryRoutes(app: App): void {
       "- Wikilink graph: [[Title]] mentions auto-sync `wikilink` edges (read GET /api/v1/graph/<id>)",
       "- Ingest: POST /api/v1/ingest (Bearer write token; identity is token-derived)",
       "- Lint: POST /api/v1/lint ({content}) → `warnings` for an unclosed code fence, a table row whose cell count disagrees with its header, and a [[wikilink]] no note answers to (writes nothing; the same `warnings` ride beside a successful `POST /ingest` and `PUT /pages/<id>` and never refuse one)",
-      "- Attachments: POST /api/v1/files (multipart `file`), GET /api/v1/files/<key>",
+      "- Attachments: POST /api/v1/files (multipart `file`), GET /api/v1/files/<key> — `501 ERR|blob_not_configured` (and `blob_enabled:false` on /health) until an R2 bucket is bound to `BUCKET`; a table's reader-set column/row sizes stay in the browser, the server stores no shape",
       "- Telemetry: GET /api/v1/agent/stats",
       "- Who am I: GET /api/v1/auth/me (agent_id, role)",
       "- Tokens (admin): GET/POST /api/v1/tokens, PATCH/DELETE /api/v1/tokens/<id>; `bl_` token shown once",

@@ -76,6 +76,15 @@ Every image below is a live capture on seed data (no personal data). Five are th
 | --- | --- |
 | <img src="docs/assets/mobile-gallery-390.png" width="240" alt="Braidlog gallery at 390x844: note cards laid out in two columns"> | <img src="docs/assets/mobile-detail-390.png" width="240" alt="Braidlog note at 390x844: the note toolbar over the body"> |
 
+## What changed on 2026-12-18 — batch 10-D (a table you can resize)
+
+- **The shape of a table is the reader's.** Every column edge in the header and every row's bottom edge is a drag handle — one `PointerEvent` path, so a mouse, a pen and a thumb behave alike. Drag to widen or narrow a column, drag a row's edge for a taller row, double-click (or ← → / ↑ ↓ on the focused handle) to put that boundary back. Before the first drag the table is exactly the author's.
+- **Remembered per note and per table.** Widths and heights live in `localStorage` (`sn2.tableSizes`, keyed by the note id and the table's ordinal), so a reload — or tomorrow — shows the same table. A boundary put back leaves the entry; a note whose tables were never resized keeps nothing.
+- **What a cell already promised stays.** `word-break: keep-all`, the first column's 6.5rem floor, the `<br>` handling and the sideways-only box are unchanged, and the clamp (56 px, 104 px for the first column) means no drag can make a Korean word unreadable.
+- **Attachments still wait for R2.** `POST /api/v1/files` answers `501 ERR|blob_not_configured` (`blob_enabled: false` on `/api/v1/health`) because the account has no R2 subscription: `wrangler r2 bucket create` fails with `code: 10042`, and R2 activation is a dashboard checkout (terms plus a payment method, free tier included) that no CLI call can perform. Comment photos keep using `data:` URIs meanwhile.
+
+Gates: `npm test` **425/425**, `npm run e2e` **10/10**, `npm run perf:gate` **6/6** (query p95 2 ms, write p95 4 ms, initial JS+CSS 573 KB of the 605 KB budget), `tsc` and the web build clean. Measured on the deployed worker: at 1280×800 the third column went **223 → 293 px** and the third row **33 → 67 px**, both still there after a reload, and a double-click returned the column to **223 px**; at 390×844 a real touch drag took the second column **94 → 140 px**. Staging `build_sha` **cc197da**.
+
 ## What changed on 2026-12-18 — batch 10 (a table is as tall as it is)
 
 - **A table no longer has a scroll box of its own.** Batch 9-D capped the wrapper at `max-h-[70vh]` so a long header could stick while you scrolled inside it — two scrollbars on one page turned out to be a trap: the page stopped moving whenever the pointer was over the table. The page scrolls the table now, and only the sideways box remains, because a wide table must not widen the column it sits in. The published post's CSS follows the same rule.

@@ -31,7 +31,7 @@
 | 4 | P1 | Direct blog publishing, export parity, Web Push & MCP (batch 9-B) | **Delivered 2026-12-18** | Scheduled publish E2E PASS, restore drill PASS, push payload decrypts |
 | 5 | P2 | Legacy cleanup & CI quality gates (batch 9-C) | **Delivered 2026-12-18** | Legacy identifiers 0 in code/config (two documented D1 names), CI gates E2E + perf + INP on every push |
 | 6 | P1 | Markdown that cannot lie, a table a phone can read, checks that leave no trace (batch 9-D) | **Delivered 2026-12-18** | A write answers `warnings` for an unclosed fence / a wrong cell count / a dangling `[[link]]`; a 103-row table keeps its header at 390px; a live check leaves no note on the feed; `npm run test:workerd` green |
-| 7 | P0 | The table, the photo and the folder tree the reader actually sees (batch 10) | **Delivered 2026-12-18** | No table scrolls inside the page; a Korean word is never cut in a cell; `<br>` in a cell is a break; a `CORP: same-origin` picture displays; Ctrl+V in a comment posts its photo; the folder tree draws its own lines |
+| 7 | P0 | The table, the photo and the folder tree the reader actually sees (batch 10) | **Delivered 2026-12-18** | No table scrolls inside the page; a Korean word is never cut in a cell; `<br>` in a cell is a break; a `CORP: same-origin` picture displays; Ctrl+V in a comment posts its photo; the folder tree draws its own lines; a column or row boundary can be dragged and is remembered per note (10-D) |
 
 ---
 
@@ -558,6 +558,48 @@ and holds that placement (4 tests). Commits `0f7ef8c` (the change) and `add46ad`
 version `9263cbb9-d331-443d-942d-9f0bbf3011e7`, `build_sha` **0f7ef8c**, `deployed_at`
 `2026-12-17T20:24:14.913Z`; `npm test` **414/414** (410 before + 4 new), `npm run typecheck` clean on
 both programs, `npm run build` green, `npm run check:contrast` **63 PASS / 0 FAIL**.
+
+**10-D (2026-12-18) — a boundary the reader can drag.** Phase 7 gave the table a phone-readable
+shape, but the shape was still the author's: the auction sheet stayed 1,100 px wide on a 390 px
+screen and a four-column spec table stretched to fill a 1,280 px column. `ResizableTable`
+(`web/src/components/ResizableTable.tsx`) now draws the same cells with a handle on every header
+edge and every row's bottom edge — one `PointerEvent` path for mouse, pen and thumb, `touch-action:
+none` so a drag never scrolls the page — and `useTableSize` (`web/src/hooks/useTableSize.ts`) keeps
+the result in `localStorage` under `sn2.tableSizes`, keyed by the note id and the table's ordinal
+(`h<hash>` of the body where a surface has no id, such as the composer preview). A double click or
+← → / ↑ ↓ on a focused handle puts that one boundary back to the width the table gives itself; a
+full store keeps its newest 120 tables.
+
+The reader's shape is *additive*: the first render is still the author's table (auto layout,
+`w-full`), measured in a layout effect so a stored shape is applied before the first paint. Only the
+dragged column becomes explicit, so putting it back drops the whole entry — the table returns to
+`w-full` rather than staying pinned. Clamps are 56 px (104 px for the first column, matching the
+`min-w-[6.5rem]` the renderer already sets) and 24 px per row, applied on read as well as on write.
+
+A real browser caught what jsdom could not: the first build put `overflow-hidden` on the `th` for the
+fixed layout's clipped header text, and that also clipped the handle hanging over its right edge —
+after one drag the handle was gone and a double click could no longer reset it. The clipping now sits
+on an inner `span`, and `tests/qa-batch10-table-resize.test.tsx` (11 tests) holds both the behaviour
+(pointer drag, touch-sized drag, reload, reset, keyboard nudge, per-table isolation) and that
+structure.
+
+Measured on the deployed worker (`build_sha` **cc197da**, `deployed_at`
+`2026-12-17T20:50:19.048Z`, staging version `3975b635-203f-4c80-8c6a-489020d9db65`) in a real
+Chromium: at 1280×800 the third column went **223 → 293 px** (+70) and the third row **33 → 67 px**
+(+34), both intact after a reload, and a double click returned the column to **223 px**; at 390×844 a
+dispatchTouchEvent drag took the second column **94 → 140 px** (+46) — `localStorage` held one 93-byte
+entry naming that note. `npm test` **425/425** (414 before + 11 new), `npm run typecheck` clean on
+both programs, `npm run build` green, `npm run e2e` **10/10**, `npm run perf:gate` **6/6** (initial
+JS+CSS 573 KB of the 605 KB budget).
+
+**Still open — attachments.** `POST /api/v1/files` answers `501 ERR|blob_not_configured` and
+`/api/v1/health` reports `blob_enabled: false`: the binding is wired (`env.BUCKET` → `R2BlobAdapter`)
+but the Cloudflare account has no R2 subscription. `wrangler r2 bucket list` and
+`wrangler r2 bucket create` both fail with `code: 10042` ("Please enable R2 through the Cloudflare
+Dashboard"), and activation is a dashboard checkout — terms plus a payment method, the free 10 GB
+tier included — that the API cannot perform. The step that follows a human's approval is one line in
+`wrangler.staging.jsonc` (`r2_buckets: [{ binding: "BUCKET", bucket_name: "braidlog-staging-attachments" }]`)
+plus an upload → read → delete run against the deployed worker.
 
 ---
 
