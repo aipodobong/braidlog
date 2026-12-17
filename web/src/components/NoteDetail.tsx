@@ -15,7 +15,7 @@ import type {
   RefObject,
   SetStateAction,
 } from "react";
-import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { startTransition, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { Archive, Check, ChevronDown, Code2, Copy, Folder, History, Pencil, Pin, Share2, Sparkles, Trash2 } from "lucide-react";
 import { createTranslator } from "../i18n";
 import type { Locale } from "../i18n";
@@ -28,6 +28,7 @@ import { lineDiff } from "../lib/diff";
 import type { EditorKind } from "../lib/editor";
 import { MarkdownView } from "../lib/markdown";
 import { MarkdownToolbar, type ToolbarAction } from "../lib/markdown-toolbar";
+import { yieldToMain } from "../lib/schedule";
 import type { CommentRow, MemoDetail, ViewScope } from "../types";
 import { CommentsSection } from "./CommentsSection";
 
@@ -399,6 +400,36 @@ export function NoteDetail({
   useEffect(() => {
     setInsightExpanded(true);
   }, [detail.id, insightUpdatedAt]);
+
+  // The body is drawn one task after the pane's own paint.
+  //
+  // Opening a note used to parse and draw its whole markdown inside the click that asked for it:
+  // the cost grew with the note (1.5 s for a 2 KB note, 4.3 s for 9.6 KB at CPU 4x), and the
+  // press stayed "open" for all of it. The header, the title and the skeleton are what the reader
+  // needs in the first frame; the body follows as soon as that frame has been shown, which ends
+  // the interaction at the paint instead of at the end of the parse.
+  //
+  // The key is the note *and* its version and length: an edit that comes back in the same note
+  // must be drawn again, and a note left for another note must not show the old body for a frame.
+  const bodyKey = detailBodyPending
+    ? ""
+    : `${detail.id}#${detail.version}#${(detail.content_md ?? "").length}`;
+  const [paintedBodyKey, setPaintedBodyKey] = useState("");
+  useEffect(() => {
+    if (!bodyKey) {
+      setPaintedBodyKey("");
+      return;
+    }
+    let cancelled = false;
+    void yieldToMain().then(() => {
+      if (cancelled) return;
+      startTransition(() => setPaintedBodyKey(bodyKey));
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [bodyKey]);
+  const bodyReady = bodyKey !== "" && paintedBodyKey === bodyKey;
   // A read-only account (the demo, or a read token) sees the note and no write affordances.
   const writeLocked = demoMode || readOnly;
   return (
@@ -877,10 +908,11 @@ export function NoteDetail({
                       </div>
                     </div>
                   </div>
-                ) : detailBodyPending ? (
+                ) : detailBodyPending || !bodyReady ? (
                   // The note is already open (title, author, folder, version at 0ms); only its text
-                  // is on the way. Show what the list knew — title and L0 summary — over a quiet
-                  // skeleton, so nothing on this screen looks like a "loading page".
+                  // is on the way — or it has arrived and is about to be drawn in the next task.
+                  // Show what the list knew — title and L0 summary — over a quiet skeleton, so
+                  // nothing on this screen looks like a "loading page".
                   <div ref={detailContentRef} aria-busy="true" aria-live="polite">
                     <h1 className="mt-1 text-xl font-bold">{detail.title}</h1>
                     {detailPreview?.summary ? (

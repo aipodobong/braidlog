@@ -7,7 +7,7 @@
  * `hooks/useNoteCache`, and the pure helpers under `lib/` and `types.ts`.
  */
 
-import { lazy, Suspense, useEffect } from "react";
+import { lazy, Suspense, useEffect, useRef, useSyncExternalStore } from "react";
 import { ArrowLeft, Home, LayoutGrid, Menu, Palette, Search } from "lucide-react";
 import { roleLabel } from "./lib/note-utils";
 import { warmAppChunks, warmOnFirstInteraction } from "./lib/prefetch-chunks";
@@ -35,6 +35,26 @@ const StatsView = lazy(() => import("./components/StatsView").then((m) => ({ def
 const AvatarSettingsModal = lazy(() =>
   import("./components/AvatarSettingsModal").then((m) => ({ default: m.AvatarSettingsModal })),
 );
+
+/**
+ * True from `min-width: 768px` up — the width at which the sidebar is a column of its own.
+ *
+ * The desktop sidebar used to be rendered on a phone too and hidden by CSS: at 390px the first
+ * paint built every folder row, every tag chip and the account menu to draw none of them (the
+ * report's 4.0 s cold first card). A phone gets the drawer instead, which is mounted when it opens.
+ */
+function useIsWide(query = "(min-width: 768px)"): boolean {
+  const subscribe = (onChange: () => void) => {
+    const mql = window.matchMedia(query);
+    mql.addEventListener("change", onChange);
+    return () => mql.removeEventListener("change", onChange);
+  };
+  return useSyncExternalStore(
+    subscribe,
+    () => window.matchMedia(query).matches,
+    () => false,
+  );
+}
 
 function PaneSkeleton({ label }: { label: string }) {
   return (
@@ -73,6 +93,7 @@ function GraphSkeleton({ label }: { label: string }) {
 
 export function App() {
   const sidebar = useSidebarWidth();
+  const wide = useIsWide();
   const { locale, setLocale, t, theme, setTheme, themeMenuOpen, setThemeMenuOpen, accountMenuOpen,
     setAccountMenuOpen, accountSub, setAccountSub, token, pwOpen, setPwOpen, pwCurrent, setPwCurrent, pwNext,
     setPwNext, pwConfirm, setPwConfirm, pwBusy, pwMsg, setPwMsg, dragMemoId, setDragMemoId, dropFolder,
@@ -113,6 +134,15 @@ export function App() {
     const stop = warmOnFirstInteraction();
     return stop;
   }, []);
+
+  // Which screen owns the column, and whether the list has ever been one of them.
+  const feedVisible =
+    !viewerTestRoute && !statsOpen && !selectedId && scope !== "graph" && scope !== "activity";
+  // A ref, not state: the render that first shows the feed draws it anyway, and a note opening
+  // must not pay for a second render just to learn that the feed stays mounted.
+  const feedMountedRef = useRef(false);
+  if (feedVisible) feedMountedRef.current = true;
+  const feedMounted = feedMountedRef.current;
 
   // Closing the mobile drawer also folds the account menu inside it: reopening the drawer used to
   // show the menu still expanded over the note the reader had just picked.
@@ -168,109 +198,112 @@ export function App() {
         className="hidden"
         onChange={(e) => void handleEditorFile(e.target.files)}
       />
-      {/* Desktop Sidebar — its right edge is a drag handle, and the width is remembered. */}
-      <aside
-        id="sn2-sidebar"
-        className="relative hidden shrink-0 flex-col border-r p-3 md:flex"
-        style={{ backgroundColor: "var(--sidebar)", borderColor: "var(--border)", width: sidebar.width }}
-      >
-        <Sidebar
-          t={t}
-          locale={locale}
-          setLocale={setLocale}
-          theme={theme}
-          setTheme={setTheme}
-          accountMenuOpen={accountMenuOpen}
-          setAccountMenuOpen={setAccountMenuOpen}
-          accountSub={accountSub}
-          setAccountSub={setAccountSub}
-          myName={myName}
-          myActorId={myActorId}
-          myRole={myRole}
-          signOut={signOut}
-          setPwOpen={setPwOpen}
-          setPwMsg={setPwMsg}
-          setPwCurrent={setPwCurrent}
-          setPwNext={setPwNext}
-          setPwConfirm={setPwConfirm}
-          openAvatars={() => setAvatarsOpen(true)}
-          openInvite={openInvite}
-          openTrash={openTrash}
-          exportObsidian={exportObsidian}
-          setImportOpen={setImportOpen}
-          workspaceTotal={workspaceTotal}
-          totalNotes={totalNotes}
-          summaryNotes={summaryLoaded ? (summary?.notes ?? null) : null}
-          agentCount={agentCount}
-          humanCount={humanCount}
-          tagsKnown={summaryLoaded || tagsLoaded}
-          allTags={allTags}
-          tagCounts={tagCounts}
-          scope={scope}
-          selectedId={selectedId}
-          closeDetail={closeDetail}
-          setSearch={setSearch}
-          setSearchText={setSearchText}
-          setTagFilter={setTagFilter}
-          setFolderFilter={setFolderFilter}
-          setActorFilter={setActorFilter}
-          setScope={setScope}
-          loadList={loadList}
-          applyScope={applyScope}
-          openStats={openStats}
-          goHome={goHome}
-          openViewerTest={openViewerTest}
-          setStatsOpen={setStatsOpen}
-          statsOpen={statsOpen}
-          folders={folders}
-          foldersLoaded={foldersLoaded}
-          folderPaths={folderPaths}
-          folderFilter={folderFilter}
-          selectFolder={selectFolder}
-          collapsedFolders={collapsedFolders}
-          toggleFolderCollapse={toggleFolderCollapse}
-          dropTargetProps={dropTargetProps}
-          dropFolder={dropFolder}
-          dragMemoId={dragMemoId}
-          readOnly={readOnly}
-          folderActions={readOnly ? undefined : folderActions}
-          hideEmptyUncategorized={hideEmptyUncategorized}
-          onToggleHideEmptyUncategorized={toggleHideEmptyUncategorized}
-          actorOptions={actorOptions}
-          actorFilter={actorFilter}
-          selectActor={selectActor}
-          tagFilter={tagFilter}
-          toggleTag={toggleTag}
-          trashDropProps={trashDropProps}
-          dropTrash={dropTrash}
-        />
-        {/* Drag handle: 12px of grab area on the border, invisible until you reach for it. */}
-        <div
-          role="separator"
-          aria-orientation="vertical"
-          aria-label={t("sidebar.resize")}
-          aria-valuemin={SIDEBAR_MIN}
-          aria-valuemax={SIDEBAR_MAX}
-          aria-valuenow={sidebar.width}
-          tabIndex={0}
-          title={t("sidebar.resize")}
-          onPointerDown={sidebar.startResize}
-          onDoubleClick={sidebar.reset}
-          onKeyDown={(e) => {
-            if (e.key !== "ArrowLeft" && e.key !== "ArrowRight") return;
-            e.preventDefault();
-            sidebar.nudge(e.key === "ArrowLeft" ? -8 : 8);
-          }}
-          className="group absolute -right-1.5 top-0 z-20 hidden h-full w-3 cursor-col-resize touch-none md:block"
+      {/* Desktop Sidebar — its right edge is a drag handle, and the width is remembered. It is
+          not mounted on a phone at all: hidden markup is still markup the first paint pays for. */}
+      {wide && (
+        <aside
+          id="sn2-sidebar"
+          className="relative hidden shrink-0 flex-col border-r p-3 md:flex"
+          style={{ backgroundColor: "var(--sidebar)", borderColor: "var(--border)", width: sidebar.width }}
         >
-          <span
-            aria-hidden="true"
-            className={`absolute left-1/2 top-1/2 h-8 w-0.5 -translate-x-1/2 -translate-y-1/2 rounded-full transition-colors ${
-              sidebar.resizing ? "bg-[var(--accent)]" : "bg-transparent group-hover:bg-[var(--border)] group-focus-visible:bg-[var(--accent)]"
-            }`}
+          <Sidebar
+            t={t}
+            locale={locale}
+            setLocale={setLocale}
+            theme={theme}
+            setTheme={setTheme}
+            accountMenuOpen={accountMenuOpen}
+            setAccountMenuOpen={setAccountMenuOpen}
+            accountSub={accountSub}
+            setAccountSub={setAccountSub}
+            myName={myName}
+            myActorId={myActorId}
+            myRole={myRole}
+            signOut={signOut}
+            setPwOpen={setPwOpen}
+            setPwMsg={setPwMsg}
+            setPwCurrent={setPwCurrent}
+            setPwNext={setPwNext}
+            setPwConfirm={setPwConfirm}
+            openAvatars={() => setAvatarsOpen(true)}
+            openInvite={openInvite}
+            openTrash={openTrash}
+            exportObsidian={exportObsidian}
+            setImportOpen={setImportOpen}
+            workspaceTotal={workspaceTotal}
+            totalNotes={totalNotes}
+            summaryNotes={summaryLoaded ? (summary?.notes ?? null) : null}
+            agentCount={agentCount}
+            humanCount={humanCount}
+            tagsKnown={summaryLoaded || tagsLoaded}
+            allTags={allTags}
+            tagCounts={tagCounts}
+            scope={scope}
+            selectedId={selectedId}
+            closeDetail={closeDetail}
+            setSearch={setSearch}
+            setSearchText={setSearchText}
+            setTagFilter={setTagFilter}
+            setFolderFilter={setFolderFilter}
+            setActorFilter={setActorFilter}
+            setScope={setScope}
+            loadList={loadList}
+            applyScope={applyScope}
+            openStats={openStats}
+            goHome={goHome}
+            openViewerTest={openViewerTest}
+            setStatsOpen={setStatsOpen}
+            statsOpen={statsOpen}
+            folders={folders}
+            foldersLoaded={foldersLoaded}
+            folderPaths={folderPaths}
+            folderFilter={folderFilter}
+            selectFolder={selectFolder}
+            collapsedFolders={collapsedFolders}
+            toggleFolderCollapse={toggleFolderCollapse}
+            dropTargetProps={dropTargetProps}
+            dropFolder={dropFolder}
+            dragMemoId={dragMemoId}
+            readOnly={readOnly}
+            folderActions={readOnly ? undefined : folderActions}
+            hideEmptyUncategorized={hideEmptyUncategorized}
+            onToggleHideEmptyUncategorized={toggleHideEmptyUncategorized}
+            actorOptions={actorOptions}
+            actorFilter={actorFilter}
+            selectActor={selectActor}
+            tagFilter={tagFilter}
+            toggleTag={toggleTag}
+            trashDropProps={trashDropProps}
+            dropTrash={dropTrash}
           />
-        </div>
-      </aside>
+          {/* Drag handle: 12px of grab area on the border, invisible until you reach for it. */}
+          <div
+            role="separator"
+            aria-orientation="vertical"
+            aria-label={t("sidebar.resize")}
+            aria-valuemin={SIDEBAR_MIN}
+            aria-valuemax={SIDEBAR_MAX}
+            aria-valuenow={sidebar.width}
+            tabIndex={0}
+            title={t("sidebar.resize")}
+            onPointerDown={sidebar.startResize}
+            onDoubleClick={sidebar.reset}
+            onKeyDown={(e) => {
+              if (e.key !== "ArrowLeft" && e.key !== "ArrowRight") return;
+              e.preventDefault();
+              sidebar.nudge(e.key === "ArrowLeft" ? -8 : 8);
+            }}
+            className="group absolute -right-1.5 top-0 z-20 hidden h-full w-3 cursor-col-resize touch-none md:block"
+          >
+            <span
+              aria-hidden="true"
+              className={`absolute left-1/2 top-1/2 h-8 w-0.5 -translate-x-1/2 -translate-y-1/2 rounded-full transition-colors ${
+                sidebar.resizing ? "bg-[var(--accent)]" : "bg-transparent group-hover:bg-[var(--border)] group-focus-visible:bg-[var(--accent)]"
+              }`}
+            />
+          </div>
+        </aside>
+      )}
 
       {/* Mobile Drawer (left swipe + outside tap, zero flash) */}
       {drawerOpen && (
@@ -519,6 +552,81 @@ export function App() {
 
         {/* Edge to edge on a phone (the memo fills the screen), a comfortable gutter from `sm` up. */}
         <main ref={mainRef} className="min-h-0 flex-1 overflow-y-auto px-0 py-3 pb-[calc(0.75rem+env(safe-area-inset-bottom,0px))] sm:px-6 sm:py-5 sm:pb-[calc(1.25rem+env(safe-area-inset-bottom,0px))]">
+          {/* The list is kept mounted while a note is open (and behind the graph, the stats and
+              the activity screen once it has been shown). Coming back to it used to rebuild the
+              whole feed — cards, composer, window measurement — before the reader saw their list
+              again (Batch 8-C: 뒤로 2.7–3.6 s at CPU 4x). Its own paint is skipped while it is
+              hidden, and its window stays where it was. */}
+          {feedMounted ? (
+            <div style={{ display: feedVisible ? undefined : "none" }}>
+              <NoteFeed
+                t={t}
+                locale={locale}
+                searchOpen={searchOpen}
+                setSearchOpen={setSearchOpen}
+                searchText={searchText}
+                setSearchText={setSearchText}
+                search={search}
+                typingSearch={searchOpen && searchText.trim() !== search}
+                scrollRef={mainRef}
+                applySearch={applySearch}
+                clearSearch={clearSearch}
+                searchRef={searchRef}
+                tagFilter={tagFilter}
+                setTagFilter={setTagFilter}
+                folderFilter={folderFilter}
+                selectFolder={selectFolder}
+                actorFilter={actorFilter}
+                selectActor={selectActor}
+                scope={scope}
+                applyScope={applyScope}
+                visibleItems={visibleItems}
+                totalNotes={totalNotes}
+                viewMode={viewMode}
+                setViewMode={setViewMode}
+                sortOrder={sortOrder}
+                changeSort={changeSort}
+                listError={listError}
+                listLoading={listLoading}
+                items={items}
+                loadList={loadList}
+                nextCursor={nextCursor}
+                loadingMore={loadingMore}
+                loadMore={loadMore}
+                draftRef={draftRef}
+                composerFolder={composerFolder}
+                setComposerFolder={setComposerFolder}
+                folderPaths={folderPaths}
+                composerTab={composerTab}
+                setComposerTab={setComposerTab}
+                composerFull={composerFull}
+                setComposerFull={setComposerFull}
+                keepOriginal={keepOriginal}
+                setKeepOriginal={setKeepOriginal}
+                uploading={uploading}
+                demoMode={demoMode}
+                readOnly={readOnly}
+                blobEnabled={blobEnabled}
+                submitting={submitting}
+                handleCreate={handleCreate}
+                handleEditorPaste={handleEditorPaste}
+                handleEditorDrop={handleEditorDrop}
+                runToolbarAction={runToolbarAction}
+                pickEditorFile={pickEditorFile}
+                dragMemoId={dragMemoId}
+                setDragMemoId={setDragMemoId}
+                setDropFolder={setDropFolder}
+                setDropTrash={setDropTrash}
+                dropNote={dropNote}
+                openDetail={openDetail}
+                openDetailForEdit={openDetailForEdit}
+                prefetchDetail={prefetchDetail}
+                handleWikiClick={handleWikiClick}
+                setLightbox={setLightbox}
+              />
+            </div>
+          ) : null}
+
           {viewerTestRoute ? (
             <ErrorBoundary t={t}>
             <Suspense fallback={<p className="text-xs" style={{ color: "var(--muted)" }}>{t("common.loadingMore")}</p>}>
@@ -608,73 +716,7 @@ export function App() {
               loadActivity={loadActivity}
               openDetail={openDetail}
             />
-          ) : !selectedId ? (
-            <NoteFeed
-              t={t}
-              locale={locale}
-              searchOpen={searchOpen}
-              setSearchOpen={setSearchOpen}
-              searchText={searchText}
-              setSearchText={setSearchText}
-              search={search}
-              typingSearch={searchOpen && searchText.trim() !== search}
-              scrollRef={mainRef}
-              applySearch={applySearch}
-              clearSearch={clearSearch}
-              searchRef={searchRef}
-              tagFilter={tagFilter}
-              setTagFilter={setTagFilter}
-              folderFilter={folderFilter}
-              selectFolder={selectFolder}
-              actorFilter={actorFilter}
-              selectActor={selectActor}
-              scope={scope}
-              applyScope={applyScope}
-              visibleItems={visibleItems}
-              totalNotes={totalNotes}
-              viewMode={viewMode}
-              setViewMode={setViewMode}
-              sortOrder={sortOrder}
-              changeSort={changeSort}
-              listError={listError}
-              listLoading={listLoading}
-              items={items}
-              loadList={loadList}
-              nextCursor={nextCursor}
-              loadingMore={loadingMore}
-              loadMore={loadMore}
-              draftRef={draftRef}
-              composerFolder={composerFolder}
-              setComposerFolder={setComposerFolder}
-              folderPaths={folderPaths}
-              composerTab={composerTab}
-              setComposerTab={setComposerTab}
-              composerFull={composerFull}
-              setComposerFull={setComposerFull}
-              keepOriginal={keepOriginal}
-              setKeepOriginal={setKeepOriginal}
-              uploading={uploading}
-              demoMode={demoMode}
-              readOnly={readOnly}
-              blobEnabled={blobEnabled}
-              submitting={submitting}
-              handleCreate={handleCreate}
-              handleEditorPaste={handleEditorPaste}
-              handleEditorDrop={handleEditorDrop}
-              runToolbarAction={runToolbarAction}
-              pickEditorFile={pickEditorFile}
-              dragMemoId={dragMemoId}
-              setDragMemoId={setDragMemoId}
-              setDropFolder={setDropFolder}
-              setDropTrash={setDropTrash}
-              dropNote={dropNote}
-              openDetail={openDetail}
-              openDetailForEdit={openDetailForEdit}
-              prefetchDetail={prefetchDetail}
-              handleWikiClick={handleWikiClick}
-              setLightbox={setLightbox}
-            />
-          ) : detail ? (
+          ) : !selectedId ? null : detail ? (
             <ErrorBoundary t={t}>
             <Suspense fallback={<PaneSkeleton label={t("note.loading")} />}>
               <NoteDetail

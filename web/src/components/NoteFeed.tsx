@@ -18,6 +18,7 @@ import { NoteDragGrip } from "../lib/note-drag";
 import type { NoteDropTarget } from "../lib/note-drag";
 import type { EditorKind } from "../lib/editor";
 import { NoteComposer } from "./NoteComposer";
+import { SearchInput } from "./SearchInput";
 import type { ClipboardEvent as ReactClipboardEvent, DragEvent as ReactDragEvent } from "react";
 import type { ToolbarAction } from "../lib/markdown-toolbar";
 import { formatStamp, stripWikiMarks, tagsOf } from "../lib/note-utils";
@@ -520,9 +521,16 @@ export function NoteFeed({
   // blank placeholders at 80 notes). The list now renders the rows around the viewport plus a few
   // rows of overscan, with spacers above and below carrying the rest of the height, so every card
   // that exists is painted. Below the threshold nothing changes: the whole list is the window.
+  // A first page is at most one API page (40 rows), and windowing it meant a measure pass, a
+  // second render and a forced layout on the screen the reader is waiting for — slower than just
+  // drawing the 40 rows. The window starts paying at 60, as Batch 8-B had it.
   const WAIT_WINDOW_AT = 60;
   const OVERSCAN_ROWS = 6;
   const ESTIMATED_ROW_PX = 136;
+  // A window that has not been measured yet has no range. The first paint then draws the head of
+  // the list and a spacer carrying the rest, instead of every card — the render that answers
+  // "더 불러오기" put all 73 rows into one commit, and the measurement follows in that same commit.
+  const INITIAL_ROWS = 14;
   const listRef = useRef<HTMLDivElement | null>(null);
   const heightsRef = useRef(new Map<string, number>());
   const [windowRange, setWindowRange] = useState<{ start: number; end: number; top: number; bottom: number } | null>(null);
@@ -532,6 +540,10 @@ export function NoteFeed({
     const scroller = scrollRef?.current;
     const list = listRef.current;
     if (!scroller || !list) return;
+    // A feed kept mounted behind an open note is `display: none`: it has no box, and a window
+    // computed from zeroed rectangles would unmount the very cards that were kept alive for the
+    // way back. The first render after it is shown again measures it properly.
+    if (list.offsetParent === null) return;
     const listTop =
       list.getBoundingClientRect().top - scroller.getBoundingClientRect().top + scroller.scrollTop;
     const viewTop = Math.max(0, scroller.scrollTop - listTop);
@@ -585,6 +597,8 @@ export function NoteFeed({
       if (windowRange !== null) setWindowRange(null);
       return;
     }
+    // Hidden behind a note: nothing to measure, and the window it already has stays.
+    if (listRef.current && listRef.current.offsetParent === null) return;
     measureWindow();
     const list = listRef.current;
     if (!list) return;
@@ -612,17 +626,15 @@ export function NoteFeed({
                   style={{ borderColor: search ? "var(--accent)" : undefined }}
                 >
                   <Search className="size-4 shrink-0" style={{ color: "var(--muted)" }} />
-                  <input
-                    ref={searchRef}
+                  <SearchInput
                     value={searchText}
-                    onChange={(e) => setSearchText(e.target.value)}
-                    onKeyDown={(e) => {
-                      if (e.key === "Enter") applySearch(searchText.trim());
-                      if (e.key === "Escape") {
-                        setSearchOpen(false);
-                        clearSearch();
-                      }
+                    onCommit={setSearchText}
+                    onSubmit={(q) => applySearch(q.trim())}
+                    onEscape={() => {
+                      setSearchOpen(false);
+                      clearSearch();
                     }}
+                    inputRef={searchRef}
                     placeholder={t("search.placeholder")}
                     className="h-full min-w-0 flex-1 rounded bg-transparent text-[13px] outline-none focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)]"
                   />
@@ -882,7 +894,7 @@ export function NoteFeed({
                   {windowed && windowRange && windowRange.top > 0 ? (
                     <div aria-hidden="true" style={{ height: windowRange.top }} />
                   ) : null}
-                  {(windowed && windowRange ? visibleItems.slice(windowRange.start, windowRange.end) : visibleItems).map(
+                  {(windowed && windowRange ? visibleItems.slice(windowRange.start, windowRange.end) : windowed ? visibleItems.slice(0, INITIAL_ROWS) : visibleItems).map(
                     (item, index) => (
                       <NoteCard
                         key={item.id}
@@ -900,6 +912,12 @@ export function NoteFeed({
                   )}
                   {windowed && windowRange && windowRange.bottom > 0 ? (
                     <div aria-hidden="true" style={{ height: windowRange.bottom }} />
+                  ) : null}
+                  {windowed && !windowRange && visibleItems.length > INITIAL_ROWS ? (
+                    <div
+                      aria-hidden="true"
+                      style={{ height: (visibleItems.length - INITIAL_ROWS) * ESTIMATED_ROW_PX }}
+                    />
                   ) : null}
                 </div>
                 {nextCursor && (
