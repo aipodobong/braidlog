@@ -207,8 +207,10 @@ const NoteCard = memo(function NoteCard({
     className="stitch-card sn2-card flex cursor-pointer flex-col p-3.5 hover:opacity-90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)]"
     style={{
       opacity: dragging ? 0.5 : undefined,
-      contentVisibility: "auto",
-      containIntrinsicSize: "auto 120px",
+      // No `content-visibility: auto` here any more. It answered 750 cards by skipping the paint
+      // of the ones the browser had not reached, which is exactly what read as a blank card while
+      // a thumb flew past (the gate counted 29–30 empty placeholders at 80 notes). The feed now
+      // renders only the rows around the viewport, so every card that exists is painted.
       animation: `sn2-card-in 260ms cubic-bezier(0.22, 1, 0.36, 1) ${Math.min(delayIndex * 26, 180)}ms backwards`,
     }}
   >

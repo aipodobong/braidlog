@@ -31,7 +31,10 @@ describe("batch8 gate fixes", () => {
   it("shows search count once loading finishes instead of staying stuck on Searching", () => {
     const src = readFileSync(resolve(process.cwd(), "web/src/components/NoteFeed.tsx"), "utf8");
     expect(src).toContain("listLoading");
-    expect(src).toContain('contentVisibility: "auto"');
+    // 8-B replaced the paint-skipping `content-visibility` with real windowing: the blank
+    // placeholders the gate counted at 80 notes were cards the browser had not painted yet.
+    expect(src).toContain("ESTIMATED_ROW_PX");
+    expect(src).not.toContain("contentVisibility");
   });
 
   it("replaces window.confirm in purgeTrashed with inline confirmation", () => {
