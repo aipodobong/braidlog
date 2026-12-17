@@ -372,9 +372,26 @@ export function useNoteCache(token: string): NoteCache {
    */
   const warmTopNotes = (list: MemoSummary[]) => {
     clearWarmTimers();
-    warmTimersRef.current = list.slice(0, 5).map((row, i) =>
-      window.setTimeout(() => prefetchDetail(row.id), 140 + i * 160),
-    );
+    const top = list.slice(0, 5);
+    let fired = false;
+    const schedule = () => {
+      if (fired) return;
+      fired = true;
+      // Idle first, not at login. Five detail reads fired the moment the list landed competed with
+      // the folders, the tags and the summary for the same connection, on the screen the reader is
+      // trying to use. Waiting for an idle frame keeps the "tap opens at 0 ms" promise for a thumb
+      // that waits, and leaves the first screen its bandwidth.
+      warmTimersRef.current = top.map((row, i) =>
+        window.setTimeout(() => prefetchDetail(row.id), 140 + i * 160),
+      );
+    };
+    if (typeof window.requestIdleCallback === "function") {
+      window.requestIdleCallback(schedule, { timeout: 1200 });
+      // A browser that never goes idle still warms, once.
+      warmTimersRef.current = [window.setTimeout(schedule, 1500)];
+      return;
+    }
+    warmTimersRef.current = [window.setTimeout(schedule, 900)];
   };
 
   const clear = () => {
