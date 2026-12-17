@@ -87,13 +87,24 @@ export function createBraidlogApp(deps: AppDeps) {
     // execution context, so the write is awaited there — which is also what makes a local
     // `GET /agent/stats` answer with the request that was just served.
     let waited = false;
+    // The rollup is written when its bucket is due (ten minutes, or 500 rows), not once per
+    // request: forcing it here would put back exactly the row-per-call cost Phase 3 removed. A
+    // Node host has no `waitUntil` to hand the work to and owns its SQLite, so it flushes
+    // eagerly — that is also what makes a local `GET /agent/stats` exact.
+    let hasExecutionCtx = false;
+    try {
+      const exec = c.executionCtx;
+      hasExecutionCtx = Boolean(exec && typeof exec.waitUntil === "function");
+    } catch {
+      hasExecutionCtx = false;
+    }
     const tail = (async () => {
       await ensureOpsTables();
-      await flushTelemetry(true);
+      await flushTelemetry(!hasExecutionCtx);
     })().catch(() => undefined);
     try {
       const exec = c.executionCtx;
-      if (exec && typeof exec.waitUntil === "function") {
+      if (hasExecutionCtx && exec) {
         exec.waitUntil(tail);
         waited = true;
       }

@@ -91,6 +91,14 @@ describe("9-C · CI quality gates", () => {
     expect(gateText).toContain("390×844");
   });
 
+  it("a Worker request does not force the telemetry flush (that would be a row per call again)", () => {
+    const app = readFileSync("src/app.ts", "utf8");
+    expect(app).toContain("flushTelemetry(!hasExecutionCtx)");
+    expect(app).not.toContain("flushTelemetry(true)");
+    // The rollup writes when its bucket is due; the buffer is what makes /agent/stats exact.
+    expect(readFileSync("src/lib/agent-stats.ts", "utf8")).toContain("isDue()");
+  });
+
   it("the gate scripts are real scripts, not placeholders", () => {
     const pkg = JSON.parse(readFileSync("package.json", "utf8")) as { scripts: Record<string, string> };
     expect(pkg.scripts.e2e).toContain("scripts/e2e-suite.mjs");
