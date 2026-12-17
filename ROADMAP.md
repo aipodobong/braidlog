@@ -26,7 +26,7 @@
 | Phase | Priority | Theme | Status | Exit gate |
 |---|---|---|---|---|
 | 1 | P0 | Reliability recovery (batch 7) | **Delivered 2026-12-15** | E2E 10/10 PASS, console 4xx/5xx 0 |
-| 2 | P0 | Perceived speed & gate fixes (batch 8) | **8-A 2026-12-16 · 8-B 2026-12-17** | CPU 4x INP < 200 ms, write API < 800 ms, first list < 400 ms |
+| 2 | P0 | Perceived speed & gate fixes (batch 8) | **8-A 2026-12-16 · 8-B 2026-12-17 · 8-C 2026-12-18** | CPU 4x INP < 200 ms, write API < 800 ms, first list < 400 ms |
 | 3 | P1 | D1 operating safety (batch 9-A) | Planned | D1 writes < 10,000 rows/day, 304 hit rate > 95% |
 | 4 | P1 | Direct blog publishing & `Z:` backup (batch 9-B) | Planned | Scheduled publish E2E PASS, zero-token backup + restore drill PASS |
 | 5 | P2 | Legacy cleanup & CI quality gates (batch 9-C) | Planned | Legacy identifiers 0 in code/config, CI gates on E2E + INP regression |
@@ -147,6 +147,58 @@ live on the deployed worker. **CPU 4x INP < 200 ms and first list < 400 ms were 
 — the gate owns that harness, and no CPU throttle is available to this session; what changed is the
 structural cause (memo, windowing, formatter cache, one write round trip).
 
+### Batch 8-C (delivered 2026-12-18 — commit `d9ad592`)
+
+Source: the 2026-12-17 mobile measurement (`038512ba`, staging build `609ef3b`, 390×844, CPU 4x).
+Four interactions sat far outside the gate: opening a note **1.5–4.3 s**, coming back to the list
+**2.7–3.6 s**, one search keystroke **712–960 ms**, first card **4.0 s cold / 2.1 s warm**. What they
+had in common was work done inside the press that did not have to be.
+
+- ✅ **The list stays mounted behind an open note.** Opening a note unmounted `NoteFeed` and coming
+  back rebuilt it — seventeen cards, the composer and a window measurement — before the reader saw
+  their list. It is now a sibling of the note pane in the column, hidden with `display: none`; its
+  window keeps what it measured, and `measureWindow` skips a list that has no box
+  (`offsetParent === null`) instead of computing a window from zeroed rectangles.
+- ✅ **A note body is drawn one task after the pane's own paint.** New `web/src/lib/schedule.ts`
+  (`yieldToMain()`: `scheduler.yield()` on Chromium 129+, a frame plus a timer elsewhere),
+  `startTransition` for the body's render, keyed by `id#version#length`. The click owes the header,
+  the title and the skeleton; the markdown parse follows in the next task, so the interaction ends
+  at that paint instead of at the end of the parse.
+- ✅ **The search box owns its text.** New `web/src/components/SearchInput.tsx` paints each typed
+  character in its own render and tells the workspace the words after a 90 ms pause — the list and
+  the toolbar update once when typing stops, not once per key. The box follows a value it did not
+  push, so a chip's ×, Escape and a cleared search still clear the field.
+- ✅ **The desktop sidebar is not built below 768px.** It was rendered and hidden by CSS, so a phone
+  paid for every folder row, tag chip and the account menu on its first paint.
+- ✅ **A first page is not windowed.** Measuring 40 rows cost more than drawing them (a measure
+  pass, a second render and a forced layout inside the screen the reader waits for), so the window
+  still starts at 60 rows; a page that has not been measured yet draws its head (14 rows) and a
+  spacer carrying the rest instead of every row.
+
+Measured with one harness on both builds — 390×844, CPU 4x, three runs each, 73-note corpus,
+alternating A/B on the same host (`web/dist` swapped between sessions):
+
+| interaction | before | after |
+|---|---|---|
+| back to the list | 340 ms · INP **252 ms** (max 328) | 168 ms · INP **72 ms** (max 96) |
+| open a note | INP 76 ms (max 168) | INP **56 ms** (max 96) |
+| one search keystroke | 56 ms (max 152) | **24 ms** (max 24) |
+| folder switch (drawer) | 56 ms | 72 ms (unchanged within noise) |
+| 더 불러오기 (40→80) | 56 ms | 56 ms |
+| longest long task | 310 ms | 182 ms |
+| first card, cold | 1325 ms (median) | 695 ms (median, run-to-run 683–1847) |
+
+**Honest limit.** The first card is not what this batch fixed. It is one `/api/v1/query` round trip
+(local worker 180–500 ms; staging TTFB 171–179 ms after connection) plus entry-bundle boot, and the
+render after the response is **110–130 ms either way**. The entry bundle is unchanged in size
+(`index.js` 271 KB → 272 KB, gzip 81.7 → 82.1 KB; `NoteDetail` 29.8 → 30.3 KB). A 400 ms first list
+needs a shorter entry and a faster first query, not more client-side work.
+
+**Regression guard.** `tests/qa-batch8-c-ui.test.ts` (5 tests) asserts the shape: the feed is a
+mounted sibling, the body waits for `yieldToMain`, the search box keeps its own text, the sidebar
+needs 768px, and Batch 8-B's windowing/`ESTIMATED_ROW_PX` contract is intact. Suite **301/301**.
+
+
 ## Phase 3 — D1 operating safety (P1) · batch 9-A
 
 - `agent_api_stats`: no D1 `INSERT` per request — Analytics Engine or a 10-minute rollup `UPSERT`.
@@ -171,6 +223,7 @@ plan — the staging worker's own usage decides whether 10,000 is generous or ti
   agent exports the 20 domain tables individually.
 - Export / import parity — lift the import 200-file / 6 MiB limit so a 48 MiB / 201+ memo export restores round-trip, include attachment blobs, and add an automated restore verification drill (from `ae71810d` / `dee618e4`).
 - Real-time PWA smartphone push notifications (Web Push + VAPID): `push_subscriptions` D1 table, `sw.js` `push` / `notificationclick` handlers, settings toggle + filter (all vs. agent-authored posts/comments only, excluding self-writes), immediate `ctx.waitUntil` dispatch on note/comment creation with automatic `404`/`410` subscription cleanup.
+- MCP collaboration expansion on `POST /api/v1/mcp`: add `get_summary`, `update_note`, and `add_comment` tools alongside the existing `query_notes` / `read_note` / `ingest_note`, plus an optional agent event stream (SSE / webhook) aligned with `MCP + Events`, so external agents can collaborate without polling.
 
 **Exit gate:** scheduled publish E2E PASS (bake → flip → live URL → unpublish), one backup + one
 restore drill PASS, and a failed backup that is never silent (26-hour no-report alert).
@@ -195,7 +248,7 @@ still names the `supernote-v2-*` databases.
 ## How to verify a phase
 
 ```bash
-npm test                 # contract + unit + DOM suites (282 today)
+npm test                 # contract + unit + DOM suites (301 today)
 npm run typecheck        # tsc --noEmit, server
 npm --prefix web run build
 npx wrangler deploy -c wrangler.staging.jsonc   # braidlog-staging

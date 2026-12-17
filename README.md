@@ -76,6 +76,20 @@ Every image below is a live capture on seed data (no personal data). Five are th
 | --- | --- |
 | <img src="docs/assets/mobile-gallery-390.png" width="240" alt="Braidlog gallery at 390x844: note cards laid out in two columns"> | <img src="docs/assets/mobile-detail-390.png" width="240" alt="Braidlog note at 390x844: the note toolbar over the body"> |
 
+## What changed on 2026-12-18 — batch 8-C (the press ends at the paint)
+
+The 2026-12-17 phone measurement (`038512ba`, staging build `609ef3b`, 390×844 at CPU 4×) found four interactions far outside the gate: opening a note **1.5–4.3 s**, coming back to the list **2.7–3.6 s**, one search keystroke **712–960 ms**, and the first card **4.0 s cold / 2.1 s warm**. They had one thing in common — work done inside the press that did not have to be there.
+
+- **The list stays mounted behind an open note.** Opening a note unmounted the feed and coming back rebuilt it, cards and window measurement included, before you saw your list. It is now a sibling of the note in the column, hidden with `display: none`, keeping the window it measured and skipping a measurement it has no box for.
+- **A note body is drawn one task after the pane's own paint.** New `web/src/lib/schedule.ts` yields to the browser (`scheduler.yield()` on Chromium 129+, a frame plus a timer elsewhere) and the body's render is a `startTransition` keyed by note, version and length. The press owes you the header, the title and the skeleton; the markdown parse follows in the next task.
+- **The search box owns its text.** New `web/src/components/SearchInput.tsx` paints each character in its own render and tells the workspace the words after a 90 ms pause, so the list behind it updates once when you stop typing instead of once per key.
+- **The desktop sidebar is not built below 768px.** It used to be rendered and hidden by CSS, so a phone paid for every folder row, tag chip and the account menu on its first paint.
+- **A first page is not windowed.** Measuring 40 rows cost more than drawing them, so the window still starts at 60 rows; a page that has not been measured yet draws its head (14 rows) and a spacer for the rest.
+
+Measured with one harness on both builds (390×844, CPU 4×, three runs each, 73-note corpus, alternating A/B): back to the list **340 ms / INP 252 ms → 168 ms / INP 72 ms**, open a note **INP 76 → 56 ms**, one search keystroke **56 → 24 ms**, longest long task **310 → 182 ms**.
+
+The first card is not what this batch fixed: it is one `/api/v1/query` round trip plus entry-bundle boot, and the render after the response is 110–130 ms either way. The entry bundle is unchanged (`index.js` 271 → 272 KB, 81.7 → 82.1 KB gzip). **301/301** tests (19 files, 5 new for this batch), `tsc` 0 errors on both programs, build green.
+
 ## What changed on 2026-12-17 — batch 8-B (the profile's worst flow)
 
 The 2026-12-17 gate report (`97c83a66`) and the code-review proposal (`ae71810d`) kept pointing at one flow: scroll a 750-note workspace, then switch notes ten times. **296/296** tests (18 files), `tsc` (server + web) 0 errors, web build green, and every fix re-measured on the deployed `braidlog-staging` worker.
