@@ -605,6 +605,51 @@ describe("9-B · Web Push (VAPID + RFC 8291)", () => {
     expect(rows.length).toBe(1);
   });
 
+  it("accepts the nested and the flat subscription shapes, and the client sends the nested one", async () => {
+    const { app } = setup({ webPush: true });
+    const human = await signIn(app);
+    const p256dh = bytesToB64url(new Uint8Array(65).fill(4));
+    const auth = bytesToB64url(new Uint8Array(16).fill(7));
+
+    // The spec shape `PushSubscription.toJSON()` returns — what the app sends after batch 9-D.
+    const nested = await app.request("/api/v1/push/subscribe", {
+      method: "POST",
+      headers: human,
+      body: JSON.stringify({ endpoint: "https://push.example.com/nested", keys: { p256dh, auth }, filter: "all" }),
+    });
+    expect(nested.status).toBe(201);
+
+    // The flattened shape the 9-D build actually sent: a real phone's `켜기` press answered
+    // `400 ERR|invalid_push_keys` here, so the flat form has to keep working too.
+    const flat = await app.request("/api/v1/push/subscribe", {
+      method: "POST",
+      headers: human,
+      body: JSON.stringify({ endpoint: "https://push.example.com/flat", p256dh, auth, filter: "agents" }),
+    });
+    expect(flat.status).toBe(201);
+    const flatBody = (await flat.json()) as { filter: string };
+    expect(flatBody.filter).toBe("agents");
+
+    const settings = (await (await app.request("/api/v1/push/settings", { headers: human })).json()) as {
+      subscriptions: Array<{ filter: string; enabled: boolean }>;
+    };
+    expect(settings.subscriptions.length).toBe(2);
+    expect(settings.subscriptions.every((row) => row.enabled)).toBe(true);
+
+    // A flat payload with one key missing is still refused rather than stored half-empty.
+    const halfFlat = await app.request("/api/v1/push/subscribe", {
+      method: "POST",
+      headers: human,
+      body: JSON.stringify({ endpoint: "https://push.example.com/half", p256dh }),
+    });
+    expect(halfFlat.status).toBe(400);
+
+    // The client side of the same bug: the hook must post the keys inside `keys`.
+    const hook = readFileSync(resolve(__dirname, "../web/src/hooks/usePushSettings.ts"), "utf8");
+    expect(hook).toContain("keys: { p256dh: payload.p256dh, auth: payload.auth }");
+    expect(hook).not.toContain("JSON.stringify({ ...payload, filter })");
+  });
+
   it("refuses a subscription that is not an https endpoint or has broken keys", async () => {
     const { app } = setup({ webPush: true });
     const human = await signIn(app);

@@ -77,12 +77,24 @@ export function registerPushRoutes(app: App, prefix: ApiPrefix, ctx: AppContext)
     await ensureOpsTables();
     if (!deps.webPush) return c.json({ ok: false, error: "ERR|push_not_configured" }, 503);
     const body = (await readJsonBody(c, 16 * 1024)).value as
-      | { endpoint?: unknown; keys?: unknown; filter?: unknown }
+      | { endpoint?: unknown; keys?: unknown; filter?: unknown; p256dh?: unknown; auth?: unknown }
       | null;
     const endpoint = typeof body?.endpoint === "string" ? body.endpoint.trim() : "";
     if (!isValidPushEndpoint(endpoint)) return c.json({ ok: false, error: "ERR|invalid_endpoint" }, 400);
-    const keys = (body?.keys ?? {}) as { p256dh?: unknown; auth?: unknown };
-    if (!isValidPushKey(keys.p256dh, "p256dh") || !isValidPushKey(keys.auth, "auth")) {
+    // Two shapes are accepted for the same subscription. `PushSubscription.toJSON()` gives
+    // `{ endpoint, keys: { p256dh, auth } }` — the shape this route has always documented — and
+    // the app's own client once flattened it to `{ endpoint, p256dh, auth }`, which answered
+    // `400 ERR|invalid_push_keys` on a real phone's `켜기` press (batch 9-D). The client sends the
+    // standard nested form now; the flat form is still read here so an older cached client build,
+    // or an agent posting either shape, subscribes instead of failing after the browser already
+    // minted the subscription.
+    const nested = (typeof body?.keys === "object" && body.keys !== null ? body.keys : {}) as {
+      p256dh?: unknown;
+      auth?: unknown;
+    };
+    const p256dh = nested.p256dh ?? body?.p256dh;
+    const authKey = nested.auth ?? body?.auth;
+    if (!isValidPushKey(p256dh, "p256dh") || !isValidPushKey(authKey, "auth")) {
       return c.json({ ok: false, error: "ERR|invalid_push_keys" }, 400);
     }
     const filter = body?.filter === undefined ? "all" : body.filter;
@@ -97,7 +109,7 @@ export function registerPushRoutes(app: App, prefix: ApiPrefix, ctx: AppContext)
        ON CONFLICT(endpoint) DO UPDATE SET
          owner = excluded.owner, p256dh = excluded.p256dh, auth = excluded.auth,
          filter = excluded.filter, enabled = 1, updated_at = excluded.updated_at`,
-      [crypto.randomUUID(), auth.agentId, endpoint, keys.p256dh as string, keys.auth as string, filter, now, now],
+      [crypto.randomUUID(), auth.agentId, endpoint, p256dh as string, authKey as string, filter, now, now],
     );
     return c.json({ ok: true, subscribed: true, filter, endpoint_hash: `…${endpoint.slice(-12)}` }, 201);
   });

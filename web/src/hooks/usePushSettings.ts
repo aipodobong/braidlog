@@ -150,10 +150,18 @@ export function usePushSettings(token: string, enabled = true): UsePushSettings 
         setError("unsupported");
         return;
       }
+      // The wire shape is the standard one (`PushSubscription.toJSON()`): the two keys belong
+      // inside `keys`. Sending them flattened at the top level once made a real phone's `켜기`
+      // press answer `400 ERR|invalid_push_keys` (batch 9-D); the server now reads both shapes,
+      // and this side stays on the spec shape so any other client's parser agrees.
       const res = await fetch("/api/v1/push/subscribe", {
         method: "POST",
         headers: authHeaders(true),
-        body: JSON.stringify({ ...payload, filter }),
+        body: JSON.stringify({
+          endpoint: payload.endpoint,
+          keys: { p256dh: payload.p256dh, auth: payload.auth },
+          filter,
+        }),
       });
       if (!res.ok) {
         const body = (await res.json().catch(() => null)) as { error?: string } | null;
