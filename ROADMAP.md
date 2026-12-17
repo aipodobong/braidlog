@@ -435,6 +435,20 @@ the Worker actually ships on does not.
 `npm run perf:gate` **6/6** (query p95 4 ms, write p95 5 ms, `/changes` and `/sync` `10/10 → 304`,
 initial JS+CSS 564 KB), `npm run test:workerd` **5/5**.
 
+**Deployed and measured on the live worker.** Commits `96db2f8` (push), `19f4292` (the batch),
+`39834c4` (build) → `origin/main`; CI, CodeQL and the secret scan **3/3 success**; staging version
+`ad89f54a-cdba-440f-87d6-a572684ef54b`, `build_sha` **19f4292**. Live: `POST /api/v1/lint` → `200`
+with `missing_wikilink` + `unclosed_code_fence` and the note total unchanged (81 → 81), `/llms.txt`
+names `/lint`, the deployed CSS asset carries `max-h-[70vh]`, `sticky` and `top-0`, and
+`GET /api/v1/push/settings` answers `configured: true`. The read-only probe passes **3/3** and
+leaves **0** notes on the feed.
+
+**One honest limitation.** The 390 px measurement was not taken as a screenshot: this machine has
+no Chromium shared libraries (`libnspr4`), so the browser cannot start here. The evidence is the
+deployed CSS asset carrying the rules and the component's own structure (`role="region"`,
+`sticky top-0`, an opaque header background); the INP gate in CI walks the same screen in a real
+Chromium at that viewport.
+
 ---
 
 ## How to verify a phase
