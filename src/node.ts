@@ -2,7 +2,7 @@ import { existsSync, readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { serve } from "@hono/node-server";
 import { serveStatic } from "@hono/node-server/serve-static";
-import { createSupernoteApp } from "./app.js";
+import { createBraidlogApp } from "./app.js";
 import { resolveBootstrapToken } from "./lib/bootstrap-token.js";
 import { LocalFsBlobAdapter } from "./storage/local-blob-adapter.js";
 import { NodeSqliteAdapter } from "./storage/sqlite-adapter.js";
@@ -31,8 +31,17 @@ const readToken = process.env.BOOTSTRAP_READ_TOKEN?.trim();
 if (readToken) bootstrapTokens[readToken] = { agentId: "demo-visitor", role: "read" };
 
 const dataDir = process.env.DATA_DIR ?? "./data";
-const app = createSupernoteApp({
+const app = createBraidlogApp({
   storage,
+  dailyWriteBudget: Number(process.env.D1_DAILY_WRITE_BUDGET ?? 0) || undefined,
+  webPush:
+    process.env.VAPID_PUBLIC_KEY && process.env.VAPID_PRIVATE_KEY
+      ? {
+          publicKey: process.env.VAPID_PUBLIC_KEY,
+          privateKey: process.env.VAPID_PRIVATE_KEY,
+          subject: process.env.VAPID_SUBJECT ?? "mailto:owner@example.com",
+        }
+      : undefined,
   blob: new LocalFsBlobAdapter(dataDir),
   bootstrapTokens: Object.keys(bootstrapTokens).length > 0 ? bootstrapTokens : undefined,
   buildSha: process.env.BUILD_SHA ?? "node-local",

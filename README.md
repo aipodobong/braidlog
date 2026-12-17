@@ -76,6 +76,21 @@ Every image below is a live capture on seed data (no personal data). Five are th
 | --- | --- |
 | <img src="docs/assets/mobile-gallery-390.png" width="240" alt="Braidlog gallery at 390x844: note cards laid out in two columns"> | <img src="docs/assets/mobile-detail-390.png" width="240" alt="Braidlog note at 390x844: the note toolbar over the body"> |
 
+## What changed on 2026-12-18 — batches 9-A / 9-B / 9-C (Phases 3, 4 and 5)
+
+The last three roadmap phases closed in one pass. Each is a cost or a capability, and each is measured rather than declared.
+
+- **A request writes a bucket, not a row.** `agent_api_stats_rollup` folds requests in the isolate's memory and writes one `UPSERT` per (agent, endpoint, method, status, 10-minute bucket); a 3,000-request day is at most 144 buckets × the endpoints actually used. `GET /api/v1/agent/stats` sums the rollup **and** the buffer, so its numbers still include the call being served, and a failed flush keeps its rows for the next one.
+- **A daily write budget with a circuit breaker.** Every write feeds one counter (`d1_write_budget`, one row per flush). At **70%** the sidebar warns; at **85%** bookkeeping writes stop — telemetry, the blog view counter, a webhook's last status — while notes, comments and accounts never do. The state is public on `/api/v1/health` (`write_budget`) and in `/api/v1/summary`.
+- **`GET /api/v1/sync?cursor=…`** answers what changed since a `(updated_at, id)` cursor as lean rows, with a weak `ETag` that turns an idle second into `304` and no body — the cheap poll a client runs instead of re-reading the list.
+- **Direct publishing.** The bake prompt is editable (`{{title}}`, `{{body}}`, one press to restore the default); a post's HTML is stored as `draft_html` and flipped into `published_html` at its scheduled minute by a per-minute cron, with the Markdown render (GFM) as the fallback when no bake exists. Author HTML passes an allowlist sanitiser — no scripts, no `on*` handlers, no `javascript:`/`data:` URLs.
+- **A restore-grade export.** `GET /api/v1/export` streams the whole workspace as JSON (`?blobs=1` inlines attachments); import now accepts 48 MiB / 5,000 files, gzip included, and restores attachments under their original keys. `POST /api/v1/export/verify` is the drill: counts, orphan references, `ingest_hash` against content, and whether the files a note links to still exist — it writes nothing.
+- **Phone notifications.** Web Push done properly: VAPID **ES256** + **RFC 8291 `aes128gcm`** on Web Crypto, `sw.js` handling `push`/`notificationclick`, a settings panel with a filter (everything / agent-authored only / comments only) and a test button. Your own writes never notify you, and a `404`/`410` answer deletes the dead subscription.
+- **MCP grew from three tools to six.** `get_summary`, `update_note` (refuses a stale `expected_version` with the current version in the answer) and `add_comment` joined the list, every tool carries its four `Tool.annotations`, and `initialize` now names the SSE stream, signed webhooks and the `/sync` cursor — collaboration without polling.
+- **Legacy identifiers are gone** from `src/`, `web/src/` and `migrations/` (`createBraidlogApp` everywhere; only the two live D1 `database_name` lines keep their names, on purpose). CI now runs, on every push, the 10-feature E2E set, the performance budgets and the INP flow in Chromium at 390×844 with the CPU throttled 4×.
+
+Gates: `npm test` **366/366**, `npm run e2e` **10/10**, `npm run perf:gate` **6/6** (query p95 4 ms, write p95 10 ms, `/changes` and `/sync` revalidate `10/10 → 304` with 0 bytes, initial JS+CSS 560 KB), build and `tsc` clean on both programs.
+
 ## What changed on 2026-12-18 — batch 8-D (the first card no longer waits for the network)
 
 Batch 8-C ended on an honest limit: the first card was one `/api/v1/query` round trip plus the entry bundle's boot, and nothing inside the press could shorten it. This batch takes the round trip out of the first card instead of making it faster — a reader who has been here before already has their first page on the device.

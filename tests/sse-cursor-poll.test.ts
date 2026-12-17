@@ -1,6 +1,6 @@
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
-import { createSupernoteApp } from "../src/app.js";
+import { createBraidlogApp } from "../src/app.js";
 import { NodeSqliteAdapter } from "../src/storage/sqlite-adapter.js";
 import { rowToChangeEvent, SSE_POLL_LIMIT } from "../src/app/routes/events.js";
 
@@ -20,7 +20,7 @@ const WRITE = { Authorization: "Bearer tok-write", "Content-Type": "application/
 
 function setup() {
   const storage = new NodeSqliteAdapter(":memory:", initSql);
-  const app = createSupernoteApp({
+  const app = createBraidlogApp({
     storage,
     buildSha: "test-sha",
     bootstrapTokens: {

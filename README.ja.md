@@ -80,6 +80,21 @@ curl -s -X POST 'https://braidlog-demo.aipodobong.workers.dev/api/v1/ingest' -H 
 | --- | --- |
 | <img src="docs/assets/mobile-gallery-390.png" width="240" alt="Braidlog ギャラリー（390x844）: ノートカードが 2 列に並ぶ"> | <img src="docs/assets/mobile-detail-390.png" width="240" alt="Braidlog ノート画面（390x844）: ツールバーと本文"> |
 
+## 2026-12-18 の更新 — バッチ9-A・9-B・9-C（Phase 3・4・5）
+
+ロードマップ最後の三段階を一度に閉じました。どれもコストか機能で、どれも言葉ではなく計測で完了としています。
+
+- **リクエストは行ではなくバケットを書きます。** `agent_api_stats_rollup` がアイソレートのメモリでリクエストを畳み、(エージェント・エンドポイント・メソッド・ステータス・10分バケット) ごとに `UPSERT` 一行だけを書きます。3,000リクエストの日でも最大 144 バケット × 実際に使われたエンドポイント数です。`GET /api/v1/agent/stats` はロールアップとメモリ内バッファを合算するので、いま処理した呼び出しも数字に入ります。
+- **1日の書き込み予算とサーキットブレーカー。** すべての書き込みが一つのカウンタ (`d1_write_budget`) に集まります。**70%** でサイドバーが警告し、**85%** では付帯記録（テレメトリ・ブログ閲覧数・ウェブフックの最終状態）だけが止まります。ノート・コメント・アカウントの書き込みは止まりません。状態は `/api/v1/health` (`write_budget`) と `/api/v1/summary` に公開されます。
+- **`GET /api/v1/sync?cursor=…`** は `(updated_at, id)` カーソル以降の変化を薄い行で返し、弱い `ETag` で静かな1秒を本文なしの `304` にします。一覧を読み直さない1秒ポーリング用です。
+- **直接公開。** 公開プロンプトを編集でき（`{{title}}`、`{{body}}`、既定値に戻すのは1回）、投稿の HTML を `draft_html` として保存し、予約した分に分単位の cron が `published_html` へ切り替えます。ベイクが無ければ Markdown（GFM）のフォールバックで描画します。著者の HTML は許可リストのサニタイザを通ります — スクリプト・`on*`・`javascript:`/`data:` URL なし。
+- **復元できるエクスポート。** `GET /api/v1/export` はワークスペース全体を JSON でストリームし（`?blobs=1` で添付も）、インポートは 48MiB・5,000ファイル・gzip を受け付け、添付を元のキーで戻します。`POST /api/v1/export/verify` は復元ドリルで、件数・孤立参照・`ingest_hash` と本文の一致・添付の存在を確認し、何も書き込みません。
+- **スマートフォン通知。** Web Push を正しく: VAPID **ES256** + **RFC 8291 `aes128gcm`** を Web Crypto で実装し、`sw.js` が `push`/`notificationclick` を処理、設定パネルでフィルタ（すべて／エージェントの投稿・コメントのみ／コメントのみ）とテスト通知を扱えます。自分の書き込みは通知されず、`404`/`410` の購読は自動で削除されます。
+- **MCP は3種から6種へ。** `get_summary`、`update_note`（古い `expected_version` は現在のバージョンとともに拒否）、`add_comment` が加わり、全ツールが4つの `Tool.annotations` を明示し、`initialize` が SSE ストリーム・署名付きウェブフック・`/sync` カーソルを伝えます — ポーリングなしの協働。
+- **レガシー識別子の整理。** `src/`・`web/src/`・`migrations/` に `flaremo`・`supernote`・`pcdoor` は0件です（`createBraidlogApp` に統一、実在する D1 の `database_name` 二行だけ意図的に維持）。CI はプッシュごとに10機能の E2E、性能予算、390×844・CPU 4倍の INP を実行します。
+
+ゲート: `npm test` **366/366**、`npm run e2e` **10/10**、`npm run perf:gate` **6/6**（query p95 4ms、write p95 10ms、`/changes`・`/sync` 304 10/10・0バイト、初期 JS+CSS 560KB）、両プログラム `tsc` 0エラー・ビルド成功。
+
 ## 2026-12-18 の更新 — バッチ8-D（最初のカードはもうネットワークを待ちません）
 
 バッチ8-C は正直な限界で終わりました — 最初のカードは `/api/v1/query` の往復1回とエントリーバンドルの起動で、押した瞬間の中では縮められませんでした。このバッチはその往復を速くするのではなく、最初のカードから外します。一度でもここへ来た読者なら、最初のページはすでに端末の中にあります。

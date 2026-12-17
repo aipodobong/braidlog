@@ -50,10 +50,27 @@ export interface AppDeps {
   trustProxy?: boolean;
   /**
    * The login-guessing guard, shared by every request. The default is one process-wide instance:
-   * building it inside `createSupernoteApp()` gave every Worker request (and every test app) its
+   * building it inside `createBraidlogApp()` gave every Worker request (and every test app) its
    * own empty map, which is no guard at all against a burst.
    */
   loginThrottle?: LoginThrottle;
+  /**
+   * Rows written per UTC day before the D1 write circuit breaker warns (70%) and stops
+   * bookkeeping writes (85%). Defaults to the free-plan ceiling of 100,000; the Worker reads
+   * `D1_DAILY_WRITE_BUDGET`.
+   */
+  dailyWriteBudget?: number;
+  /**
+   * The day's write counter, built by the host so the storage decorator that feeds it and the
+   * route that reports it share one instance. `createTelemetry` builds one when this is absent.
+   */
+  writeBudget?: import("../lib/write-budget.js").WriteBudget;
+  /**
+   * Web Push (VAPID) credentials. Absent means the feature is off: `POST /push/subscribe`
+   * answers `ERR|push_not_configured` and note/comment writes skip the dispatch, so a deployment
+   * without keys never fails a write over a notification.
+   */
+  webPush?: { publicKey: string; privateKey: string; subject: string };
 }
 
 interface MemoRow {
@@ -80,6 +97,15 @@ interface MemoRow {
   locked?: number | null;
   locked_by?: string | null;
   locked_at?: string | null;
+  // Public blog snapshot columns added after 0011 (Phase 4 · 9-B). Absent on a database that has
+  // not run the additive path yet.
+  draft_html?: string | null;
+  draft_html_at?: string | null;
+  draft_html_by?: string | null;
+  published_html?: string | null;
+  html_baked_at?: string | null;
+  scheduled_at?: string | null;
+  schedule_status?: string | null;
 }
 
 interface AuthIdentity {

@@ -164,7 +164,9 @@ describe("Batch 8-D — the shell arrives as an immutable asset and the worker k
 
   it("pre-caches the app shell and never answers an /api request from a cache", () => {
     const sw = read("../web/public/sw.js");
-    expect(sw).toContain('const VERSION = "v6"');
+    // Phase 4 bumped the worker to v7 (it now answers `push`); the contract is that the version
+    // is declared once and the shell/API rules below still hold.
+    expect(sw).toMatch(/const VERSION = "v\d+";/);
     expect(sw).toContain('SHELL_URLS = ["/", "/index.html", "/manifest.webmanifest"]');
     // A note body is private data with its own cache in the app; the worker must not hold it.
     expect(sw).toContain('if (url.pathname === "/api" || url.pathname.startsWith("/api/")) return;');

@@ -23,10 +23,28 @@ import {
   mediaUrl,
   SHARE_SHELL_HTML,
   isSharePath,
+  markdownToHtml,
+  buildPublishPrompt,
+  resolvePublishPrompt,
+  promptHasPlaceholders,
+  DEFAULT_PUBLISH_PROMPT,
+  isPostLive,
+  scheduleState,
 } from "../../lib/public-blog.js";
+import { extractArticleHtml, sanitizeAuthorHtml } from "../../lib/html-sanitize.js";
+import { flipDuePosts } from "../../lib/publish-schedule.js";
+import { ensureBlogColumns } from "../../storage/schema.js";
 import { BLOG_DDL, BLOG_SQL } from "../../storage/schema.js";
 import type { AppContext } from "../context.js";
 import type { ApiPrefix, App, AuthIdentity } from "../types.js";
+
+/**
+ * What an anonymous reader may see: a live post, not one scheduled for a later minute.
+ *
+ * `scheduled_at` is what a cron flip waits for; applying the same rule to every read means a
+ * scheduled post cannot leak through a sitemap, an RSS feed or a cached index one tick early.
+ */
+const LIVE_SQL = "status = 'normal' AND published_at <= ? AND (scheduled_at IS NULL OR scheduled_at <= ?)";
 
 const SLUG_RE = /^[\p{L}\p{N}]+(?:-[\p{L}\p{N}]+)*$/u;
 const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
@@ -83,17 +101,27 @@ const SETTINGS_FIELD_MAP: Record<string, string> = {
 };
 
 export function registerPublicBlogRoutes(app: App, prefix: ApiPrefix, ctx: AppContext): void {
-  const { deps, authenticate, ensureExtraTables, actorSet, emitChange } = ctx;
+  const { deps, authenticate, ensureExtraTables, actorSet, emitChange, writeBudget } = ctx;
 
   // ============================================================
   // HELPERS
   // ============================================================
+
+  // The blog columns added after 0011 (draft_html, published_html, scheduled_at, publish_prompt)
+  // are added once per app instance: `warmAt` is raised after the first successful pass.
+  let blogColumnsWarm = false;
+  async function ensureBlogColumnsOnce(): Promise<void> {
+    if (blogColumnsWarm) return;
+    await ensureBlogColumns(deps.storage);
+    blogColumnsWarm = true;
+  }
 
   /** Ensure blog tables exist (idempotent). */
   async function ensureBlogTables(): Promise<Response | null> {
     try {
       if (typeof deps.ensureBlogSchema === "function") {
         await deps.ensureBlogSchema();
+        await ensureBlogColumnsOnce();
         return null;
       }
       if (typeof (deps.storage as any)?.prepare === "function") {
@@ -106,6 +134,7 @@ export function registerPublicBlogRoutes(app: App, prefix: ApiPrefix, ctx: AppCo
           if (stmt.trim()) await deps.storage.execute(stmt);
         }
       }
+      await ensureBlogColumnsOnce();
       return null;
     } catch {
       return new Response("ERR|blog_unavailable", { status: 503 });
@@ -289,6 +318,7 @@ export function registerPublicBlogRoutes(app: App, prefix: ApiPrefix, ctx: AppCo
     let postId = existing ? existing.id : crypto.randomUUID();
     const settings = await getBlogSettings();
     const baseUrl = getBaseUrl(c, settings);
+    const nowIso = new Date().toISOString();
 
     // An alternate-language slug is a slug, not a path: `../../admin` used to become a
     // canonical link pointing anywhere on the deployment.
@@ -384,13 +414,34 @@ export function registerPublicBlogRoutes(app: App, prefix: ApiPrefix, ctx: AppCo
       return c.json({ ok: false, error: "ERR|already_published" }, 409);
     }
 
+    // A bake may come with the publish (an agent that already wrote the HTML). It is sanitised
+    // here and becomes both the stored draft and the served page; without one the reader renders
+    // the Markdown, which is the GFM fallback.
+    let bakedRemoved: number | null = null;
+    const rawBake = typeof body.html === "string" ? body.html : typeof body.draft_html === "string" ? body.draft_html : "";
+    if (rawBake.trim()) {
+      const sanitized = sanitizeAuthorHtml(extractArticleHtml(unfence(rawBake)));
+      if (sanitized.html.trim()) {
+        bakedRemoved = sanitized.removed;
+        await deps.storage.execute(
+          `UPDATE public_posts
+              SET draft_html = ?, draft_html_at = ?, draft_html_by = ?, published_html = ?, html_baked_at = ?
+            WHERE id = ?`,
+          [sanitized.html, now, auth.agentId, sanitized.html, now, postId],
+        );
+      }
+    }
+
     // Emit change event
     await (emitChange as any)(c, "public_post.published", { id: memo.id, version: null }, auth.agentId, { post_id: postId, slug });
 
     // Ping IndexNow
     await pingIndexNow(settings, [canonicalUrl, hreflangEnUrl], baseUrl);
 
-    return c.json({ ok: true, id: postId, slug, url: canonicalUrl, en_url: hreflangEnUrl }, 201);
+    return c.json(
+      { ok: true, id: postId, slug, url: canonicalUrl, en_url: hreflangEnUrl, baked_removed: bakedRemoved },
+      201,
+    );
   });
 
   // POST /api/v1/public-posts/unpublish — remove a public blog post
@@ -662,6 +713,261 @@ export function registerPublicBlogRoutes(app: App, prefix: ApiPrefix, ctx: AppCo
   });
 
   // ============================================================
+  // DIRECT PUBLISHING (Phase 4 · 9-B): the prompt, the bake, the schedule and the flip
+  // ============================================================
+
+  /** A post by id (the human routes speak in post ids, not slugs). */
+  async function postById(id: string): Promise<PublicPostRow | null> {
+    return deps.storage.first<PublicPostRow>("SELECT * FROM public_posts WHERE id = ?", [id]);
+  }
+
+  /** Strip a fence an agent wrapped around its HTML (` ```html … ``` `). */
+  function unfence(raw: string): string {
+    const text = String(raw ?? "").trim();
+    const fenced = /^```[a-zA-Z]*\s*\n([\s\S]*?)\n```\s*$/.exec(text);
+    return fenced ? fenced[1].trim() : text;
+  }
+
+  /** GET /api/v1/blog/publish-prompt — the prompt the bake starts from. */
+  app.get(`${prefix}/blog/publish-prompt`, async (c) => {
+    const humanErr = await requireHuman(c);
+    if (humanErr) return humanErr;
+    const readyErr = await ensureBlogTables();
+    if (readyErr) return readyErr;
+    const settings = (await getBlogSettings()) as BlogSettingsRow & { publish_prompt?: string | null };
+    const resolved = resolvePublishPrompt(settings.publish_prompt ?? null);
+    return c.json({
+      ok: true,
+      prompt: resolved.prompt,
+      is_default: resolved.isDefault,
+      placeholders: promptHasPlaceholders(resolved.prompt),
+      default_prompt: DEFAULT_PUBLISH_PROMPT,
+    });
+  });
+
+  /** PUT /api/v1/blog/publish-prompt — save an edited prompt. */
+  app.put(`${prefix}/blog/publish-prompt`, async (c) => {
+    const humanErr = await requireHuman(c);
+    if (humanErr) return humanErr;
+    const readyErr = await ensureBlogTables();
+    if (readyErr) return readyErr;
+    const body = ((await readJsonBody(c, 64 * 1024)).value ?? {}) as { prompt?: unknown };
+    if (typeof body?.prompt !== "string") return c.json({ ok: false, error: "ERR|invalid_prompt" }, 400);
+    const prompt = body.prompt.trim();
+    if (prompt.length < 20) return c.json({ ok: false, error: "ERR|prompt_too_short" }, 400);
+    if (prompt.length > 20_000) return c.json({ ok: false, error: "ERR|prompt_too_long" }, 400);
+    const placeholders = promptHasPlaceholders(prompt);
+    // A prompt without both placeholders bakes the same page for every note: refuse it, with
+    // the reason, instead of silently producing identical posts.
+    if (!placeholders.title || !placeholders.body) {
+      return c.json({ ok: false, error: "ERR|prompt_missing_placeholder", placeholders }, 400);
+    }
+    // `getBlogSettings` creates the singleton row when it is missing: an UPDATE alone would
+    // match nothing on a blog that has never been configured.
+    await getBlogSettings();
+    await deps.storage.execute("UPDATE blog_settings SET publish_prompt = ?, updated_at = ? WHERE id = 1", [
+      prompt,
+      new Date().toISOString(),
+    ]);
+    return c.json({ ok: true, prompt, is_default: prompt === DEFAULT_PUBLISH_PROMPT, placeholders });
+  });
+
+  /** POST /api/v1/blog/publish-prompt/reset — back to the default. */
+  app.post(`${prefix}/blog/publish-prompt/reset`, async (c) => {
+    const humanErr = await requireHuman(c);
+    if (humanErr) return humanErr;
+    const readyErr = await ensureBlogTables();
+    if (readyErr) return readyErr;
+    await getBlogSettings();
+    await deps.storage.execute("UPDATE blog_settings SET publish_prompt = NULL, updated_at = ? WHERE id = 1", [
+      new Date().toISOString(),
+    ]);
+    return c.json({ ok: true, prompt: DEFAULT_PUBLISH_PROMPT, is_default: true, placeholders: { title: true, body: true } });
+  });
+
+  /**
+   * PUT /api/v1/public-posts/:id/draft-html — store a bake.
+   *
+   * The author's HTML is sanitised here, not at render time, so what is stored is what will be
+   * served; `removed` tells the caller how much the allowlist took out.
+   */
+  app.put(`${prefix}/public-posts/:id/draft-html`, async (c) => {
+    const humanErr = await requireHuman(c);
+    if (humanErr) return humanErr;
+    const readyErr = await ensureBlogTables();
+    if (readyErr) return readyErr;
+    const post = await postById(c.req.param("id"));
+    if (!post) return c.text(errText("page_not_found", 404).body, 404);
+    const body = ((await readJsonBody(c, 2 * 1024 * 1024)).value ?? {}) as { html?: unknown };
+    if (typeof body?.html !== "string") return c.json({ ok: false, error: "ERR|invalid_html" }, 400);
+    const article = extractArticleHtml(unfence(body.html));
+    if (!article.trim()) return c.json({ ok: false, error: "ERR|empty_html" }, 400);
+    const sanitized = sanitizeAuthorHtml(article);
+    if (!sanitized.html.trim()) return c.json({ ok: false, error: "ERR|empty_html" }, 400);
+    const now = new Date().toISOString();
+    await deps.storage.execute(
+      "UPDATE public_posts SET draft_html = ?, draft_html_at = ?, draft_html_by = ?, last_synced_at = ? WHERE id = ?",
+      [sanitized.html, now, c.get("auth").agentId, now, post.id],
+    );
+    const live = isPostLive(post);
+    // A bake on a post that is already public becomes the served page immediately; otherwise it
+    // waits for the schedule (or the next publish).
+    if (live) {
+      await deps.storage.execute("UPDATE public_posts SET published_html = ?, html_baked_at = ? WHERE id = ?", [
+        sanitized.html,
+        now,
+        post.id,
+      ]);
+    }
+    return c.json({
+      ok: true,
+      id: post.id,
+      baked_at: now,
+      removed: sanitized.removed,
+      bytes: new TextEncoder().encode(sanitized.html).byteLength,
+      live,
+      scheduled_at: post.scheduled_at ?? null,
+    });
+  });
+
+  /**
+   * POST /api/v1/public-posts/:id/bake — write a bake for this post.
+   *
+   * With `use_ai: true` and an AI adapter the editable publish prompt is sent to the model (the
+   * response is sanitised like any author HTML); otherwise the post's own Markdown is rendered to
+   * HTML, which is a deterministic bake that needs no model and is what the GFM fallback serves.
+   */
+  app.post(`${prefix}/public-posts/:id/bake`, async (c) => {
+    const humanErr = await requireHuman(c);
+    if (humanErr) return humanErr;
+    const readyErr = await ensureBlogTables();
+    if (readyErr) return readyErr;
+    const post = await postById(c.req.param("id"));
+    if (!post) return c.text(errText("page_not_found", 404).body, 404);
+    const body = ((await readJsonBody(c, 8 * 1024)).value ?? {}) as { use_ai?: unknown };
+    const wantsAi = body?.use_ai === true;
+    let article: string;
+    let source: "ai" | "gfm" = "gfm";
+    let model: string | null = null;
+    if (wantsAi && deps.ai) {
+      const settings = (await getBlogSettings()) as BlogSettingsRow & { publish_prompt?: string | null };
+      const prompt = resolvePublishPrompt(settings.publish_prompt ?? null).prompt;
+      const verbatim = "아래 노트 원문:\n\n" + post.content_md.slice(0, 12_000);
+      const answer = await deps.ai.summarize(post.content_md, buildPublishPrompt(prompt, { title: post.title, body: verbatim }));
+      article = unfence(String(answer.summary ?? ""));
+      model = answer.model;
+      source = "ai";
+      if (!article.trim()) {
+        // An empty model answer must not become a blank page: fall through to the Markdown bake.
+        article = markdownToHtml(post.content_md, post.title);
+        source = "gfm";
+      }
+    } else {
+      article = markdownToHtml(post.content_md, post.title);
+    }
+    const sanitized = sanitizeAuthorHtml(article);
+    const now = new Date().toISOString();
+    await deps.storage.execute(
+      "UPDATE public_posts SET draft_html = ?, draft_html_at = ?, draft_html_by = ?, last_synced_at = ? WHERE id = ?",
+      [sanitized.html, now, c.get("auth").agentId, now, post.id],
+    );
+    if (isPostLive(post)) {
+      await deps.storage.execute("UPDATE public_posts SET published_html = ?, html_baked_at = ? WHERE id = ?", [
+        sanitized.html,
+        now,
+        post.id,
+      ]);
+    }
+    return c.json({
+      ok: true,
+      id: post.id,
+      source,
+      model,
+      removed: sanitized.removed,
+      baked_at: now,
+      bytes: new TextEncoder().encode(sanitized.html).byteLength,
+    });
+  });
+
+  /** GET /api/v1/public-posts/:id/preview — the page as it would be served right now. */
+  app.get(`${prefix}/public-posts/:id/preview`, async (c) => {
+    const humanErr = await requireHuman(c);
+    if (humanErr) return humanErr;
+    const readyErr = await ensureBlogTables();
+    if (readyErr) return readyErr;
+    const post = await postById(c.req.param("id"));
+    if (!post) return c.text(errText("page_not_found", 404).body, 404);
+    const settings = await getBlogSettings();
+    const baseUrl = getBaseUrl(c, settings);
+    const articleHtml = (post.published_html ?? post.draft_html ?? null) || null;
+    const html = renderBlogPostHtml(post, settings, baseUrl, { lang: "ko", articleHtml });
+    // A preview is private: never cached by a proxy, never indexed.
+    return c.html(html, 200, { "Cache-Control": "no-store", "X-Robots-Tag": "noindex" });
+  });
+
+  /**
+   * POST /api/v1/public-posts/:id/schedule — publish at a minute in the future.
+   *
+   * `at` must be an ISO timestamp at least a minute ahead: a schedule in the past is a publish,
+   * and saying so is clearer than flipping it in the same request.
+   */
+  app.post(`${prefix}/public-posts/:id/schedule`, async (c) => {
+    const humanErr = await requireHuman(c);
+    if (humanErr) return humanErr;
+    const readyErr = await ensureBlogTables();
+    if (readyErr) return readyErr;
+    const post = await postById(c.req.param("id"));
+    if (!post) return c.text(errText("page_not_found", 404).body, 404);
+    const body = ((await readJsonBody(c, 8 * 1024)).value ?? {}) as { at?: unknown };
+    const at = typeof body?.at === "string" ? body.at.trim() : "";
+    const when = Date.parse(at);
+    if (!at || Number.isNaN(when)) return c.json({ ok: false, error: "ERR|invalid_schedule" }, 400);
+    if (when <= Date.now() + 30_000) return c.json({ ok: false, error: "ERR|schedule_in_past" }, 400);
+    const now = new Date().toISOString();
+    await deps.storage.execute(
+      "UPDATE public_posts SET scheduled_at = ?, schedule_status = 'pending', last_synced_at = ? WHERE id = ?",
+      [new Date(when).toISOString(), now, post.id],
+    );
+    return c.json({
+      ok: true,
+      id: post.id,
+      scheduled_at: new Date(when).toISOString(),
+      state: scheduleState({ scheduled_at: new Date(when).toISOString(), schedule_status: "pending" }),
+      has_bake: Boolean(post.draft_html),
+    });
+  });
+
+  /** DELETE /api/v1/public-posts/:id/schedule — cancel a scheduled publish. */
+  app.delete(`${prefix}/public-posts/:id/schedule`, async (c) => {
+    const humanErr = await requireHuman(c);
+    if (humanErr) return humanErr;
+    const readyErr = await ensureBlogTables();
+    if (readyErr) return readyErr;
+    const post = await postById(c.req.param("id"));
+    if (!post) return c.text(errText("page_not_found", 404).body, 404);
+    await deps.storage.execute(
+      "UPDATE public_posts SET schedule_status = 'canceled', last_synced_at = ? WHERE id = ?",
+      [new Date().toISOString(), post.id],
+    );
+    return c.json({ ok: true, id: post.id, canceled: true });
+  });
+
+  /**
+   * POST /api/v1/public-posts/run-due — make every due post live now.
+   *
+   * The cron handler calls the same function; this route exists so a person can prove the flip
+   * without waiting for the minute, and so a deployment without cron triggers still publishes.
+   */
+  app.post(`${prefix}/public-posts/run-due`, async (c) => {
+    const humanErr = await requireHuman(c);
+    if (humanErr) return humanErr;
+    const readyErr = await ensureBlogTables();
+    if (readyErr) return readyErr;
+    const result = await flipDuePosts(deps.storage);
+    return c.json({ ok: true, ...result, now: new Date().toISOString() });
+  });
+
+  // ============================================================
   // PUBLIC READ ROUTES (no auth, never query private `notes`)
   // ============================================================
 
@@ -681,6 +987,7 @@ export function registerPublicBlogRoutes(app: App, prefix: ApiPrefix, ctx: AppCo
 
     const settings = await getBlogSettings();
     const baseUrl = getBaseUrl(c, settings);
+    const nowIso = new Date().toISOString();
 
     const page = intParam(c.req.query("page"), 1, 1, 100000);
     const limit = 10;
@@ -688,10 +995,10 @@ export function registerPublicBlogRoutes(app: App, prefix: ApiPrefix, ctx: AppCo
 
     const [posts, totalResult] = await Promise.all([
       deps.storage.query<PublicPostRow>(
-        `SELECT * FROM public_posts WHERE status = 'normal' ORDER BY published_at DESC LIMIT ? OFFSET ?`,
-        [limit, offset],
+        `SELECT * FROM public_posts WHERE ${LIVE_SQL} ORDER BY published_at DESC LIMIT ? OFFSET ?`,
+        [nowIso, nowIso, limit, offset],
       ),
-      deps.storage.first<{ c: number }>("SELECT COUNT(*) AS c FROM public_posts WHERE status = 'normal'"),
+      deps.storage.first<{ c: number }>(`SELECT COUNT(*) AS c FROM public_posts WHERE ${LIVE_SQL}`, [nowIso, nowIso]),
     ]);
 
     const totalPosts = totalResult?.c ?? 0;
@@ -708,6 +1015,7 @@ export function registerPublicBlogRoutes(app: App, prefix: ApiPrefix, ctx: AppCo
 
     const settings = await getBlogSettings();
     const baseUrl = getBaseUrl(c, settings);
+    const nowIso = new Date().toISOString();
 
     const page = intParam(c.req.query("page"), 1, 1, 100000);
     const limit = 10;
@@ -715,10 +1023,10 @@ export function registerPublicBlogRoutes(app: App, prefix: ApiPrefix, ctx: AppCo
 
     const [posts, totalResult] = await Promise.all([
       deps.storage.query<PublicPostRow>(
-        `SELECT * FROM public_posts WHERE status = 'normal' ORDER BY published_at DESC LIMIT ? OFFSET ?`,
-        [limit, offset],
+        `SELECT * FROM public_posts WHERE ${LIVE_SQL} ORDER BY published_at DESC LIMIT ? OFFSET ?`,
+        [nowIso, nowIso, limit, offset],
       ),
-      deps.storage.first<{ c: number }>("SELECT COUNT(*) AS c FROM public_posts WHERE status = 'normal'"),
+      deps.storage.first<{ c: number }>(`SELECT COUNT(*) AS c FROM public_posts WHERE ${LIVE_SQL}`, [nowIso, nowIso]),
     ]);
 
     const totalPosts = totalResult?.c ?? 0;
@@ -748,38 +1056,47 @@ export function registerPublicBlogRoutes(app: App, prefix: ApiPrefix, ctx: AppCo
 
     const settings = await getBlogSettings();
     const baseUrl = getBaseUrl(c, settings);
+    const nowIso = new Date().toISOString();
 
     const post = await deps.storage.first<PublicPostRow>(
-      "SELECT * FROM public_posts WHERE slug = ? AND status = 'normal'",
-      [slug],
+      `SELECT * FROM public_posts WHERE slug = ? AND ${LIVE_SQL}`,
+      [slug, nowIso, nowIso],
     );
 
     if (!post) {
       return c.text("Not Found", 404);
     }
 
-    // Increment view counter (fire-and-forget)
+    // Increment view counter (fire-and-forget). Phase 3: a view is bookkeeping, so at 85% of the
+    // day's write budget it is the first thing to stop — the page still renders.
     const today = new Date().toISOString().slice(0, 10);
-    deps.storage.execute(
-      `INSERT INTO blog_views (post_id, date, count) VALUES (?, ?, 1)
+    if (writeBudget?.allowsNonEssential() ?? true) {
+      deps.storage.execute(
+        `INSERT INTO blog_views (post_id, date, count) VALUES (?, ?, 1)
        ON CONFLICT(post_id, date) DO UPDATE SET count = count + 1`,
-      [post.id, today],
-    ).catch(() => {});
+        [post.id, today],
+      ).catch(() => {});
+    }
 
     const [seriesPosts, recentPosts] = await Promise.all([
       post.series_id
         ? deps.storage.query<{ part: number; slug: string; title: string }>(
-            `SELECT series_part AS part, slug, title FROM public_posts WHERE series_id = ? AND status = 'normal' ORDER BY series_part`,
-            [post.series_id],
+            `SELECT series_part AS part, slug, title FROM public_posts WHERE series_id = ? AND ${LIVE_SQL} ORDER BY series_part`,
+            [post.series_id, nowIso, nowIso],
           )
         : Promise.resolve([]),
       deps.storage.query<{ slug: string; title: string }>(
-        `SELECT slug, title FROM public_posts WHERE status = 'normal' AND slug != ? ORDER BY published_at DESC LIMIT 5`,
-        [slug],
+        `SELECT slug, title FROM public_posts WHERE ${LIVE_SQL} AND slug != ? ORDER BY published_at DESC LIMIT 5`,
+        [nowIso, nowIso, slug],
       ),
     ]);
 
-    const html = renderBlogPostHtml(post, settings, baseUrl, { lang: "ko", seriesPosts, recentPosts });
+    const html = renderBlogPostHtml(post, settings, baseUrl, {
+      lang: "ko",
+      seriesPosts,
+      recentPosts,
+      articleHtml: post.published_html ?? null,
+    });
     return c.html(html, 200, { "Cache-Control": "public, max-age=60" });
   });
 
@@ -799,10 +1116,11 @@ export function registerPublicBlogRoutes(app: App, prefix: ApiPrefix, ctx: AppCo
 
     const settings = await getBlogSettings();
     const baseUrl = getBaseUrl(c, settings);
+    const nowIso = new Date().toISOString();
 
     const post = await deps.storage.first<PublicPostRow>(
-      "SELECT * FROM public_posts WHERE slug = ? AND status = 'normal'",
-      [slug],
+      `SELECT * FROM public_posts WHERE slug = ? AND ${LIVE_SQL}`,
+      [slug, nowIso, nowIso],
     );
 
     if (!post) {
@@ -810,26 +1128,34 @@ export function registerPublicBlogRoutes(app: App, prefix: ApiPrefix, ctx: AppCo
     }
 
     const today = new Date().toISOString().slice(0, 10);
-    deps.storage.execute(
-      `INSERT INTO blog_views (post_id, date, count) VALUES (?, ?, 1)
+    // Bookkeeping write: skipped at 85% of the day's budget (Phase 3), the page still renders.
+    if (writeBudget?.allowsNonEssential() ?? true) {
+      deps.storage.execute(
+        `INSERT INTO blog_views (post_id, date, count) VALUES (?, ?, 1)
        ON CONFLICT(post_id, date) DO UPDATE SET count = count + 1`,
-      [post.id, today],
-    ).catch(() => {});
+        [post.id, today],
+      ).catch(() => {});
+    }
 
     const [seriesPosts, recentPosts] = await Promise.all([
       post.series_id
         ? deps.storage.query<{ part: number; slug: string; title: string }>(
-            `SELECT series_part AS part, slug, title FROM public_posts WHERE series_id = ? AND status = 'normal' ORDER BY series_part`,
-            [post.series_id],
+            `SELECT series_part AS part, slug, title FROM public_posts WHERE series_id = ? AND ${LIVE_SQL} ORDER BY series_part`,
+            [post.series_id, nowIso, nowIso],
           )
         : Promise.resolve([]),
       deps.storage.query<{ slug: string; title: string }>(
-        `SELECT slug, title FROM public_posts WHERE status = 'normal' AND slug != ? ORDER BY published_at DESC LIMIT 5`,
-        [slug],
+        `SELECT slug, title FROM public_posts WHERE ${LIVE_SQL} AND slug != ? ORDER BY published_at DESC LIMIT 5`,
+        [nowIso, nowIso, slug],
       ),
     ]);
 
-    const html = renderBlogPostHtml(post, settings, baseUrl, { lang: "en", seriesPosts, recentPosts });
+    const html = renderBlogPostHtml(post, settings, baseUrl, {
+      lang: "en",
+      seriesPosts,
+      recentPosts,
+      articleHtml: post.published_html ?? null,
+    });
     return c.html(html, 200, { "Cache-Control": "public, max-age=60" });
   });
 
@@ -840,9 +1166,11 @@ export function registerPublicBlogRoutes(app: App, prefix: ApiPrefix, ctx: AppCo
 
     const settings = await getBlogSettings();
     const baseUrl = getBaseUrl(c, settings);
+    const nowIso = new Date().toISOString();
 
     const posts = await deps.storage.query<PublicPostRow>(
-      "SELECT * FROM public_posts WHERE status = 'normal' ORDER BY published_at DESC",
+      `SELECT * FROM public_posts WHERE ${LIVE_SQL} ORDER BY published_at DESC`,
+      [nowIso, nowIso],
     );
 
     const xml = generateSitemapXml(posts, settings, baseUrl);
@@ -856,6 +1184,7 @@ export function registerPublicBlogRoutes(app: App, prefix: ApiPrefix, ctx: AppCo
 
     const settings = await getBlogSettings();
     const baseUrl = getBaseUrl(c, settings);
+    const nowIso = new Date().toISOString();
 
     const txt = generateRobotsTxt(baseUrl, settings);
     return c.text(txt, 200, { "Content-Type": "text/plain; charset=utf-8" });
@@ -868,9 +1197,11 @@ export function registerPublicBlogRoutes(app: App, prefix: ApiPrefix, ctx: AppCo
 
     const settings = await getBlogSettings();
     const baseUrl = getBaseUrl(c, settings);
+    const nowIso = new Date().toISOString();
 
     const posts = await deps.storage.query<PublicPostRow>(
-      "SELECT * FROM public_posts WHERE status = 'normal' ORDER BY published_at DESC LIMIT 50",
+      `SELECT * FROM public_posts WHERE ${LIVE_SQL} ORDER BY published_at DESC LIMIT 50`,
+      [nowIso, nowIso],
     );
 
     const xml = generateRssXml(posts, settings, baseUrl, { lang: "ko" });
@@ -884,9 +1215,11 @@ export function registerPublicBlogRoutes(app: App, prefix: ApiPrefix, ctx: AppCo
 
     const settings = await getBlogSettings();
     const baseUrl = getBaseUrl(c, settings);
+    const nowIso = new Date().toISOString();
 
     const posts = await deps.storage.query<PublicPostRow>(
-      "SELECT * FROM public_posts WHERE status = 'normal' ORDER BY published_at DESC LIMIT 50",
+      `SELECT * FROM public_posts WHERE ${LIVE_SQL} ORDER BY published_at DESC LIMIT 50`,
+      [nowIso, nowIso],
     );
 
     const xml = generateRssXml(posts, settings, baseUrl, { lang: "en" });
@@ -988,9 +1321,10 @@ export function registerPublicBlogRoutes(app: App, prefix: ApiPrefix, ctx: AppCo
       return c.json({ ok: false, error: "ERR|invalid_url" }, 400);
     }
 
+    const nowIso = new Date().toISOString();
     const post = await deps.storage.first<PublicPostRow>(
-      "SELECT * FROM public_posts WHERE slug = ? AND status = 'normal'",
-      [slug],
+      `SELECT * FROM public_posts WHERE slug = ? AND ${LIVE_SQL}`,
+      [slug, nowIso, nowIso],
     );
 
     if (!post) {

@@ -13,6 +13,7 @@ import {
   Activity,
   Archive,
   BarChart3,
+  Bell,
   Check,
   ChevronDown,
   ChevronRight,
@@ -118,6 +119,10 @@ export interface SidebarProps {
   ) => void;
   applyScope: (next: ViewScope) => void;
   openStats: () => void;
+  /** Opens the phone-notification panel (Phase 4). Absent on a read-only surface. */
+  openNotifications?: () => void;
+  /** The day's D1 write budget, as `/summary` reports it; null until it is known. */
+  writeBudget?: { used: number; budget: number; pct: number; state: "ok" | "warn" | "blocked" } | null;
   goHome: () => void;
   /** Opens the viewer-test page in the shell (a route, but reached without a page reload). */
   openViewerTest?: () => void;
@@ -206,6 +211,8 @@ export function Sidebar({
   loadList,
   applyScope,
   openStats,
+  openNotifications,
+  writeBudget,
   goHome,
   statsOpen,
   openViewerTest,
@@ -326,6 +333,12 @@ export function Sidebar({
       const menuOpen = menuPath === path;
       const renaming = renamingPath === path;
       const deleting = deletingPath === path;
+      // Deleting a top-level folder has only one meaning (its notes become Uncategorized), so the
+      // menu offers one button instead of two that would do the same thing; a nested folder keeps
+      // both choices, and the "parent" one names the folder the notes actually go to.
+      const segments = path.split("/").filter(Boolean);
+      const isTopLevel = segments.length <= 1;
+      const parentLabel = segments.slice(0, -1).pop() ?? "";
       return (
         <div key={path} className="flex flex-col">
           <div
@@ -454,22 +467,37 @@ export function Sidebar({
                   <p className="px-0.5 text-[12px]" style={{ color: "var(--muted)" }}>
                     {t("folder.deleteConfirm")}
                   </p>
-                  <button
-                    type="button"
-                    disabled={folderBusy}
-                    onClick={() => void submitDelete("parent")}
-                    className="min-h-8 rounded-md px-2 text-left text-[12px] hover:bg-white/5 disabled:opacity-40"
-                  >
-                    {t("folder.keepParent")}
-                  </button>
-                  <button
-                    type="button"
-                    disabled={folderBusy}
-                    onClick={() => void submitDelete("root")}
-                    className="min-h-8 rounded-md px-2 text-left text-[12px] hover:bg-white/5 disabled:opacity-40"
-                  >
-                    {t("folder.keepRoot")}
-                  </button>
+                  {isTopLevel ? (
+                    // `parent` and `root` are the same place for a top-level folder: one button,
+                    // in the words a reader can act on ("the notes stay, in Uncategorized").
+                    <button
+                      type="button"
+                      disabled={folderBusy}
+                      onClick={() => void submitDelete("root")}
+                      className="min-h-8 rounded-md px-2 text-left text-[12px] hover:bg-white/5 disabled:opacity-40"
+                    >
+                      {t("folder.deleteOnly")}
+                    </button>
+                  ) : (
+                    <>
+                      <button
+                        type="button"
+                        disabled={folderBusy}
+                        onClick={() => void submitDelete("parent")}
+                        className="min-h-8 rounded-md px-2 text-left text-[12px] hover:bg-white/5 disabled:opacity-40"
+                      >
+                        {t("folder.keepParent").replace("{parent}", parentLabel)}
+                      </button>
+                      <button
+                        type="button"
+                        disabled={folderBusy}
+                        onClick={() => void submitDelete("root")}
+                        className="min-h-8 rounded-md px-2 text-left text-[12px] hover:bg-white/5 disabled:opacity-40"
+                      >
+                        {t("folder.keepRoot")}
+                      </button>
+                    </>
+                  )}
                   <button
                     type="button"
                     onClick={() => setDeletingPath(null)}
@@ -601,6 +629,31 @@ export function Sidebar({
                         <Smile className="size-4 opacity-75" />
                         {t("avatar.settings")}
                       </span>
+                    </button>
+                  )}
+
+                  {openNotifications && !readOnly && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setAccountMenuOpen(false);
+                        setAccountSub("none");
+                        openNotifications();
+                      }}
+                      className="flex h-10 items-center justify-between rounded-xl px-3 hover:bg-white/5"
+                    >
+                      <span className="flex items-center gap-2.5">
+                        <Bell className="size-4 opacity-75" />
+                        {t("notify.menu")}
+                      </span>
+                      {writeBudget && writeBudget.state !== "ok" && (
+                        <span
+                          className="rounded-full px-1.5 py-0.5 text-[10px] font-bold"
+                          style={{ backgroundColor: "var(--surface-2)" }}
+                        >
+                          {writeBudget.pct}%
+                        </span>
+                      )}
                     </button>
                   )}
 
@@ -804,6 +857,27 @@ export function Sidebar({
             </div>
           ))}
         </div>
+
+        {/* Phase 3: the day's D1 write budget, when it is worth saying. At 70% the badge warns;
+            at 85% bookkeeping writes have stopped and the badge says so. A normal day draws nothing. */}
+        {writeBudget && writeBudget.state !== "ok" && (
+          <div
+            role="status"
+            className="mt-1.5 flex items-center gap-1.5 rounded-lg px-2 py-1.5 text-[11px]"
+            style={{ backgroundColor: "var(--surface-2)", color: "var(--muted)" }}
+            title={`${writeBudget.used.toLocaleString()} / ${writeBudget.budget.toLocaleString()}`}
+          >
+            <span
+              aria-hidden="true"
+              className="size-1.5 shrink-0 rounded-full"
+              style={{ backgroundColor: writeBudget.state === "blocked" ? "#e0574b" : "#e0a13a" }}
+            />
+            <span className="truncate">
+              {writeBudget.state === "blocked" ? t("budget.blocked") : t("budget.warn")}
+            </span>
+            <span className="stitch-tabular ml-auto shrink-0 font-semibold">{writeBudget.pct}%</span>
+          </div>
+        )}
 
         <nav className="flex shrink-0 flex-col gap-0.5 text-[13px]">
           {(

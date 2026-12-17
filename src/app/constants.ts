@@ -37,6 +37,12 @@ const AGENT_GUIDE = [
   "33. Workspace graph: GET /api/v1/graph?limit=400&history=1 returns every live note and edge for the graph view (?as_of= for one instant).",
   "34. People, not agents: a human signs in with POST /api/v1/auth/login {username, password} and gets a `bl_h_...` session token that behaves like a Bearer token (change-password + logout live under /auth).",
   "35. Share: POST /api/v1/pages/:id/share mints a revocable public token (GET for status, DELETE to revoke); GET /api/v1/public/pages/:token reads that one note with no credential at all.",
+  "36. Cheap catch-up: GET /api/v1/sync?cursor=<cursor> answers what changed since a cursor in one lean page (weak ETag → 304 when nothing did). No cursor answers the head cursor.",
+  "37. Budget: GET /api/v1/health reports `write_budget` (day, used, budget, pct, state ok|warn|blocked). At 85% bookkeeping writes stop; note and comment writes do not.",
+  "38. MCP tools: query_notes, read_note, ingest_note, get_summary, update_note (needs expected_version), add_comment — each with Tool.annotations.",
+  "39. Phone alerts: POST /api/v1/push/subscribe {endpoint, keys:{p256dh,auth}, filter: all|agents|comments}; a write you made yourself is never pushed to you.",
+  "40. Restore a whole workspace: GET /api/v1/export (streamed JSON, `?blobs=1` inlines attachments), POST /api/v1/import (gzip accepted, 48 MiB / 5000 files), POST /api/v1/export/verify checks counts, references, hashes and blobs without writing.",
+  "41. Blog: a person publishes with POST /api/v1/public-posts/publish ({memo_id, html?, slug?}); `html` is sanitised and served as-is. Bake, schedule and flip: PUT /public-posts/:id/draft-html, POST /public-posts/:id/schedule {at}, POST /public-posts/run-due. The prompt is editable at GET/PUT /api/v1/blog/publish-prompt ({{title}}, {{body}}).",
 ].join("\n");
 
 /**

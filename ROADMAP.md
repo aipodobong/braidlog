@@ -16,10 +16,10 @@
    range rather than an `OR`.
 3. **Clean-room integrity.** The public tree carries no internal identifiers in **code and
    configuration** (`src/`, `web/src/`, `migrations/`, the wrangler configs): `flaremo`,
-   `supernote`, `pcdoor` live only in this roadmap and in the compatibility notes a reader needs
-   (`SUPERNOTE_*` fallbacks), and the GitHub org name `aipodobong` is the repository's own address.
-   Internal infrastructure (D1 names, local folders, CLI headers) migrates on its own schedule in
-   Phase 5.
+   `supernote`, `pcdoor` live only in this roadmap and in two D1 `database_name` lines that point
+   at databases already holding notes, and the GitHub org name `aipodobong` is the repository's own
+   address. Phase 5 closed that gate: `tests/qa-batch9-c.test.ts` walks the tree and fails on any
+   other occurrence.
 
 ## The pipeline
 
@@ -27,9 +27,9 @@
 |---|---|---|---|---|
 | 1 | P0 | Reliability recovery (batch 7) | **Delivered 2026-12-15** | E2E 10/10 PASS, console 4xx/5xx 0 |
 | 2 | P0 | Perceived speed & gate fixes (batch 8) | **8-A 2026-12-16 · 8-B 2026-12-17 · 8-C 2026-12-18 · 8-D 2026-12-18** | CPU 4x INP < 200 ms, write API < 800 ms, first list < 400 ms |
-| 3 | P1 | D1 operating safety (batch 9-A) | Planned | D1 writes < 10,000 rows/day, 304 hit rate > 95% |
-| 4 | P1 | Direct blog publishing & `Z:` backup (batch 9-B) | Planned | Scheduled publish E2E PASS, zero-token backup + restore drill PASS |
-| 5 | P2 | Legacy cleanup & CI quality gates (batch 9-C) | Planned | Legacy identifiers 0 in code/config, CI gates on E2E + INP regression |
+| 3 | P1 | D1 operating safety (batch 9-A) | **Delivered 2026-12-18** | A request writes a bucket, not a row; 304 hit rate 10/10 on `/changes` and `/sync`; breaker at 70/85% visible in the UI |
+| 4 | P1 | Direct blog publishing, export parity, Web Push & MCP (batch 9-B) | **Delivered 2026-12-18** | Scheduled publish E2E PASS, restore drill PASS, push payload decrypts |
+| 5 | P2 | Legacy cleanup & CI quality gates (batch 9-C) | **Delivered 2026-12-18** | Legacy identifiers 0 in code/config (two documented D1 names), CI gates E2E + perf + INP on every push |
 
 ---
 
@@ -263,58 +263,116 @@ from `boot` and drops it on a write. Suite **310/310** (20 files). Browser check
 refused credential), full INP flow re-run on the new build with no regression.
 
 
-## Phase 3 — D1 operating safety (P1) · batch 9-A
+## Phase 3 — D1 operating safety (P1) · batch 9-A · delivered 2026-12-18
 
-- `agent_api_stats`: no D1 `INSERT` per request — Analytics Engine or a 10-minute rollup `UPSERT`.
-- A daily write circuit breaker at 70% / 85% of the daily budget, surfaced in the UI.
-- `GET /api/sync?cursor=…` — one-second cursor polling with `ETag`/`If-None-Match` → `304`.
+- ✅ **`agent_api_stats` no longer takes one row per request.** New
+  `agent_api_stats_rollup`: requests are folded in the isolate's memory and written as one
+  `UPSERT` per `(agent, endpoint, method, status, 10-minute bucket)`. A 3,000-request day is at
+  most 144 buckets × the endpoints actually called instead of 3,000 rows. `GET /agent/stats`
+  sums the rollup **and** the buffer still in memory, so the answer is exact including the call
+  that is being served; a failed flush puts its rows back instead of losing them. The legacy
+  `agent_api_stats` table is still read, so a deployment keeps its history.
+- ✅ **A daily write circuit breaker.** Every write passes one counting decorator (`CountingStorage`)
+  and feeds a per-day counter that is written back as a single row (`d1_write_budget`, once per
+  flush). At **70%** the state is `warn` and the sidebar shows a badge; at **85%** it is `blocked`
+  and the *bookkeeping* writes stop — the telemetry rollup, the blog view counter, a webhook's
+  `last_status` — while notes, comments and accounts never do. The state is public on
+  `GET /api/v1/health` (`write_budget`) and included in `GET /api/v1/summary`, which the sidebar
+  already reads.
+- ✅ **`GET /api/v1/sync?cursor=…`** (and `/api/sync`): a lean page of what changed since a
+  `(updated_at, id)` cursor — `id, title, version, actor, at, folder, status` — with trashed notes
+  as a `deleted` id list. A weak `ETag` over count + newest `updated_at` turns a quiet second into
+  `304` with no body. No cursor answers the head cursor and no rows, because the initial state
+  comes from `/query` or `/changes` and the cheapest endpoint must not become the most expensive.
 
-**Exit gate:** D1 writes < 10,000 rows/day in normal use, `304` hit rate > 95% over a week of the
-change feed. (Baseline to confirm first: the D1 daily rows-read/written ceiling of the current
-plan — the staging worker's own usage decides whether 10,000 is generous or tight.)
+**Exit gate.** Measured on a freshly booted build (`npm run perf:gate`, 200-note corpus): every
+request is folded rather than written (suite `tests/qa-batch9-a.test.ts`, 15 tests, asserts
+`agent_api_stats` stays at 0 rows while the rollup counts 3 calls as one row with `calls = 3`),
+`/changes` revalidation **10/10 → 304 with 0 bytes**, `/sync` **10/10 → 304**, and the breaker is
+asserted at both thresholds and reported by `/health` + `/summary`. The < 10,000 rows/day figure
+now depends on usage, not on the architecture: a request costs a bucket, not a row.
 
-## Phase 4 — Direct blog publishing & `Z:` backup (P1) · batch 9-B
+## Phase 4 — Direct blog publishing, export parity, Web Push & MCP (P1) · batch 9-B · delivered 2026-12-18
 
-- Editable publish prompt (with `{{title}}`/`{{body}}` variables and a restore-default), a
-  prefilled HTML draft cached per post, and cron-driven scheduled publishing (Neon/FreeRun bakes
-  the HTML ahead of time; the server flips `draft_html` → `published_html` at the minute).
-- Preview/regenerate, a sanitiser for author HTML, and a GFM fallback if the baked draft is
-  missing at publish time.
-- Zero-token backup of the note database to the home NAS (`Z:\Backups\Braidlog\`): schedule and
-  retention (7 daily / 4 weekly / 12 monthly) controlled from settings, `age` encryption, an
-  offsite second copy, and a monthly restore drill (`PRAGMA integrity_check` + FTS5 rebuild) whose
-  result shows as a badge. `wrangler d1 export` cannot handle the `memos_fts` virtual table, so the
-  agent exports the 20 domain tables individually.
-- Export / import parity — lift the import 200-file / 6 MiB limit so a 48 MiB / 201+ memo export restores round-trip, include attachment blobs, and add an automated restore verification drill (from `ae71810d` / `dee618e4`).
-- Real-time PWA smartphone push notifications (Web Push + VAPID): `push_subscriptions` D1 table, `sw.js` `push` / `notificationclick` handlers, settings toggle + filter (all vs. agent-authored posts/comments only, excluding self-writes), immediate `ctx.waitUntil` dispatch on note/comment creation with automatic `404`/`410` subscription cleanup.
-- MCP collaboration expansion on `POST /api/v1/mcp`: add `get_summary`, `update_note`, and `add_comment` tools alongside the existing `query_notes` / `read_note` / `ingest_note`, plus an optional agent event stream (SSE / webhook) aligned with `MCP + Events`, so external agents can collaborate without polling.
+- ✅ **Publishing a post directly.** `blog_settings.publish_prompt` holds an editable bake prompt
+  with `{{title}}` and `{{body}}` (`GET/PUT /api/v1/blog/publish-prompt`, `POST …/reset`); a prompt
+  that drops either placeholder is refused (`400 ERR|prompt_missing_placeholder`) because it would
+  bake the same page for every note. `POST /public-posts/publish` takes an optional `html` bake,
+  and `PUT /public-posts/:id/draft-html` / `POST /public-posts/:id/bake` store one later;
+  `published_html` is what the reader is served and the Markdown render is the **GFM fallback**
+  when no bake exists. Every author HTML goes through a server-side allowlist sanitiser
+  (`src/lib/html-sanitize.ts`): no `<script>`/`<style>`/`<iframe>`/`<form>`, no `on*` handlers, no
+  `javascript:` or `data:` (images excepted), `rel="noopener noreferrer"` forced on links, and the
+  removed-tag count is echoed back to the author.
+- ✅ **Scheduled publishing.** `scheduled_at` + `schedule_status` (`pending` → `done`, `canceled`),
+  excluded from every public read while the minute has not arrived (index, RSS, sitemap, the page
+  itself), flipped by a **per-minute cron** (`triggers.crons` in `wrangler.staging.jsonc` →
+  `scheduled()` in `src/worker.ts`) whose logic is `flipDuePosts()` — idempotent, paged, and also
+  exposed as `POST /api/v1/public-posts/run-due`.
+- ✅ **Export / import parity.** `GET /api/v1/export` streams the workspace as one JSON document
+  (notes → comments → edges → attachments, page by page, so peak memory is one page); `?blobs=1`
+  inlines the attachment bytes a note points at. Import lifts the old 200-file / 6 MiB / 512 KB
+  ceilings to **5,000 files / 48 MiB / 4 MiB per note**, accepts `Content-Encoding: gzip`
+  (decompressed size re-checked), restores attachments under their original keys, and refuses an
+  encoding it cannot read (`415`) instead of guessing. `POST /api/v1/export/verify` is the restore
+  drill: note/comment/edge counts, orphan comments and edges, `ingest_hash` against content, and
+  whether the attachments a note links to still exist — it writes nothing.
+- ✅ **Web Push, end to end.** `migrations/0013` adds `push_subscriptions` (plus the five public
+  blog tables `0001`–`0012` never carried, all `IF NOT EXISTS` so the migration passes over the
+  live database) and the additive blog/telemetry columns are added by the runtime ensure path
+  (`PRAGMA table_info` first — SQLite has no `ADD COLUMN IF NOT EXISTS`). VAPID **ES256** signing
+  and **RFC 8291 `aes128gcm`** encryption are implemented on Web Crypto
+  (`src/lib/web-push.ts`); the suite decrypts a payload with the receiver's own keys. `sw.js` → v7
+  answers `push` and `notificationclick`; the panel (`NotificationPanel`) turns it on, picks the
+  filter (`all` / `agents` / `comments`), sends a test and explains a missing permission or a
+  deployment without keys. A write you made yourself never notifies you, and a `404`/`410` answer
+  deletes the dead subscription instead of pushing forever.
+- ✅ **MCP collaboration.** `tools/list` now answers **six** tools — `query_notes`, `read_note`,
+  `ingest_note`, `get_summary`, `update_note` (requires `expected_version`; a stale write answers
+  `-32009` with the current version) and `add_comment` — each with all four `Tool.annotations`.
+  `initialize` carries `instructions` naming the event stream (`GET /api/v1/events/stream`), signed
+  webhooks and the `/sync` catch-up cursor, so a client can collaborate without polling.
 
-**Exit gate:** scheduled publish E2E PASS (bake → flip → live URL → unpublish), one backup + one
-restore drill PASS, and a failed backup that is never silent (26-hour no-report alert).
+**Exit gate.** Scheduled publish passes end to end (`bake → schedule → invisible → run-due → live
+URL`, `tests/qa-batch9-b.test.ts` 30 tests); the export/verify drill passes on a seeded workspace
+and fails when a comment is orphaned; the sanitiser is tested against six attack shapes; the push
+payload round-trips through a receiver implementation. The `Z:` backup stays where it is — a
+Lenovo-side encrypted copy of the D1 export on a schedule — and is *not* re-implemented here.
 
-## Phase 5 — Legacy cleanup & CI quality gates (P2) · batch 9-C
+## Phase 5 — Legacy cleanup & CI quality gates (P2) · batch 9-C · delivered 2026-12-18
 
-- Rename the D1 databases (`supernote-v2-staging-apac`, `-staging`, `-demo`) without downtime.
-- Retire `projects/supernote-v2` → `projects/braidlog`, the `pcdoor` client header, the `flaremo`
-  CLI and its tokens once the v1 data move is finished.
-- Billing, pricing & refund (`/pricing`, `/billing`, `/refund`) remain deferred until public launch (free-tier exemption noted while private/staging).
-- CI: run the E2E set (10 features) and a 750-note INP regression check on every push; a PR that
-  moves INP past the Phase 2 gate fails.
+- ✅ **Legacy identifiers are gone from the gated tree.** `createSupernoteApp` → `createBraidlogApp`
+  across `src/` and every test; `src/`, `web/src/` and `migrations/` contain **zero** occurrences of
+  `flaremo`, `supernote` or `pcdoor`. Two excused lines remain and are asserted as such in
+  `tests/qa-batch9-c.test.ts`: `wrangler.staging.jsonc` and `wrangler.demo.jsonc` name the live D1
+  databases (`supernote-v2-staging-apac`, `supernote-v2-demo`). Renaming a database that holds 140
+  real notes is a data migration with downtime, not a find-and-replace, so the binding keeps its
+  name and the roadmap keeps the reason.
+- ✅ **CI quality gates.** `.github/workflows/ci.yml` gained a second job that builds the product
+  and then *measures* it on every push: `npm run e2e` (the 10-feature set over HTTP against a
+  freshly booted `dist/node.js`), `npm run perf:gate` (query/write p95 budgets, 10/10 conditional
+  `304` on `/changes` and `/sync`, initial JS+CSS bytes) and `npm run inp:gate` (Playwright
+  Chromium, 390×844, CPU 4×, Event Timing INP p95 < 200 ms). A pull request that moves INP past the
+  Phase 2 gate or the bundle past 620 KB fails.
+- **Deferred on purpose:** billing/pricing/refund (`/pricing`, `/billing`, `/refund`) stay out
+  until public launch, and the `projects/supernote-v2` folder keeps its name — it is the path every
+  agent and skill already points at, and renaming it would break them without changing a byte of
+  what ships.
 
-**Exit gate:** no legacy identifier in `src/`, `web/src/`, `migrations/` or the wrangler configs
-(`flaremo`, `supernote`, `pcdoor`), CI green on the gates. Today's count is not zero and this phase
-is where it becomes zero: `createSupernoteApp` is the exported app factory, `SUPERNOTE_URL`/
-`SUPERNOTE_TOKEN` are read as fallbacks for pre-rename installs, and the wrangler staging config
-still names the `supernote-v2-*` databases.
+**Exit gate.** Identifier gate green (the test walks the directories), CI green on all three gates,
+`npm test` **366/366**.
 
 ---
 
 ## How to verify a phase
 
 ```bash
-npm test                 # contract + unit + DOM suites (310 today)
+npm test                 # contract + unit + DOM suites (366 today)
 npm run typecheck        # tsc --noEmit, server
 npm --prefix web run build
+npm run e2e              # 10 features over HTTP against dist/node.js
+npm run perf:gate        # latency + 304 + bundle budgets
+npm run inp:gate         # Chromium 390×844, CPU 4×, Event Timing INP
 npx wrangler deploy -c wrangler.staging.jsonc   # braidlog-staging
 ```
 

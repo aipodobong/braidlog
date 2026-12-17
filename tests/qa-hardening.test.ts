@@ -5,7 +5,7 @@
 // scope, the side doors around it, media URLs, and the graph read's node scope.
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
-import { createSupernoteApp } from "../src/app.js";
+import { createBraidlogApp } from "../src/app.js";
 import { NodeSqliteAdapter } from "../src/storage/sqlite-adapter.js";
 import { extractOgMedia, renderBlogIndexHtml, DEFAULT_BLOG_SETTINGS } from "../src/lib/public-blog.js";
 import { seoSignals, firstParagraph, imageAltStats } from "../web/src/lib/seo-signal.js";
@@ -14,7 +14,7 @@ const initSql = readFileSync(new URL("../migrations/0001_init.sql", import.meta.
 
 function setup() {
   const storage = new NodeSqliteAdapter(":memory:", initSql);
-  const app = createSupernoteApp({
+  const app = createBraidlogApp({
     storage,
     buildSha: "qa",
     bootstrapTokens: {

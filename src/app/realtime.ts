@@ -1,14 +1,12 @@
 // Change notification: the in-process fan-out plus signed webhook delivery.
-import {
-  changeFeed,
-  isAllowedWebhookUrl,
-  webhookSignature,
-  type ChangeEvent,
-  type ChangeEventType,
-} from "../lib/change-feed.js";
+import { changeFeed, isAllowedWebhookUrl, webhookSignature, type ChangeEvent, type ChangeEventType } from "../lib/change-feed.js";
+import { createPushNotifier } from "./push.js";
 import type { AppDeps } from "./types.js";
 
 export function createRealtime(deps: AppDeps) {
+  // Phase 4 (9-B): a committed write also reaches the phone, through one place — this is where
+  // every note and comment event already passes, so no route has to remember to notify.
+  const push = createPushNotifier(deps);
   // --- Real-time notifications: SSE fan-out + signed webhook delivery (Roadmap B3) ---
   /** Run work after the response where the runtime supports it (Workers `waitUntil`). */
   function background(c: unknown, work: Promise<unknown>): void {
@@ -74,10 +72,14 @@ export function createRealtime(deps: AppDeps) {
           error = err instanceof Error ? err.name : "fetch_failed";
         }
         try {
-          await deps.storage.execute(
-            "UPDATE webhooks SET last_status = ?, last_delivery_at = ?, last_error = ? WHERE id = ?",
-            [status, new Date().toISOString(), error, hook.id],
-          );
+          // A delivery status column is bookkeeping: the Phase 3 breaker stops it at 85% of the
+          // day's writes before it stops anything a person can see.
+          if (deps.writeBudget?.allowsNonEssential() ?? true) {
+            await deps.storage.execute(
+              "UPDATE webhooks SET last_status = ?, last_delivery_at = ?, last_error = ? WHERE id = ?",
+              [status, new Date().toISOString(), error, hook.id],
+            );
+          }
         } catch {
           // delivery bookkeeping must never fail the write that caused it
         }
@@ -108,8 +110,10 @@ export function createRealtime(deps: AppDeps) {
     };
     changeFeed.publish(event);
     background(c, deliverToWebhooks(event));
+    // Web Push is the third transport: no keys, no work; a dead subscription removes itself.
+    if (deps.webPush) background(c, push.notify(event));
     return event;
   }
 
-  return { background, deliverToWebhooks, emitChange };
+  return { background, deliverToWebhooks, emitChange, pushNotifier: push };
 }

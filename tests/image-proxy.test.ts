@@ -1,11 +1,11 @@
 import { readFileSync } from "node:fs";
 import { describe, expect, it, vi, afterEach } from "vitest";
-import { createSupernoteApp } from "../src/app.js";
+import { createBraidlogApp } from "../src/app.js";
 import { NodeSqliteAdapter } from "../src/storage/sqlite-adapter.js";
 import { checkPublicHttpUrl } from "../src/app/http/ssrf.js";
 
 const initSql = readFileSync(new URL("../migrations/0001_init.sql", import.meta.url), "utf8");
-const app = createSupernoteApp({ storage: new NodeSqliteAdapter(":memory:", initSql), buildSha: "test-sha" });
+const app = createBraidlogApp({ storage: new NodeSqliteAdapter(":memory:", initSql), buildSha: "test-sha" });
 afterEach(() => vi.unstubAllGlobals());
 
 describe("image proxy", () => {

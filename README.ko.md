@@ -80,6 +80,21 @@ curl -s -X POST 'https://braidlog-demo.aipodobong.workers.dev/api/v1/ingest' -H 
 | --- | --- |
 | <img src="docs/assets/mobile-gallery-390.png" width="240" alt="Braidlog 갤러리(390x844): 노트 카드 두 열 배치"> | <img src="docs/assets/mobile-detail-390.png" width="240" alt="Braidlog 노트 화면(390x844): 도구줄과 본문"> |
 
+## 2026-12-18 업데이트 — 배치9-A·9-B·9-C (Phase 3·4·5)
+
+로드맵의 마지막 세 단계를 한 번에 마무리했습니다. 셋 다 비용이거나 기능이고, 셋 다 말이 아니라 측정으로 닫았습니다.
+
+- **요청이 행이 아니라 버킷을 씁니다.** `agent_api_stats_rollup`이 격리 환경의 메모리에서 요청을 모아 (에이전트·엔드포인트·메서드·상태·10분 버킷)마다 `UPSERT` 한 줄만 씁니다. 3,000요청인 날도 144버킷 × 실제로 쓰인 엔드포인트 수가 전부입니다. `GET /api/v1/agent/stats`는 롤업과 메모리 버퍼를 합산해, 방금 처리한 호출까지 숫자에 들어갑니다.
+- **일일 쓰기 예산과 서킷 브레이커.** 모든 쓰기가 카운터 하나(`d1_write_budget`)로 모입니다. **70%**에서 사이드바가 경고하고, **85%**에서는 부가 기록(텔레메트리·블로그 조회수·웹훅 마지막 상태)만 멈춥니다. 노트·댓글·계정 쓰기는 멈추지 않습니다. 상태는 `/api/v1/health`(`write_budget`)와 `/api/v1/summary`에 공개됩니다.
+- **`GET /api/v1/sync?cursor=…`** — `(updated_at, id)` 커서 이후 바뀐 것만 얇은 행으로 답하고, 약한 `ETag`로 조용한 1초를 본문 없는 `304`로 끝냅니다. 목록을 다시 읽지 않는 1초 폴링용입니다.
+- **직접 발행.** 발행 프롬프트를 직접 고치고(`{{title}}`, `{{body}}`, 기본값 복원 한 번), 포스트의 HTML을 `draft_html`로 저장한 뒤 예약한 분에 분 단위 크론이 `published_html`로 뒤집습니다. 베이크가 없으면 마크다운(GFM) 폴백으로 그립니다. 작성자 HTML은 허용 목록 새니타이저를 통과합니다 — 스크립트·`on*`·`javascript:`/`data:` URL 없음.
+- **복원 수준의 내보내기.** `GET /api/v1/export`가 워크스페이스 전체를 JSON으로 스트리밍하고(`?blobs=1`이면 첨부까지), 가져오기는 48MiB·5,000파일·gzip을 받으며 첨부를 원래 키로 되돌립니다. `POST /api/v1/export/verify`는 복원 검증 드릴입니다 — 건수·고아 참조·`ingest_hash` 대조·첨부 존재까지 확인하고 아무것도 쓰지 않습니다.
+- **스마트폰 알림.** Web Push를 제대로: VAPID **ES256** + **RFC 8291 `aes128gcm`**을 Web Crypto로 구현하고, `sw.js`가 `push`/`notificationclick`을 처리하며, 설정 패널에서 필터(전체/에이전트 글·댓글만/댓글만)와 테스트 알림을 쓸 수 있습니다. 내가 쓴 글은 알림으로 오지 않고, `404`/`410`을 받은 구독은 스스로 지워집니다.
+- **MCP가 3종에서 6종으로.** `get_summary`, `update_note`(낡은 `expected_version`은 현재 버전과 함께 거절), `add_comment`가 추가됐고, 모든 도구가 `Tool.annotations` 네 가지를 명시하며, `initialize`가 SSE 스트림·서명 웹훅·`/sync` 커서를 알려 줍니다 — 폴링 없는 협업.
+- **레거시 식별자 정리.** `src/`·`web/src/`·`migrations/`에 `flaremo`·`supernote`·`pcdoor`가 0건입니다(`createBraidlogApp`으로 통일, 실존 D1 `database_name` 두 줄만 의도적으로 유지). CI는 이제 푸시마다 10개 기능 E2E, 성능 예산, 그리고 390×844·CPU 4배 스로틀의 INP 흐름을 실행합니다.
+
+게이트: `npm test` **366/366**, `npm run e2e` **10/10**, `npm run perf:gate` **6/6**(query p95 4ms, write p95 10ms, `/changes`·`/sync` 304 10/10·0바이트, 초기 JS+CSS 560KB), 두 프로그램 `tsc` 0오류·빌드 성공.
+
 ## 2026-12-18 업데이트 — 배치8-D (첫 카드가 더는 네트워크를 기다리지 않습니다)
 
 배치8-C는 정직한 한계로 끝났습니다 — 첫 카드는 `/api/v1/query` 왕복 한 번과 엔트리 번들 부팅이었고, 누른 순간 안에서는 줄일 수 없었습니다. 이번 배치는 그 왕복을 빠르게 만드는 대신 첫 카드에서 빼냅니다. 이미 이곳에 와 본 독자라면 첫 페이지가 기기에 이미 있습니다.

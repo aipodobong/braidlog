@@ -1,4 +1,4 @@
--- Supernote v2 Clean-room SQLite/D1 Schema (7 tables + FTS5)
+-- Braidlog v2 clean-room SQLite/D1 schema (7 tables + FTS5)
 
 CREATE TABLE IF NOT EXISTS memos (
   id TEXT PRIMARY KEY,

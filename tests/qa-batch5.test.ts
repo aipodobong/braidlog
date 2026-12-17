@@ -8,7 +8,7 @@
 import { readFileSync } from "node:fs";
 import { inflateRawSync } from "node:zlib";
 import { describe, expect, it } from "vitest";
-import { createSupernoteApp } from "../src/app.js";
+import { createBraidlogApp } from "../src/app.js";
 import { NodeSqliteAdapter } from "../src/storage/sqlite-adapter.js";
 import { DEFAULT_BLOG_SETTINGS, generateRssXml } from "../src/lib/public-blog.js";
 
@@ -17,7 +17,7 @@ const asJson = (r: Response) => r.json() as Promise<any>;
 
 function setup() {
   const storage = new NodeSqliteAdapter(":memory:", initSql);
-  const app = createSupernoteApp({
+  const app = createBraidlogApp({
     storage,
     buildSha: "qa-batch5",
     bootstrapTokens: {

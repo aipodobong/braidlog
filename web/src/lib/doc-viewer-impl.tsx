@@ -7,7 +7,7 @@ import { isPreviewableDocument } from "./doc-kinds";
 
 /**
  * C1: in-browser document preview for note attachments — PDF, Word, Excel, and Hangul
- * HWP/HWPX — ported from the Supernote v1 codebase.
+ * HWP/HWPX — ported from the v1 codebase (see ROADMAP § Phase 5 for the identifier policy).
  *
  * Everything renders in the browser; no file leaves for a conversion service. Only
  * `@file-viewer/*` (Apache-2.0) and its MIT dependencies are used — the AGPL packages

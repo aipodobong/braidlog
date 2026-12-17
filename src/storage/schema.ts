@@ -1,4 +1,5 @@
 ﻿import type { DatabaseSync } from "node:sqlite";
+import type { StorageAdapter } from "./adapter.js";
 
 /**
  * The human sign-in tables from `migrations/0005_human_auth.sql`, as plain statements.
@@ -273,8 +274,19 @@ export function ensureCollabSchema(db: DatabaseSync): void {
       ...MENTIONS_DDL,
       // 0011 (public blog mode).
       ...BLOG_DDL,
+      // 0013 (Phase 3/4: the telemetry rollup, the write budget and push subscriptions).
+      ...OPS_DDL,
     ].join(";\n") + ";",
   );
+
+  // The blog columns added after 0011 (Phase 4 · 9-B), one ALTER per absent column.
+  for (const table of new Set(BLOG_EXTRA_COLUMNS.map((c) => c.table))) {
+    const existing = tableColumns(table);
+    if (existing.length === 0) continue;
+    for (const extra of BLOG_EXTRA_COLUMNS.filter((c) => c.table === table)) {
+      if (!existing.includes(extra.column)) db.exec(extra.ddl);
+    }
+  }
 }
 
 /** Ensure the public blog tables exist (idempotent, safe to call every isolate). */
@@ -382,5 +394,81 @@ export function ensurePublicBlogSchema(db: DatabaseSync): void {
        )`,
       "CREATE INDEX IF NOT EXISTS idx_blog_series_drafts_series ON blog_series_drafts(series_id)",
     ].join(";\n") + ";");
+  }
+}
+
+/**
+ * Columns the blog gained after `0011` (Phase 4 · 9-B), added by reading `PRAGMA table_info`
+ * first: `ALTER TABLE … ADD COLUMN` has no `IF NOT EXISTS`, so a blind re-run would fail the
+ * whole batch and leave a half-migrated table. They are not in `migrations/0013` for the same
+ * reason — that file must pass over the live database, whose 140 notes are not re-creatable.
+ */
+export const BLOG_EXTRA_COLUMNS: Array<{ table: string; column: string; ddl: string }> = [
+  { table: "public_posts", column: "draft_html", ddl: "ALTER TABLE public_posts ADD COLUMN draft_html TEXT" },
+  { table: "public_posts", column: "draft_html_at", ddl: "ALTER TABLE public_posts ADD COLUMN draft_html_at TEXT" },
+  { table: "public_posts", column: "draft_html_by", ddl: "ALTER TABLE public_posts ADD COLUMN draft_html_by TEXT" },
+  { table: "public_posts", column: "published_html", ddl: "ALTER TABLE public_posts ADD COLUMN published_html TEXT" },
+  { table: "public_posts", column: "html_baked_at", ddl: "ALTER TABLE public_posts ADD COLUMN html_baked_at TEXT" },
+  { table: "public_posts", column: "scheduled_at", ddl: "ALTER TABLE public_posts ADD COLUMN scheduled_at TEXT" },
+  { table: "public_posts", column: "schedule_status", ddl: "ALTER TABLE public_posts ADD COLUMN schedule_status TEXT" },
+  { table: "blog_settings", column: "publish_prompt", ddl: "ALTER TABLE blog_settings ADD COLUMN publish_prompt TEXT" },
+];
+
+/**
+ * The tables Phase 3 and 4 need, as `CREATE TABLE IF NOT EXISTS` (migration `0013` is the normal
+ * path; this is the deploy-token path, where `wrangler d1 migrations apply` cannot run).
+ */
+export const OPS_DDL: string[] = [
+  `CREATE TABLE IF NOT EXISTS agent_api_stats_rollup (
+     agent_id TEXT NOT NULL, endpoint TEXT NOT NULL, method TEXT NOT NULL, status INTEGER NOT NULL,
+     bucket_start TEXT NOT NULL, calls INTEGER NOT NULL DEFAULT 0, req_bytes INTEGER NOT NULL DEFAULT 0,
+     res_bytes INTEGER NOT NULL DEFAULT 0, updated_at TEXT NOT NULL,
+     PRIMARY KEY (agent_id, endpoint, method, status, bucket_start))`,
+  "CREATE INDEX IF NOT EXISTS idx_stats_rollup_bucket ON agent_api_stats_rollup(bucket_start)",
+  `CREATE TABLE IF NOT EXISTS d1_write_budget (
+     day TEXT PRIMARY KEY, rows INTEGER NOT NULL DEFAULT 0, budget INTEGER NOT NULL DEFAULT 0,
+     updated_at TEXT NOT NULL)`,
+  `CREATE TABLE IF NOT EXISTS push_subscriptions (
+     id TEXT PRIMARY KEY, owner TEXT NOT NULL, endpoint TEXT NOT NULL UNIQUE,
+     p256dh TEXT NOT NULL, auth TEXT NOT NULL, filter TEXT NOT NULL DEFAULT 'all',
+     enabled INTEGER NOT NULL DEFAULT 1, created_at TEXT NOT NULL, updated_at TEXT NOT NULL,
+     last_success_at TEXT, last_status INTEGER, last_error TEXT)`,
+  "CREATE INDEX IF NOT EXISTS idx_push_owner ON push_subscriptions(owner, enabled)",
+];
+
+/** Create the Phase 3/4 tables when they are missing. Idempotent, safe on every isolate. */
+export async function ensureOpsSchema(storage: StorageAdapter): Promise<void> {
+  for (const ddl of OPS_DDL) {
+    try {
+      await storage.execute(ddl);
+    } catch {
+      // A database that refuses DDL (a read-only replica) answers reads with fewer columns
+      // rather than failing every request; the routes below already treat a missing table as
+      // "this deployment has the feature off".
+    }
+  }
+}
+
+/** Add the blog columns the deploy database is missing, one `ALTER` per absent column. */
+export async function ensureBlogColumns(storage: StorageAdapter): Promise<void> {
+  const columnsOf = async (table: string): Promise<string[]> => {
+    try {
+      const rows = await storage.query<{ name?: string }>(`PRAGMA table_info(${table})`);
+      return rows.map((row) => String(row.name ?? "")).filter(Boolean);
+    } catch {
+      return [];
+    }
+  };
+  for (const table of new Set(BLOG_EXTRA_COLUMNS.map((c) => c.table))) {
+    const existing = await columnsOf(table);
+    if (existing.length === 0) continue; // the table itself is missing; BLOG_DDL creates it
+    for (const extra of BLOG_EXTRA_COLUMNS.filter((c) => c.table === table)) {
+      if (existing.includes(extra.column)) continue;
+      try {
+        await storage.execute(extra.ddl);
+      } catch {
+        // Concurrent isolates race here; the loser's "duplicate column" is not an error.
+      }
+    }
   }
 }

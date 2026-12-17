@@ -10,7 +10,7 @@
 //   · the same tag list, written with a line break in it, came back as one glued label.
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
-import { createSupernoteApp } from "../src/app.js";
+import { createBraidlogApp } from "../src/app.js";
 import { NodeSqliteAdapter } from "../src/storage/sqlite-adapter.js";
 import { normalizeTags } from "../src/lib/note-utils.js";
 import { DEFAULT_BLOG_SETTINGS, renderBlogPostHtml } from "../src/lib/public-blog.js";
@@ -26,7 +26,7 @@ const WRITE = {
 
 function setup() {
   const storage = new NodeSqliteAdapter(":memory:", initSql);
-  const app = createSupernoteApp({
+  const app = createBraidlogApp({
     storage,
     buildSha: "test-sha",
     bootstrapTokens: {

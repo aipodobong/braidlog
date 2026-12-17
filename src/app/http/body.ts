@@ -143,5 +143,71 @@ async function readFormDataCapped(
   }
 }
 
-export { readTextWithLimit, readJsonBody, readFormDataCapped };
+/** Read a body as bytes, counted as they arrive and never buffering past `maxBytes`. */
+async function readBytesWithLimit(
+  c: JsonBodyContext,
+  maxBytes: number,
+): Promise<{ ok: true; bytes: Uint8Array } | { ok: false; tooLarge: true }> {
+  const declaredRaw = c.req.header("content-length");
+  if (declaredRaw !== undefined && declaredRaw !== "") {
+    const declared = Number(declaredRaw);
+    if (Number.isFinite(declared) && declared > maxBytes) return { ok: false, tooLarge: true };
+  }
+  const body = c.req.raw?.body as ReadableStream<Uint8Array> | null | undefined;
+  if (!body) {
+    const raw = await c.req.text();
+    const bytes = new TextEncoder().encode(raw);
+    return bytes.byteLength > maxBytes ? { ok: false, tooLarge: true } : { ok: true, bytes };
+  }
+  const reader = body.getReader();
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    if (!value) continue;
+    total += value.byteLength;
+    if (total > maxBytes) {
+      await reader.cancel().catch(() => undefined);
+      return { ok: false, tooLarge: true };
+    }
+    chunks.push(value);
+  }
+  const out = new Uint8Array(total);
+  let offset = 0;
+  for (const chunk of chunks) {
+    out.set(chunk, offset);
+    offset += chunk.byteLength;
+  }
+  return { ok: true, bytes: out };
+}
+
+/**
+ * Read a bulk import body, gzip included.
+ *
+ * A 48 MiB workspace travels as a few MiB of gzip, and `readTextWithLimit` would try to decode
+ * those bytes as UTF-8 first. `Content-Encoding: gzip` is therefore decompressed here (and the
+ * decompressed size is checked against the same ceiling, because compression ratios lie), so a
+ * large export restores round-trip without a second request per chunk.
+ */
+async function readImportText(
+  c: JsonBodyContext,
+  maxBytes: number,
+): Promise<{ ok: true; text: string } | { ok: false; tooLarge: true } | { ok: false; unsupported: string }> {
+  const encoding = (c.req.header("content-encoding") ?? "").trim().toLowerCase();
+  if (!encoding || encoding === "identity") return readTextWithLimit(c, maxBytes);
+  if (encoding !== "gzip") return { ok: false, unsupported: encoding };
+  const raw = await readBytesWithLimit(c, maxBytes);
+  if (!raw.ok) return raw;
+  try {
+    const stream = new Response(new Blob([raw.bytes]).stream().pipeThrough(new DecompressionStream("gzip")));
+    const text = await stream.text();
+    if (new TextEncoder().encode(text).byteLength > maxBytes) return { ok: false, tooLarge: true };
+    return { ok: true, text };
+  } catch {
+    return { ok: false, unsupported: "gzip_decode_failed" };
+  }
+}
+
+export { readTextWithLimit, readJsonBody, readFormDataCapped, readBytesWithLimit, readImportText };
 export type { JsonBodyContext, UploadContext };

@@ -110,6 +110,16 @@ export function normalizeSummary(raw: unknown): WorkspaceSummary | null {
     actors,
     humans: typeof body.humans === "number" ? body.humans : actors.filter((row) => row.kind === "human").length,
     agents: typeof body.agents === "number" ? body.agents : actors.filter((row) => row.kind === "agent").length,
+    // A stored copy from before Phase 3 simply has no budget: the badge then draws nothing.
+    write_budget: (() => {
+      const raw = body.write_budget as { used?: unknown; budget?: unknown; pct?: unknown; state?: unknown } | undefined;
+      if (!raw || typeof raw !== "object") return null;
+      const state = raw.state === "blocked" || raw.state === "warn" ? raw.state : "ok";
+      const used = count(raw.used);
+      const budget = count(raw.budget);
+      if (!Number.isFinite(used) || !Number.isFinite(budget) || budget <= 0) return null;
+      return { used, budget, pct: count(raw.pct), state };
+    })(),
   };
 }
 

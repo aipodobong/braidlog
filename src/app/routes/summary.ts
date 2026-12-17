@@ -10,7 +10,7 @@ import type { AppContext } from "../context.js";
 import type { ApiPrefix, App } from "../types.js";
 
 export function registerSummaryRoute(app: App, prefix: ApiPrefix, ctx: AppContext): void {
-  const { deps, actorSet, authenticate } = ctx;
+  const { deps, actorSet, authenticate, writeBudget } = ctx;
 
   app.get(`${prefix}/summary`, async (c) => {
     const authErr = await authenticate(c, false);
@@ -62,6 +62,9 @@ export function registerSummaryRoute(app: App, prefix: ApiPrefix, ctx: AppContex
       .filter((row) => row.name.length > 0)
       .sort((a, b) => b.count - a.count || a.name.localeCompare(b.name));
 
+    // Phase 3: the chrome also carries the day's write budget, so the person sees the breaker
+    // before a bookkeeping write is skipped rather than after.
+    const budget = writeBudget.snapshot();
     return c.json({
       ok: true,
       notes: Number(noteRows[0]?.notes ?? 0),
@@ -71,6 +74,14 @@ export function registerSummaryRoute(app: App, prefix: ApiPrefix, ctx: AppContex
       actors,
       humans: actors.filter((row) => row.kind === "human").length,
       agents: actors.filter((row) => row.kind === "agent").length,
+      write_budget: {
+        day: budget.day,
+        used: budget.used,
+        budget: budget.budget,
+        pct: budget.pct,
+        state: budget.state,
+        remaining: budget.remaining,
+      },
     });
   });
 }

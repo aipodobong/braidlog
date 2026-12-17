@@ -1,10 +1,20 @@
-import { createSupernoteApp, withSecurityHeaders } from "./app.js";
+import { createBraidlogApp, withSecurityHeaders } from "./app.js";
 import { GENERATED_BUILD_SHA, GENERATED_DEPLOYED_AT } from "./generated-build-info.js";
 import { aiAnswerText, normalizeInsightText } from "./lib/insight-text.js";
 import type { AiAdapter } from "./storage/adapter.js";
 import { R2BlobAdapter } from "./storage/blob-adapter.js";
 import { CloudflareVectorAdapter, D1StorageAdapter } from "./storage/d1-adapter.js";
-import { AVATAR_DDL, GUARDRAIL_COLUMNS, FOLDER_DDL, HUMAN_AUTH_DDL, MENTIONS_DDL, SHARE_DDL, ensurePublicBlogSchema } from "./storage/schema.js";
+import {
+  AVATAR_DDL,
+  GUARDRAIL_COLUMNS,
+  FOLDER_DDL,
+  HUMAN_AUTH_DDL,
+  MENTIONS_DDL,
+  SHARE_DDL,
+  ensureBlogColumns as ensureBlogColumnsStorage,
+  ensurePublicBlogSchema,
+} from "./storage/schema.js";
+import { flipDuePosts } from "./lib/publish-schedule.js";
 
 export interface Env {
   DB: D1Database;
@@ -23,6 +33,12 @@ export interface Env {
   READ_ONLY_DEMO?: string;
   /** Trust `X-Forwarded-For` behind your own proxy. Unset on the plain Workers route. */
   TRUST_PROXY?: string;
+  /** Rows written per UTC day before the breaker warns (70%) / stops bookkeeping writes (85%). */
+  D1_DAILY_WRITE_BUDGET?: string;
+  /** Web Push (VAPID). All three absent means the feature is off and a write skips the dispatch. */
+  VAPID_PUBLIC_KEY?: string;
+  VAPID_PRIVATE_KEY?: string;
+  VAPID_SUBJECT?: string;
 }
 
 /**
@@ -270,7 +286,51 @@ function ensureBlogSchema(db: D1Database): Promise<void> {
   return blogSchemaReady;
 }
 
+/**
+ * The cron entry point (`triggers.crons` in the wrangler config, every minute).
+ *
+ * One job, and it is idempotent: any post whose scheduled minute has arrived becomes live. A run
+ * that fails or is cut short leaves its rows `pending`, and the next minute picks them up — which
+ * is why the trigger needs no state of its own. `/api/v1/public-posts/run-due` calls the same
+ * function so a deployment without cron triggers still publishes.
+ */
+async function runScheduledPublish(env: Env, ctx: ExecutionContext): Promise<void> {
+  const storage = new D1StorageAdapter(env.DB);
+  await ensureBlogSchema(env.DB).catch(() => undefined);
+  await ensureBlogColumnsSafe(env.DB).catch(() => undefined);
+  const result = await flipDuePosts(storage).catch((err) => {
+    console.error("scheduled_publish_failed", err instanceof Error ? err.message : String(err));
+    return { flipped: 0, fallback: 0, ids: [] as string[] };
+  });
+  if (result.flipped > 0) {
+    console.log(JSON.stringify({ evt: "scheduled_publish", ...result }));
+  }
+  ctx.waitUntil(Promise.resolve());
+}
+
+/**
+ * The blog columns added after `0011`, ensured once per isolate for a deploy token that cannot
+ * run `wrangler d1 migrations apply`. D1 has no `ADD COLUMN IF NOT EXISTS`, so the helper reads
+ * `PRAGMA table_info` first and adds only what is missing.
+ */
+let blogColumnsReady: Promise<void> | null = null;
+function ensureBlogColumnsSafe(db: D1Database): Promise<void> {
+  if (!blogColumnsReady) {
+    blogColumnsReady = ensureBlogColumnsStorage(new D1StorageAdapter(db)).catch((err) => {
+      blogColumnsReady = null;
+      console.error("blog_columns_failed", err instanceof Error ? err.message : String(err));
+      throw err;
+    });
+  }
+  return blogColumnsReady;
+}
+
 export default {
+  /** The cron handler: Cloudflare calls this on the schedule, never a reader. */
+  async scheduled(_event: ScheduledController, env: Env, ctx: ExecutionContext): Promise<void> {
+    await runScheduledPublish(env, ctx);
+  },
+
   async fetch(request: Request, env: Env, ctx: ExecutionContext) {
     const url = new URL(request.url);
 
@@ -333,7 +393,9 @@ export default {
     // exist before the app runs a query; this is a memoised no-op after the first request.
     await ensureGuardrailSchema(env.DB);
     await ensureBlogSchema(env.DB);
+    ctx.waitUntil(ensureBlogColumnsSafe(env.DB));
     ctx.waitUntil(ensureCursorIndex(env.DB));
+    // Phase 3 (9-A): the app wraps this adapter in a write counter, which feeds the day's budget.
     const storage = new D1StorageAdapter(env.DB);
     const vector = env.VECTORIZE && env.AI ? new CloudflareVectorAdapter(env.VECTORIZE, env.AI) : undefined;
     const bootstrapTokens: Record<string, { agentId: string; role: "read" | "write" | "admin" }> = {};
@@ -344,8 +406,17 @@ export default {
       bootstrapTokens[env.BOOTSTRAP_READ_TOKEN] = { agentId: "demo-visitor", role: "read" };
     }
 
-    const app = createSupernoteApp({
+    const app = createBraidlogApp({
       storage,
+      dailyWriteBudget: Number(env.D1_DAILY_WRITE_BUDGET ?? 0) || undefined,
+      webPush:
+        env.VAPID_PUBLIC_KEY && env.VAPID_PRIVATE_KEY
+          ? {
+              publicKey: env.VAPID_PUBLIC_KEY,
+              privateKey: env.VAPID_PRIVATE_KEY,
+              subject: env.VAPID_SUBJECT ?? "mailto:owner@example.com",
+            }
+          : undefined,
       vector,
       ai: createWorkerAi(env),
       blob: env.BUCKET ? new R2BlobAdapter(env.BUCKET) : undefined,

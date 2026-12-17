@@ -1,7 +1,8 @@
 // Per-app state: who counts as a person, the AI expansion cache and the lazily
-// added insight columns. Everything here is created once per `createSupernoteApp()`
+// added insight columns. Everything here is created once per `createBraidlogApp()`
 // call, never at module scope, so two apps in one process stay independent.
 import { humanActorSet } from "../lib/note-utils.js";
+import { ensureBlogColumns, ensureOpsSchema } from "../storage/schema.js";
 import type { AppDeps } from "./types.js";
 
 export function createAppState(deps: AppDeps) {
@@ -89,8 +90,7 @@ const humanActorIdsByStorage = new WeakMap<object, { ids: Set<string>; at: numbe
     return { keywords, source: "ai", used_today: expansionCountToday, daily_cap: expansionDailyCap };
   }
 
-  let insightColumnsReady = false;
-  async function ensureInsightColumns(): Promise<void> {
+  let insightColumnsReady = false;  async function ensureInsightColumns(): Promise<void> {
     if (insightColumnsReady) return;
     for (const ddl of [
       "ALTER TABLE memos ADD COLUMN insight_md TEXT",
@@ -106,6 +106,27 @@ const humanActorIdsByStorage = new WeakMap<object, { ids: Set<string>; at: numbe
     insightColumnsReady = true;
   }
 
+  /**
+   * The Phase 3/4 tables and blog columns, created once per app instance.
+   *
+   * `migrations/0013` is the normal path on D1; a deploy-only API token cannot run it, and a Node
+   * SQLite database only ever executes `0001`/`0002`, so the same shape is ensured here. The
+   * promise is shared by every caller, so a burst of requests pays one DDL pass, not one each.
+   */
+  let opsSchema: Promise<void> | null = null;
+  function ensureOpsTables(): Promise<void> {
+    if (!opsSchema) {
+      opsSchema = (async () => {
+        await ensureOpsSchema(deps.storage);
+        await ensureBlogColumns(deps.storage);
+      })().catch(() => {
+        // Let the next request try again instead of caching a failure forever.
+        opsSchema = null;
+      });
+    }
+    return opsSchema;
+  }
+
   return {
     baseHumanActors,
     forgetHumanActorCache,
@@ -113,5 +134,6 @@ const humanActorIdsByStorage = new WeakMap<object, { ids: Set<string>; at: numbe
     actorSet,
     expandQueryCached,
     ensureInsightColumns,
+    ensureOpsTables,
   };
 }

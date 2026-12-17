@@ -13,13 +13,13 @@ export { CONTENT_SECURITY_POLICY, THEME_BOOTSTRAP_CSP_HASH } from "./app/http/se
 export { withSecurityHeaders };
 export type { AppDeps };
 
-export function createSupernoteApp(deps: AppDeps) {
+export function createBraidlogApp(deps: AppDeps) {
   const app = new OpenAPIHono<{ Variables: Variables }>();
 
   // One context per app instance: state and helpers are never module-level, so two apps
   // in one process (two test suites, two tenants) stay independent.
   const ctx = createAppContext(deps);
-  const { authenticate } = ctx;
+  const { authenticate, statsBuffer, flushTelemetry, ensureOpsTables } = ctx;
 
   // Every response (API, SPA fallback, static files served by the Node adapter) carries the
   // policy and the no-referrer header. Worker assets are wrapped in `worker.ts`.
@@ -39,6 +39,10 @@ export function createSupernoteApp(deps: AppDeps) {
   });
 
   // Per-agent byte telemetry middleware for /api/* and /api/v1/*
+  //
+  // Phase 3 (9-A): a request is folded into a 10-minute bucket held in this isolate's memory and
+  // written as one `UPSERT` per bucket, instead of one D1 row per call. The tail (rollup + the
+  // day's write count) runs behind `waitUntil` on Workers, so it never adds to the response.
   app.use("/api/*", async (c, next) => {
     const reqBytes = Number(c.req.header("content-length") ?? 0);
     await next();
@@ -67,28 +71,36 @@ export function createSupernoteApp(deps: AppDeps) {
           const resText = await cloned.text().catch(() => "");
           return new TextEncoder().encode(resText).byteLength;
         })();
-    const record = (async () => {
-      try {
-        await deps.storage.execute(
-          `INSERT INTO agent_api_stats (agent_id, endpoint, method, status, req_bytes, res_bytes, created_at)
-           VALUES (?, ?, ?, ?, ?, ?, ?)`,
-          [agentId, path, c.req.method, c.res.status, reqBytes, resBytes, new Date().toISOString()],
-        );
-      } catch {
-        // telemetry must never break API responses
-      }
-    })();
-    // On Workers, keep the response flusher from waiting on a stats row.
     try {
-      const ctx = c.executionCtx;
-      if (ctx && typeof ctx.waitUntil === "function") {
-        ctx.waitUntil(record);
-        return;
+      statsBuffer.record({
+        agentId,
+        endpoint: path,
+        method: c.req.method,
+        status: c.res.status,
+        reqBytes,
+        resBytes,
+      });
+    } catch {
+      // telemetry must never break API responses
+    }
+    // On Workers, keep the response flusher from waiting on bookkeeping. A Node/test host has no
+    // execution context, so the write is awaited there — which is also what makes a local
+    // `GET /agent/stats` answer with the request that was just served.
+    let waited = false;
+    const tail = (async () => {
+      await ensureOpsTables();
+      await flushTelemetry(true);
+    })().catch(() => undefined);
+    try {
+      const exec = c.executionCtx;
+      if (exec && typeof exec.waitUntil === "function") {
+        exec.waitUntil(tail);
+        waited = true;
       }
     } catch {
       // Node has no execution context; fall through and await the write.
     }
-    await record;
+    if (!waited) await tail;
   });
 
   registerApiRoutes(app, "/api/v1", ctx);

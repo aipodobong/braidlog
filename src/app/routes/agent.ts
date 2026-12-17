@@ -1,9 +1,11 @@
 // Agent-facing surfaces: the guide, byte telemetry, insights and the MCP endpoint.
-import { AGENT_GUIDE } from "../constants.js";
+import { AGENT_GUIDE, MAX_COMMENT_BYTES } from "../constants.js";
 import { errText } from "../errors.js";
 import { readTextWithLimit } from "../http/body.js";
 import { buildLocalInsight, extractHeadingsL1, extractSummaryL0, extractTags, extractTitle, sha256Hex, stripFrontmatter } from "../../lib/note-utils.js";
 import { carriesScope, checkNoteWrite } from "../notes/guardrails.js";
+import { mergeAgentTotals } from "../../lib/agent-stats.js";
+import type { AgentTotal } from "../../lib/agent-stats.js";
 import type { AppContext } from "../context.js";
 import type { ApiPrefix, App, MemoRow } from "../types.js";
 
@@ -36,6 +38,36 @@ const MCP_TOOLS = [
     inputSchema: { type: "object", properties: { content: { type: "string" } }, required: ["content"] },
     annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
   },
+  {
+    name: "get_summary",
+    description: "Workspace totals (notes, tags, actors) and the day's D1 write budget",
+    inputSchema: { type: "object", properties: {} },
+    annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+  },
+  {
+    name: "update_note",
+    description: "Replace a note's Markdown. expected_version is required: a stale write is refused, not merged",
+    inputSchema: {
+      type: "object",
+      properties: {
+        id: { type: "string" },
+        content: { type: "string" },
+        expected_version: { type: "integer", minimum: 1 },
+      },
+      required: ["id", "content", "expected_version"],
+    },
+    annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: false },
+  },
+  {
+    name: "add_comment",
+    description: "Comment on a note without editing it (the way a comment-only agent proposes a change)",
+    inputSchema: {
+      type: "object",
+      properties: { id: { type: "string" }, content: { type: "string" } },
+      required: ["id", "content"],
+    },
+    annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
+  },
 ] as const;
 
 export function registerAgentGuideRoute(app: App, prefix: ApiPrefix, ctx: AppContext): void {
@@ -45,7 +77,7 @@ export function registerAgentGuideRoute(app: App, prefix: ApiPrefix, ctx: AppCon
 }
 
 export function registerAgentStatsRoute(app: App, prefix: ApiPrefix, ctx: AppContext): void {
-  const { deps, authenticate, demoPrivateReadDenied } = ctx;
+  const { deps, authenticate, demoPrivateReadDenied, statsBuffer, writeBudget, ensureOpsTables } = ctx;
 
     // 10. Agent Stats (Tokenomics telemetry)
     app.get(`${prefix}/agent/stats`, async (c) => {
@@ -56,11 +88,52 @@ export function registerAgentStatsRoute(app: App, prefix: ApiPrefix, ctx: AppCon
       }
       const denied = demoPrivateReadDenied(c, c.get("auth"));
       if (denied) return denied;
-      const rows = await deps.storage.query(
-        `SELECT agent_id, COUNT(*) AS calls, SUM(req_bytes) AS req_bytes, SUM(res_bytes) AS res_bytes
-         FROM agent_api_stats GROUP BY agent_id ORDER BY calls DESC`,
-      );
-      return c.json({ ok: true, agents: rows });
+      await ensureOpsTables();
+      // Phase 3: the rollup is what a request writes now; `agent_api_stats` still holds the rows
+      // written before the rollup existed, so both are summed and a deployment keeps its history.
+      // The buffer in this isolate is added on top, so a caller sees the call it just made.
+      const totals: AgentTotal[] = [];
+      try {
+        const rows = await deps.storage.query<AgentTotal>(
+          `SELECT agent_id, SUM(calls) AS calls, SUM(req_bytes) AS req_bytes, SUM(res_bytes) AS res_bytes
+             FROM (
+               SELECT agent_id, calls, req_bytes, res_bytes FROM agent_api_stats_rollup
+               UNION ALL
+               SELECT agent_id, 1 AS calls, req_bytes, res_bytes FROM agent_api_stats
+             )
+            GROUP BY agent_id`,
+        );
+        for (const row of rows) {
+          totals.push({
+            agent_id: String(row.agent_id ?? ""),
+            calls: Number(row.calls ?? 0),
+            req_bytes: Number(row.req_bytes ?? 0),
+            res_bytes: Number(row.res_bytes ?? 0),
+          });
+        }
+      } catch {
+        // No rollup table yet (a deploy token that cannot run DDL): the legacy table still answers.
+        const rows = await deps.storage.query<AgentTotal>(
+          `SELECT agent_id, COUNT(*) AS calls, SUM(req_bytes) AS req_bytes, SUM(res_bytes) AS res_bytes
+             FROM agent_api_stats GROUP BY agent_id ORDER BY calls DESC`,
+        );
+        for (const row of rows) {
+          totals.push({
+            agent_id: String(row.agent_id ?? ""),
+            calls: Number(row.calls ?? 0),
+            req_bytes: Number(row.req_bytes ?? 0),
+            res_bytes: Number(row.res_bytes ?? 0),
+          });
+        }
+      }
+      const agents = mergeAgentTotals(totals, statsBuffer.pendingRows());
+      return c.json({
+        ok: true,
+        agents,
+        // How many buckets are still in this isolate's memory (diagnostics; they are included above).
+        buffered_buckets: statsBuffer.pendingCount,
+        write_budget: writeBudget.snapshot(),
+      });
     });
 
 }
@@ -194,7 +267,7 @@ export function registerInsightRoute(app: App, prefix: ApiPrefix, ctx: AppContex
 }
 
 export function registerMcpRoute(app: App, prefix: ApiPrefix, ctx: AppContext): void {
-  const { deps, safeSyncWikilinkEdges, syncInboundWikilinks, authenticate, emitChange } = ctx;
+  const { deps, safeSyncWikilinkEdges, syncInboundWikilinks, authenticate, emitChange, writeBudget } = ctx;
 
     // 14. MCP JSON-RPC 2.0
     app.post(`${prefix}/mcp`, async (c) => {
@@ -281,6 +354,16 @@ export function registerMcpRoute(app: App, prefix: ApiPrefix, ctx: AppContext): 
               protocolVersion: "2025-03-26",
               serverInfo: { name: "braidlog", version: "2.0.0" },
               capabilities: { tools: {} },
+              // Phase 4: collaboration without polling. A client that can hold a connection reads
+              // the SSE stream; one that cannot registers a webhook. Both carry the same event
+              // shape, so a tool call and an event describe the same note the same way.
+              instructions: [
+                "Braidlog MCP: query_notes, read_note, ingest_note, get_summary, update_note, add_comment.",
+                "update_note requires expected_version; a 409 answer carries the current version.",
+                "Live events: GET /api/v1/events/stream (SSE, text/event-stream, `Last-Event-ID` replays).",
+                "No long connection: POST /api/v1/webhooks registers a signed POST per matching event.",
+                "Cheap catch-up after a disconnect: GET /api/v1/sync?cursor=<cursor> (weak ETag, 304).",
+              ].join(" "),
             },
           });
         }
@@ -407,6 +490,186 @@ export function registerMcpRoute(app: App, prefix: ApiPrefix, ctx: AppContext): 
             await syncInboundWikilinks(title, id).catch(() => 0);
             await emitChange(c, "note.created", { id, title, version: 1 }, auth.agentId, { via: "mcp" });
             return c.json({ jsonrpc: "2.0", id: rpcId, result: { content: [{ type: "text", text: JSON.stringify({ ok: true, id, version: 1, dedup: 0, actor: auth.agentId }) }] } });
+          }
+          if (name === "get_summary") {
+            const auth = c.get("auth");
+            const [noteRow] = await deps.storage.batch([
+              {
+                sql: `SELECT SUM(CASE WHEN status = 'normal' THEN 1 ELSE 0 END) AS notes,
+                             SUM(CASE WHEN status = 'archived' THEN 1 ELSE 0 END) AS archived
+                        FROM memos WHERE status IN ('normal', 'archived')`,
+                params: [],
+              },
+            ]) as [Array<{ notes: number; archived: number | null }>];
+            const tagRow = await deps.storage.first<{ tags: number }>(
+              "SELECT COUNT(DISTINCT json_each.value) AS tags FROM memos m, json_each(m.tags_json) WHERE m.status = 'normal'",
+            );
+            const actors = await deps.storage.query<{ last_actor: string }>(
+              "SELECT DISTINCT last_actor FROM memos WHERE status = 'normal' AND last_actor IS NOT NULL AND last_actor != ''",
+            );
+            const budget = writeBudget.snapshot();
+            return c.json({
+              jsonrpc: "2.0",
+              id: rpcId,
+              result: {
+                content: [
+                  {
+                    type: "text",
+                    text: JSON.stringify({
+                      ok: true,
+                      notes: Number(noteRow[0]?.notes ?? 0),
+                      archived: Number(noteRow[0]?.archived ?? 0),
+                      tags: Number(tagRow?.tags ?? 0),
+                      actors: actors.map((row) => row.last_actor),
+                      write_budget: { day: budget.day, used: budget.used, budget: budget.budget, state: budget.state },
+                      caller: auth.agentId,
+                    }),
+                  },
+                ],
+              },
+            });
+          }
+          if (name === "update_note") {
+            const auth = c.get("auth");
+            if (deps.readOnlyDemo) return rpcError(-32003, "Read-only demo: writes are disabled", "demo_read_only");
+            if (auth.role === "read") return rpcError(-32003, "Read-only token cannot edit notes", "forbidden_read_only_token");
+            if (typeof args.id !== "string" || !args.id.trim()) {
+              return rpcError(-32602, "Invalid params: id must be a non-empty string", "invalid_id");
+            }
+            if (typeof args.content !== "string") {
+              return rpcError(-32602, "Invalid params: content must be a string", "invalid_content");
+            }
+            if (typeof args.expected_version !== "number" || !Number.isInteger(args.expected_version) || args.expected_version < 1) {
+              return rpcError(-32602, "Invalid params: expected_version must be a positive integer", "invalid_expected_version");
+            }
+            const id = args.id.trim();
+            const row = await deps.storage.first<MemoRow>("SELECT * FROM memos WHERE id = ? AND status != 'trashed'", [id]);
+            if (!row) return rpcError(-32004, "Note not found");
+            // The same guard the REST save uses: a human lock and a folder scope both bind here.
+            const guard = checkNoteWrite(auth, row, { targetFolder: row.folder ?? null });
+            if (guard) return rpcError(-32003, guard.body, guard.body.replace(/^ERR\|/, ""));
+            if (args.expected_version !== row.version) {
+              return c.json({
+                jsonrpc: "2.0",
+                id: rpcId,
+                error: {
+                  code: -32009,
+                  message: "Version conflict",
+                  data: `ERR|version_conflict current_version=${row.version}`,
+                },
+              });
+            }
+            const nextContent = stripFrontmatter(args.content);
+            if (!nextContent.trim()) return rpcError(-32602, "Empty content", "empty_content");
+            const nextTitle = extractTitle(nextContent);
+            const nextVersion = row.version + 1;
+            const now = new Date().toISOString();
+            const nextHash = await sha256Hex(nextContent);
+            try {
+              await deps.storage.batch([
+                {
+                  sql: `UPDATE memos
+                           SET content = ?, title = ?, summary_l0 = ?, headings_json = ?, tags_json = ?,
+                               version = ?, last_actor = ?, updated_at = ?,
+                               ingest_hash = CASE WHEN EXISTS (SELECT 1 FROM memos WHERE ingest_hash = ? AND id != ?) THEN NULL ELSE ? END
+                         WHERE id = ? AND version = ? AND status != 'trashed'`,
+                  params: [
+                    nextContent,
+                    nextTitle,
+                    extractSummaryL0(nextContent),
+                    JSON.stringify(extractHeadingsL1(nextContent)),
+                    JSON.stringify(extractTags(nextContent)),
+                    nextVersion,
+                    auth.agentId,
+                    now,
+                    nextHash,
+                    id,
+                    nextHash,
+                    id,
+                    row.version,
+                  ],
+                },
+                {
+                  sql: `INSERT INTO memo_snapshots (id, memo_id, version, content, reason, actor, created_at)
+                        SELECT ?, ?, ?, ?, 'edit', ?, ?
+                         WHERE EXISTS (SELECT 1 FROM memos WHERE id = ? AND version = ?)
+                           AND NOT EXISTS (SELECT 1 FROM memos WHERE id = ? AND version = ? AND content != ?)`,
+                  params: [crypto.randomUUID(), id, row.version, row.content, auth.agentId, now, id, nextVersion, id, nextVersion, nextContent],
+                },
+              ]);
+            } catch (err) {
+              console.error("mcp_update_failed", err instanceof Error ? err.message : String(err));
+              return rpcError(-32603, "Could not update the note", "update_failed");
+            }
+            // Derived state: the wikilink graph and the vector index follow the same tail path.
+            await safeSyncWikilinkEdges(id, nextContent);
+            await syncInboundWikilinks(nextTitle, id).catch(() => 0);
+            if (deps.vector) {
+              await deps.vector.upsert(id, `${nextTitle}\n${nextContent.slice(0, 2000)}`, { title: nextTitle }).catch(() => {});
+            }
+            await emitChange(c, "note.updated", { id, title: nextTitle, version: nextVersion }, auth.agentId, {
+              via: "mcp",
+              folder: row.folder ?? "",
+            });
+            return c.json({
+              jsonrpc: "2.0",
+              id: rpcId,
+              result: {
+                content: [
+                  {
+                    type: "text",
+                    text: JSON.stringify({ ok: true, id, version: nextVersion, title: nextTitle, updated_at: now }),
+                  },
+                ],
+              },
+            });
+          }
+          if (name === "add_comment") {
+            const auth = c.get("auth");
+            if (deps.readOnlyDemo) return rpcError(-32003, "Read-only demo: writes are disabled", "demo_read_only");
+            if (typeof args.id !== "string" || !args.id.trim()) {
+              return rpcError(-32602, "Invalid params: id must be a non-empty string", "invalid_id");
+            }
+            if (typeof args.content !== "string" || !args.content.trim()) {
+              return rpcError(-32602, "Invalid params: content must not be empty", "empty_content");
+            }
+            const id = args.id.trim();
+            const note = await deps.storage.first<{ id: string; title: string; status: string }>(
+              "SELECT id, title, status FROM memos WHERE id = ?",
+              [id],
+            );
+            if (!note || note.status === "trashed") return rpcError(-32004, "Note not found");
+            const text = args.content.trim();
+            // A comment is capped like a REST comment (MAX_COMMENT_BYTES), and a folder scope still
+            // applies: a token issued for one folder must not comment elsewhere.
+            const bytes = new TextEncoder().encode(text).byteLength;
+            if (bytes > MAX_COMMENT_BYTES) return rpcError(-32602, "Comment is too long", "comment_too_long");
+            if (carriesScope(auth)) {
+              const row = await deps.storage.first<{ folder: string | null }>("SELECT folder FROM memos WHERE id = ?", [id]);
+              const folder = String(row?.folder ?? "");
+              const allowed = (auth.allowedFolders ?? []).map((entry) => entry.replace(/^\/+|\/+$/g, ""));
+              const within = allowed.some((entry) => folder === entry || folder.startsWith(`${entry}/`));
+              if (!within) return rpcError(-32003, "Folder scope denied", "folder_scope_denied");
+            }
+            const commentId = crypto.randomUUID();
+            const now = new Date().toISOString();
+            await deps.storage.execute(
+              "INSERT INTO comments (id, memo_id, content, author, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?)",
+              [commentId, id, text, auth.agentId, now, now],
+            );
+            await emitChange(c, "comment.created", { id, version: null }, auth.agentId, { comment_id: commentId, via: "mcp" });
+            return c.json({
+              jsonrpc: "2.0",
+              id: rpcId,
+              result: {
+                content: [
+                  {
+                    type: "text",
+                    text: JSON.stringify({ ok: true, id, comment_id: commentId, author: auth.agentId, created_at: now }),
+                  },
+                ],
+              },
+            });
           }
           return rpcError(-32602, `Unknown tool: ${name}`);
         }

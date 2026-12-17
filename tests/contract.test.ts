@@ -3,7 +3,7 @@ import { inflateRawSync } from "node:zlib";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
-import { createSupernoteApp } from "../src/app.js";
+import { createBraidlogApp } from "../src/app.js";
 import { LocalFsBlobAdapter } from "../src/storage/local-blob-adapter.js";
 import { NodeSqliteAdapter } from "../src/storage/sqlite-adapter.js";
 import type { VectorAdapter } from "../src/storage/adapter.js";
@@ -51,7 +51,7 @@ function setupTestApp(opts?: { readOnlyDemo?: boolean; storage?: NodeSqliteAdapt
       ftsReady = false;
     }
   }
-  const app = createSupernoteApp({
+  const app = createBraidlogApp({
     storage,
     vector: opts?.vector,
     buildSha: "test-sha",
@@ -88,7 +88,10 @@ describe("Braidlog Contract Suite (48 checks)", () => {
     expect(guide.status).toBe(200);
     const guideText = await guide.text();
     expect(guideText).toContain("Braidlog");
-    expect(guideText.split("\n").length).toBe(36);
+    // Phase 4 added lines 36–41 (sync, budget, MCP tools, push, export/import, blog publishing).
+    expect(guideText.split("\n").length).toBe(42);
+    expect(guideText).toContain("GET /api/v1/sync");
+    expect(guideText).toContain("write_budget");
     expect(guideText).toContain("/api/v1/tokens");
     expect(guideText).toContain("GET /api/v1/trash");
 
@@ -105,7 +108,11 @@ describe("Braidlog Contract Suite (48 checks)", () => {
     expect(llmsText).toContain("/api/v1/trash");
     expect(llmsText).toContain("/history");
     expect(llmsText).toContain("/comments");
-    expect(llmsText.split("\n").length).toBeLessThanOrEqual(34);
+    // Phase 4 added five lines (sync, budget, MCP tools, push, export, blog); llms.txt stays a
+    // one-screen file, so the ceiling moves with the features and not to "however long it gets".
+    expect(llmsText.split("\n").length).toBeLessThanOrEqual(40);
+    expect(llmsText).toContain("/api/v1/sync");
+    expect(llmsText).toContain("/api/v1/push/settings");
   });
 
   it("2. Scoped auth enforces read-only vs write tokens with ERR| codes", async () => {
@@ -314,6 +321,8 @@ describe("Braidlog Contract Suite (48 checks)", () => {
   });
 
   it("10a. MCP tools/list declares all four behaviour hints, as booleans, on every tool", async () => {
+    // Phase 4 (9-B) grew the list from three tools to six; the contract this test guards is that
+    // every tool states all four hints, and that the hints describe what the tool does.
     const { app } = setupTestApp();
     const list = (await asJson(
       await app.request("/api/v1/mcp", {
@@ -330,6 +339,11 @@ describe("Braidlog Contract Suite (48 checks)", () => {
       read_note: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
       // A write, but a repeatable one: the content hash dedups onto the existing note.
       ingest_note: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+      // Phase 4: totals are a read; update_note is a destructive write that cannot be repeated
+      // blindly (it demands expected_version); add_comment appends a new row every call.
+      get_summary: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+      update_note: { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: false },
+      add_comment: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
     };
     expect(list.result.tools.map((t) => t.name).sort()).toEqual(Object.keys(expected).sort());
     for (const tool of list.result.tools) {
@@ -496,7 +510,7 @@ describe("Braidlog Contract Suite (48 checks)", () => {
       expect(res.status).toBe(401);
       expect(await res.text()).toBe("ERR|unauthorized");
     }
-    const cnt = await storage.first<{ c: number }>("SELECT COUNT(*) AS c FROM agent_api_stats");
+    const cnt = await storage.first<{ c: number }>("SELECT COUNT(*) AS c FROM agent_api_stats_rollup");
     expect(cnt?.c).toBe(0);
   });
 
@@ -518,7 +532,7 @@ describe("Braidlog Contract Suite (48 checks)", () => {
       body: JSON.stringify({ expected_version: 1, ops: [{ op: "replace", target: "b1", text: "Updated" }] }),
     });
 
-    const adminApp = createSupernoteApp({
+    const adminApp = createBraidlogApp({
       storage,
       bootstrapTokens: { "tok-admin": { agentId: "owner", role: "admin" } },
     });
@@ -602,7 +616,7 @@ describe("Braidlog Contract Suite (48 checks)", () => {
 
   it("22. Migration: admin /import preserves id, tags, timestamps, comments, and edges", async () => {
     const { storage } = setupTestApp();
-    const adminApp = createSupernoteApp({
+    const adminApp = createBraidlogApp({
       storage,
       bootstrapTokens: { "tok-admin": { agentId: "owner", role: "admin" } },
     });
@@ -653,7 +667,7 @@ describe("Braidlog Contract Suite (48 checks)", () => {
     });
     expect(tooManyTags.status).toBe(400);
 
-    const adminApp = createSupernoteApp({
+    const adminApp = createBraidlogApp({
       storage,
       bootstrapTokens: { "tok-admin": { agentId: "owner", role: "admin" } },
     });
@@ -679,7 +693,7 @@ describe("Braidlog Contract Suite (48 checks)", () => {
   it("24. Audit P0: PATCH & reindex sync VectorAdapter embeddings", async () => {
     const upserts: string[] = [];
     const storage = new NodeSqliteAdapter(":memory:", initSql);
-    const app = createSupernoteApp({
+    const app = createBraidlogApp({
       storage,
       vector: {
         async upsert(id) { upserts.push(id); },
@@ -713,10 +727,10 @@ describe("Braidlog Contract Suite (48 checks)", () => {
 
   it("25. Read-only demo skips agent_api_stats D1 writes", async () => {
     const { app, storage } = setupTestApp({ readOnlyDemo: true });
-    const before = await storage.first<{ cnt: number }>("SELECT COUNT(*) AS cnt FROM agent_api_stats", []);
+    const before = await storage.first<{ cnt: number }>("SELECT COUNT(*) AS cnt FROM agent_api_stats_rollup", []);
     const res = await app.request("/api/v1/query?q=Braidlog", { headers: H_READ });
     expect(res.status).toBe(200);
-    const after = await storage.first<{ cnt: number }>("SELECT COUNT(*) AS cnt FROM agent_api_stats", []);
+    const after = await storage.first<{ cnt: number }>("SELECT COUNT(*) AS cnt FROM agent_api_stats_rollup", []);
     expect(after?.cnt).toBe(before?.cnt);
   });
 
@@ -734,7 +748,7 @@ describe("Braidlog Contract Suite (48 checks)", () => {
 
   it("27. /import deduplicates identical edges while preserving distinct valid_from history", async () => {
     const storage = new NodeSqliteAdapter(":memory:", initSql);
-    const app = createSupernoteApp({
+    const app = createBraidlogApp({
       storage,
       bootstrapTokens: { "tok-admin": { agentId: "owner", role: "admin" } },
     });
@@ -757,19 +771,30 @@ describe("Braidlog Contract Suite (48 checks)", () => {
     expect(j2.edges_imported).toBe(0);
   });
 
-  it("28. Pre-parse size guards reject >6MiB /import and >1MiB /mcp with 413", async () => {
+  it("28. Pre-parse size guards reject an over-ceiling /import and an over-1MiB /mcp with 413", async () => {
     const storage = new NodeSqliteAdapter(":memory:", initSql);
-    const app = createSupernoteApp({
+    const app = createBraidlogApp({
       storage,
       bootstrapTokens: { "tok-admin": { agentId: "owner", role: "admin" } },
     });
     const H_ADM = { Authorization: "Bearer tok-admin", "Content-Type": "application/json" };
+    // Phase 4 raised the import ceiling from 6 MiB to 48 MiB (the JSON export's own size), so the
+    // guard is asserted where it now stands: one byte over 48 MiB is still refused before parsing.
     const bigImport = await app.request("/api/v1/import", {
       method: "POST",
-      headers: { ...H_ADM, "Content-Length": String(6_291_457) },
+      headers: { ...H_ADM, "Content-Length": String(48 * 1024 * 1024 + 1) },
       body: "{}",
     });
     expect(bigImport.status).toBe(413);
+
+    // A 7 MiB body is inside the new ceiling: it reaches the parser and is answered as the bad
+    // document it is, instead of being refused for its size.
+    const medium = await app.request("/api/v1/import", {
+      method: "POST",
+      headers: { ...H_ADM, "Content-Length": String(7_000_000) },
+      body: "not-json",
+    });
+    expect(medium.status).toBe(400);
 
     const bigMcp = await app.request("/api/v1/mcp", {
       method: "POST",
@@ -813,7 +838,7 @@ describe("Braidlog Contract Suite (48 checks)", () => {
 
   it("31. File attachments: write upload -> public serve, read token 403, demo 403, unconfigured 501", async () => {
     const storage = new NodeSqliteAdapter(":memory:", initSql);
-    const app = createSupernoteApp({
+    const app = createBraidlogApp({
       storage,
       blob: new LocalFsBlobAdapter(mkdtempSync(join(tmpdir(), "sn2-blob-"))),
       bootstrapTokens: {
@@ -851,7 +876,7 @@ describe("Braidlog Contract Suite (48 checks)", () => {
     expect(readDenied.status).toBe(403);
     expect(await readDenied.text()).toBe("ERR|forbidden_read_only_token");
 
-    const readOnlyApp = createSupernoteApp({
+    const readOnlyApp = createBraidlogApp({
       storage,
       blob: new LocalFsBlobAdapter(mkdtempSync(join(tmpdir(), "sn2-blob-ro-"))),
       readOnlyDemo: true,
@@ -867,7 +892,7 @@ describe("Braidlog Contract Suite (48 checks)", () => {
     expect(demoDenied.status).toBe(403);
     expect(await demoDenied.text()).toBe("ERR|demo_read_only");
 
-    const noBlobApp = createSupernoteApp({
+    const noBlobApp = createBraidlogApp({
       storage,
       bootstrapTokens: { "tok-write": { agentId: "rina-main", role: "write" } },
     });
@@ -1153,7 +1178,7 @@ describe("Braidlog Contract Suite (48 checks)", () => {
   it("37. P1-4 AI query expansion: cache hits and per-UTC-day cap stop repeat AI calls", async () => {
     const calls: string[] = [];
     const storage = new NodeSqliteAdapter(":memory:", initSql);
-    const app = createSupernoteApp({
+    const app = createBraidlogApp({
       storage,
       aiExpansionDailyCap: 2,
       bootstrapTokens: {
@@ -1456,7 +1481,7 @@ describe("Query search regressions (3 checks)", () => {
         return hits;
       },
     };
-    const semantic = createSupernoteApp({
+    const semantic = createBraidlogApp({
       storage,
       vector,
       buildSha: "test-sha",
@@ -1646,7 +1671,7 @@ describe("Security & stability regressions (M1-M5, K1-K6, steering #131898/#1319
   it("50. M2: MCP ingest_note syncs vectors + wikilinks and restores a trashed duplicate", async () => {
     const upserts: string[] = [];
     const storage = new NodeSqliteAdapter(":memory:", initSql);
-    const app = createSupernoteApp({
+    const app = createBraidlogApp({
       storage,
       vector: {
         async upsert(id) { upserts.push(id); },
@@ -1733,7 +1758,7 @@ describe("Security & stability regressions (M1-M5, K1-K6, steering #131898/#1319
   it("52. M4: hard delete purges unreferenced attachments, keeps shared ones, DELETE /files is admin-only", async () => {
     const storage = new NodeSqliteAdapter(":memory:", initSql);
     const blob = new LocalFsBlobAdapter(mkdtempSync(join(tmpdir(), "sn2-blob-purge-")));
-    const app = createSupernoteApp({
+    const app = createBraidlogApp({
       storage,
       blob,
       bootstrapTokens: {
@@ -1951,7 +1976,7 @@ describe("Security & stability regressions (M1-M5, K1-K6, steering #131898/#1319
 
     // Round trip into a fresh workspace: the wikilink title and the tag both survive.
     const fresh = new NodeSqliteAdapter(":memory:", initSql);
-    const app2 = createSupernoteApp({
+    const app2 = createBraidlogApp({
       storage: fresh,
       bootstrapTokens: { "tok-write": { agentId: "rina-main", role: "write" } },
     });
@@ -1970,7 +1995,7 @@ describe("Security & stability regressions (M1-M5, K1-K6, steering #131898/#1319
 
   it("60. C1: READ_ONLY_DEMO accepts the web UI's demo-public-readonly read token", async () => {
     const storage = new NodeSqliteAdapter(":memory:", initSql);
-    const writer = createSupernoteApp({
+    const writer = createBraidlogApp({
       storage,
       bootstrapTokens: { "tok-write": { agentId: "rina-main", role: "write" } },
     });
@@ -1979,7 +2004,7 @@ describe("Security & stability regressions (M1-M5, K1-K6, steering #131898/#1319
       headers: H_WRITE,
       body: JSON.stringify({ content: "# Demo Visible\n\npublic body" }),
     });
-    const demo = createSupernoteApp({
+    const demo = createBraidlogApp({
       storage,
       readOnlyDemo: true,
       bootstrapTokens: { "demo-public-readonly": { agentId: "demo-visitor", role: "read" } },
@@ -2188,7 +2213,7 @@ describe("Security & stability regressions (M1-M5, K1-K6, steering #131898/#1319
 
     // Re-importing the same ZIP must skip `_braidlog/` and still import both notes.
     const fresh = new NodeSqliteAdapter(":memory:", initSql);
-    const app2 = createSupernoteApp({ storage: fresh, bootstrapTokens: { "tok-write": { agentId: "rina-main", role: "write" } } });
+    const app2 = createBraidlogApp({ storage: fresh, bootstrapTokens: { "tok-write": { agentId: "rina-main", role: "write" } } });
     const back = await app2.request("/api/v1/import", {
       method: "POST",
       headers: H_WRITE,
@@ -2208,7 +2233,7 @@ describe("Batch 2 organisation, activity and audit fixes", () => {
 
   function setup(readOnlyDemo = false) {
     const storage = new NodeSqliteAdapter(":memory:", initSql);
-    const app = createSupernoteApp({
+    const app = createBraidlogApp({
       storage,
       readOnlyDemo,
       blob: new LocalFsBlobAdapter(mkdtempSync(join(tmpdir(), "sn2-batch2-"))),
@@ -2644,7 +2669,7 @@ describe("Batch 2 organisation, activity and audit fixes", () => {
 
     // A fresh workspace imports the ZIP back, rebuilding folders from the manifest/paths.
     const fresh = new NodeSqliteAdapter(":memory:", initSql);
-    const app2 = createSupernoteApp({
+    const app2 = createBraidlogApp({
       storage: fresh,
       bootstrapTokens: {
         "tok-admin": { agentId: "owner-admin", role: "admin" },
@@ -2767,7 +2792,7 @@ describe("Batch 2 second audit: streaming stats, block edits, demo history, impo
 
   function setup(readOnlyDemo = false) {
     const storage = new NodeSqliteAdapter(":memory:", initSql);
-    const app = createSupernoteApp({
+    const app = createBraidlogApp({
       storage,
       readOnlyDemo,
       blob: new LocalFsBlobAdapter(mkdtempSync(join(tmpdir(), "sn2-batch2b-"))),
@@ -2792,7 +2817,7 @@ describe("Batch 2 second audit: streaming stats, block edits, demo history, impo
     expect(served.status).toBe(200);
     expect((await served.arrayBuffer()).byteLength).toBe(5);
     const rows = await storage.query<{ endpoint: string; method: string; res_bytes: number; status: number }>(
-      "SELECT endpoint, method, res_bytes, status FROM agent_api_stats WHERE endpoint LIKE ?",
+      "SELECT endpoint, method, res_bytes, status FROM agent_api_stats_rollup WHERE endpoint LIKE ?",
       [`%${up.key}%`],
     );
     expect(rows.length).toBe(1);
@@ -2877,8 +2902,8 @@ describe("Batch 2 second audit: streaming stats, block edits, demo history, impo
       "tok-write": { agentId: "rina-main", role: "write" as const },
       "tok-read": { agentId: "muse", role: "read" as const },
     };
-    const writer = createSupernoteApp({ storage, bootstrapTokens: tokens });
-    const app = createSupernoteApp({ storage, readOnlyDemo: true, bootstrapTokens: tokens });
+    const writer = createBraidlogApp({ storage, bootstrapTokens: tokens });
+    const app = createBraidlogApp({ storage, readOnlyDemo: true, bootstrapTokens: tokens });
     const seeded = (await asJson(
       await writer.request("/api/v1/ingest", {
         method: "POST",
@@ -2915,7 +2940,7 @@ describe("Batch 2 second audit: streaming stats, block edits, demo history, impo
     expect(authed.items[0].content).toContain("SECRET-DRAFT-ONE");
 
     // The demo's published read token is anonymous in effect and gets the same redaction.
-    const demoApp = createSupernoteApp({
+    const demoApp = createBraidlogApp({
       storage,
       readOnlyDemo: true,
       bootstrapTokens: { "demo-public-readonly": { agentId: "demo-visitor", role: "read" as const } },
@@ -3066,7 +3091,7 @@ describe("Collaboration & admin features (14 checks)", () => {
 
   function setupAdminApp(readOnlyDemo = false) {
     const storage = new NodeSqliteAdapter(":memory:", initSql);
-    const app = createSupernoteApp({
+    const app = createBraidlogApp({
       storage,
       readOnlyDemo,
       bootstrapTokens: {
@@ -3523,7 +3548,7 @@ describe("Final integration patch (D1 cursor, deflate ZIP, manifest restore, ato
 
   it("98. /import restores the _braidlog manifest (folder, pin, status, timestamps, comments)", async () => {
     const { app, storage } = setupTestApp();
-    const admin = createSupernoteApp({
+    const admin = createBraidlogApp({
       storage,
       bootstrapTokens: { "tok-admin": { agentId: "owner", role: "admin" } },
     });
@@ -3549,7 +3574,7 @@ describe("Final integration patch (D1 cursor, deflate ZIP, manifest restore, ato
     expect(entries.some((e) => e.name === "_braidlog/manifest.json")).toBe(true);
 
     const fresh = new NodeSqliteAdapter(":memory:", initSql);
-    const restoreApp = createSupernoteApp({
+    const restoreApp = createBraidlogApp({
       storage: fresh,
       bootstrapTokens: { "tok-admin": { agentId: "owner", role: "admin" } },
     });
@@ -3581,7 +3606,7 @@ describe("Final integration patch (D1 cursor, deflate ZIP, manifest restore, ato
 
     // Without the manifest the path still rebuilds the folder (documented fallback).
     const fresh2 = new NodeSqliteAdapter(":memory:", initSql);
-    const app3 = createSupernoteApp({ storage: fresh2, bootstrapTokens: { "tok-write": { agentId: "rina-main", role: "write" } } });
+    const app3 = createBraidlogApp({ storage: fresh2, bootstrapTokens: { "tok-write": { agentId: "rina-main", role: "write" } } });
     await app3.request("/api/v1/import", {
       method: "POST",
       headers: H_WRITE,
@@ -3620,7 +3645,7 @@ describe("Final integration patch (D1 cursor, deflate ZIP, manifest restore, ato
 
   it("100. /import is atomic: a mid-batch failure leaves zero memos, comments and edges", async () => {
     const { storage } = setupTestApp();
-    const admin = createSupernoteApp({
+    const admin = createBraidlogApp({
       storage,
       bootstrapTokens: { "tok-admin": { agentId: "owner", role: "admin" } },
     });
@@ -3661,7 +3686,7 @@ describe("Final integration patch (D1 cursor, deflate ZIP, manifest restore, ato
 
   it("102. A chunked upload with no Content-Length aborts at the 10 MB cap with 413", async () => {
     const storage = new NodeSqliteAdapter(":memory:", initSql);
-    const app = createSupernoteApp({
+    const app = createBraidlogApp({
       storage,
       blob: new LocalFsBlobAdapter(mkdtempSync(join(tmpdir(), "sn2-blob-cap-"))),
       bootstrapTokens: { "tok-write": { agentId: "rina-main", role: "write" } },
@@ -3762,7 +3787,7 @@ describe("Final integration patch (D1 cursor, deflate ZIP, manifest restore, ato
     const boom = async () => {
       throw new Error("storage exploded");
     };
-    const app = createSupernoteApp({
+    const app = createBraidlogApp({
       storage: { query: boom, first: boom, execute: boom, batch: boom } as unknown as NodeSqliteAdapter,
       bootstrapTokens: { "tok-write": { agentId: "rina-main", role: "write" } },
     });
@@ -3797,7 +3822,7 @@ describe("Final hardening patch (R1-R5, N1/N2, #1-#17, D-1/D-2/D-3/D-6, L4/L6)",
 
   function suite(readOnlyDemo = false) {
     const storage = new NodeSqliteAdapter(":memory:", initSql);
-    const app = createSupernoteApp({
+    const app = createBraidlogApp({
       storage,
       readOnlyDemo,
       blob: new LocalFsBlobAdapter(mkdtempSync(join(tmpdir(), "sn2-final-"))),
@@ -4181,7 +4206,7 @@ describe("Final hardening patch (R1-R5, N1/N2, #1-#17, D-1/D-2/D-3/D-6, L4/L6)",
     expect(((await objectContent.json()) as any).error.code).toBe(-32602);
 
     // A storage exception inside a tool keeps the JSON-RPC envelope and the request id.
-    const failing = createSupernoteApp({
+    const failing = createBraidlogApp({
       storage: {
         query: async () => {
           throw new Error("storage exploded");
@@ -4267,7 +4292,8 @@ describe("Final hardening patch (R1-R5, N1/N2, #1-#17, D-1/D-2/D-3/D-6, L4/L6)",
     expect(putRes.status).toBe(413);
     expect(await putRes.text()).toBe("ERR|payload_too_large");
 
-    const hugeImport = new Uint8Array(6_500_000).fill(0x7b);
+    // Phase 4: one byte over the 48 MiB ceiling, streamed with no Content-Length to declare it.
+    const hugeImport = new Uint8Array(48 * 1024 * 1024 + 1).fill(0x7b);
     const importRes = await app.request(
       new Request("http://localhost/api/v1/import", {
         method: "POST",
@@ -4356,7 +4382,7 @@ describe("Final hardening patch (R1-R5, N1/N2, #1-#17, D-1/D-2/D-3/D-6, L4/L6)",
         );
       },
     };
-    const app = createSupernoteApp({
+    const app = createBraidlogApp({
       storage: d1ish as unknown as NodeSqliteAdapter,
       bootstrapTokens: { "tok-write": { agentId: "rina-main", role: "write" } },
     });
@@ -4505,7 +4531,7 @@ describe("v2 roadmap batch: libsql, graph, realtime, viewer port and audit fixes
 
   function setup(opts?: { privateHooks?: boolean; storage?: NodeSqliteAdapter }) {
     const storage = opts?.storage ?? new NodeSqliteAdapter(":memory:", initSql);
-    const app = createSupernoteApp({
+    const app = createBraidlogApp({
       storage,
       buildSha: "roadmap-batch",
       allowPrivateWebhookTargets: opts?.privateHooks,
@@ -4935,7 +4961,7 @@ describe("v2 roadmap batch: libsql, graph, realtime, viewer port and audit fixes
 describe("Human sign-in (username + password)", () => {
   function setupHumanApp() {
     const storage = new NodeSqliteAdapter(":memory:", initSql);
-    const app = createSupernoteApp({
+    const app = createBraidlogApp({
       storage,
       buildSha: "test-human",
       bootstrapTokens: { "tok-admin": { agentId: "owner", role: "admin" } },
@@ -5119,7 +5145,7 @@ describe("Human sign-in (username + password)", () => {
 describe("Public share links", () => {
   function setupShareApp() {
     const storage = new NodeSqliteAdapter(":memory:", initSql);
-    const app = createSupernoteApp({
+    const app = createBraidlogApp({
       storage,
       buildSha: "test-share",
       bootstrapTokens: { "tok-admin": { agentId: "owner", role: "admin" } },
@@ -5190,7 +5216,7 @@ describe("2026-12-09 patch: SSRF, sessions, graph edges and libsql triggers", ()
 
   function setup() {
     const storage = new NodeSqliteAdapter(":memory:", initSql);
-    const app = createSupernoteApp({
+    const app = createBraidlogApp({
       storage,
       buildSha: "audit-patch",
       bootstrapTokens: {
@@ -5450,7 +5476,7 @@ describe("2026-12-09 integration patch: trash versions, comment actors, tag leng
 
   function setup() {
     const storage = new NodeSqliteAdapter(":memory:", initSql);
-    const app = createSupernoteApp({
+    const app = createBraidlogApp({
       storage,
       buildSha: "integration-patch",
       bootstrapTokens: {
@@ -6117,7 +6143,7 @@ describe("a tag count is the list its own press opens", () => {
   it("169. the deterministic insight ends on a sentence boundary instead of cutting at 240 chars", async () => {
     const storage = new NodeSqliteAdapter(":memory:", initSql);
     // No `ai`: this is the path a workspace without XAI_API_KEY / Workers AI takes.
-    const app = createSupernoteApp({
+    const app = createBraidlogApp({
       storage,
       bootstrapTokens: {
         "tok-write": { agentId: "rina-main", role: "write" as const },
@@ -6178,7 +6204,7 @@ describe("a tag count is the list its own press opens", () => {
 
   it("170. a comment can be edited and deleted by its author or an admin, and its mentions follow the edit", async () => {
     const storage = new NodeSqliteAdapter(":memory:", initSql);
-    const app = createSupernoteApp({
+    const app = createBraidlogApp({
       storage,
       bootstrapTokens: {
         "tok-admin": { agentId: "owner", role: "admin" as const },
@@ -6265,7 +6291,7 @@ describe("a tag count is the list its own press opens", () => {
 
   it("171. a folder can be created empty, renamed with its subtree, merged, and deleted without losing a note", async () => {
     const storage = new NodeSqliteAdapter(":memory:", initSql);
-    const app = createSupernoteApp({
+    const app = createBraidlogApp({
       storage,
       bootstrapTokens: {
         "tok-admin": { agentId: "owner", role: "admin" as const },
@@ -6362,7 +6388,7 @@ describe("a tag count is the list its own press opens", () => {
 
   it("172. avatars: people and admins set a face, and only an emoji, an https URL or a raster data URI is stored", async () => {
     const storage = new NodeSqliteAdapter(":memory:", initSql);
-    const app = createSupernoteApp({
+    const app = createBraidlogApp({
       storage,
       bootstrapTokens: {
         "tok-admin": { agentId: "owner", role: "admin" as const },

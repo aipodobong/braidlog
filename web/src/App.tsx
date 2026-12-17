@@ -7,7 +7,7 @@
  * `hooks/useNoteCache`, and the pure helpers under `lib/` and `types.ts`.
  */
 
-import { lazy, Suspense, useEffect, useRef, useSyncExternalStore } from "react";
+import { lazy, Suspense, useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { ArrowLeft, Home, LayoutGrid, Menu, Palette, Search } from "lucide-react";
 import { roleLabel } from "./lib/note-utils";
 import { warmAppChunks, warmOnFirstInteraction } from "./lib/prefetch-chunks";
@@ -34,6 +34,10 @@ const StatsView = lazy(() => import("./components/StatsView").then((m) => ({ def
 // 아바타 설정 is its own chunk: a reader who never changes a face never downloads the crop UI.
 const AvatarSettingsModal = lazy(() =>
   import("./components/AvatarSettingsModal").then((m) => ({ default: m.AvatarSettingsModal })),
+);
+// 알림 설정 (Phase 4): only a person who opens it downloads the Web Push UI.
+const NotificationPanel = lazy(() =>
+  import("./components/NotificationPanel").then((m) => ({ default: m.NotificationPanel })),
 );
 
 /**
@@ -94,6 +98,9 @@ function GraphSkeleton({ label }: { label: string }) {
 export function App() {
   const sidebar = useSidebarWidth();
   const wide = useIsWide();
+  // Which overlay is open. The notification panel is the shell's own (it owns no workspace data
+  // beyond the token), so its flag lives here rather than in `useWorkspace`.
+  const [pushOpen, setPushOpen] = useState(false);
   const { locale, setLocale, t, theme, setTheme, themeMenuOpen, setThemeMenuOpen, accountMenuOpen,
     setAccountMenuOpen, accountSub, setAccountSub, token, pwOpen, setPwOpen, pwCurrent, setPwCurrent, pwNext,
     setPwNext, pwConfirm, setPwConfirm, pwBusy, pwMsg, setPwMsg, dragMemoId, setDragMemoId, dropFolder,
@@ -226,6 +233,8 @@ export function App() {
             setPwNext={setPwNext}
             setPwConfirm={setPwConfirm}
             openAvatars={() => setAvatarsOpen(true)}
+            openNotifications={() => setPushOpen(true)}
+            writeBudget={summary?.write_budget ?? null}
             openInvite={openInvite}
             openTrash={openTrash}
             exportObsidian={exportObsidian}
@@ -368,6 +377,8 @@ export function App() {
               setPwNext={setPwNext}
               setPwConfirm={setPwConfirm}
               openAvatars={() => setAvatarsOpen(true)}
+            openNotifications={() => setPushOpen(true)}
+            writeBudget={summary?.write_budget ?? null}
               openInvite={openInvite}
               openTrash={openTrash}
               exportObsidian={exportObsidian}
@@ -857,6 +868,18 @@ export function App() {
               retry: t("common.retry"),
             }}
             onClose={() => setDocPreview(null)}
+          />
+        </Suspense>
+      )}
+
+      {pushOpen && (
+        <Suspense fallback={null}>
+          <NotificationPanel
+            open
+            onClose={() => setPushOpen(false)}
+            t={t}
+            token={token}
+            readOnly={readOnly}
           />
         </Suspense>
       )}

@@ -35,6 +35,15 @@ interface WorkspaceSummary {
   actors: Array<{ name: string; count: number; kind: "human" | "agent" }>;
   humans: number;
   agents: number;
+  /** Phase 3: the day's D1 write budget (`/summary`), absent on an older server. */
+  write_budget?: WriteBudgetSummary | null;
+}
+
+interface WriteBudgetSummary {
+  used: number;
+  budget: number;
+  pct: number;
+  state: "ok" | "warn" | "blocked";
 }
 
 function matchesListText(item: MemoSummary, needle: string): boolean {
@@ -45,7 +54,7 @@ function matchesListText(item: MemoSummary, needle: string): boolean {
     tagsOf(item).some((tag) => tag.toLowerCase().includes(q))
   );
 }
-export type { ListPageBody, FolderListBody, TagListBody, ActivityListBody, WorkspaceSummary };
+export type { ListPageBody, FolderListBody, TagListBody, ActivityListBody, WorkspaceSummary, WriteBudgetSummary };
 export { matchesListText };
 
 /**

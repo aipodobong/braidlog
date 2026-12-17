@@ -17,9 +17,11 @@ import { registerLibraryRoutes } from "./library.js";
 import { registerLegalRoutes } from "./legal.js";
 import { registerNoteBlockRoutes, registerNoteDeleteRoutes, registerNoteLockRoutes, registerNoteReadRoute, registerNoteWriteRoutes } from "./notes.js";
 import { registerPublicBlogRoutes } from "./public-blog.js";
+import { registerPushRoutes } from "./push.js";
 import { registerQueryRoute } from "./query.js";
 import { registerSummaryRoute } from "./summary.js";
-import { registerExportRoute, registerImportRoute } from "./transfer.js";
+import { registerSyncRoute } from "./sync.js";
+import { registerExportRoute, registerImportRoute, registerJsonExportRoutes } from "./transfer.js";
 
 export function registerApiRoutes(app: App, prefix: ApiPrefix, ctx: AppContext): void {
 registerHealthRoute(app, prefix, ctx);
@@ -34,6 +36,7 @@ registerAgentGuideRoute(app, prefix, ctx);
 registerIngestRoute(app, prefix, ctx);
 registerQueryRoute(app, prefix, ctx);
 registerSummaryRoute(app, prefix, ctx);
+registerSyncRoute(app, prefix, ctx);
 registerChangesRoute(app, prefix, ctx);
 registerNoteReadRoute(app, prefix, ctx);
 registerNoteBlockRoutes(app, prefix, ctx);
@@ -46,9 +49,11 @@ registerGraphNodeRoute(app, prefix, ctx);
 registerAgentStatsRoute(app, prefix, ctx);
 registerImportRoute(app, prefix, ctx);
 registerExportRoute(app, prefix, ctx);
+registerJsonExportRoutes(app, prefix, ctx);
 registerInsightRoute(app, prefix, ctx);
 registerMcpRoute(app, prefix, ctx);
 registerInboxRoutes(app, prefix, ctx);
+registerPushRoutes(app, prefix, ctx);
 registerPublicBlogRoutes(app, prefix, ctx);
 if (prefix === "/api/v1") registerLegalRoutes(app);
 }

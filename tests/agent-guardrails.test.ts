@@ -4,7 +4,7 @@
 // here is the guard the local server and the Worker share.
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
-import { createSupernoteApp } from "../src/app.js";
+import { createBraidlogApp } from "../src/app.js";
 import { NodeSqliteAdapter } from "../src/storage/sqlite-adapter.js";
 
 const initSql = readFileSync(new URL("../migrations/0001_init.sql", import.meta.url), "utf8");
@@ -13,7 +13,7 @@ const asJson = (r: Response) => r.json() as Promise<any>;
 
 function setup(opts?: { readOnlyDemo?: boolean }) {
   const storage = new NodeSqliteAdapter(":memory:", initSql);
-  const app = createSupernoteApp({
+  const app = createBraidlogApp({
     storage,
     buildSha: "guardrail-test",
     readOnlyDemo: opts?.readOnlyDemo,

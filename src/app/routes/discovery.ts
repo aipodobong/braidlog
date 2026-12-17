@@ -33,7 +33,12 @@ export function registerDiscoveryRoutes(app: App): void {
       "- Scoped list: GET /api/v1/query?status=normal|archived|all&folder=<path>&actor=<id>&tag=<tag> (pinned first) · order: `sort_by=updated_at|created_at|title&order=asc|desc` (whitelisted; else `400 ERR|invalid_sort`; a title/created order returns an `off|<n>` cursor)",
       "- Activity: GET /api/v1/activity?limit=50 (recent edits + comments) · Workspace totals: GET /api/v1/summary (notes/archived/pinned, every tag with its count, the whole actor cast split human/agent — one `db.batch()` over `status=normal`, so the sidebar numbers are the list's own; read+)",
       "- Token expiry: POST /api/v1/tokens { expires_in_days } · expired -> 401 ERR|token_expired",
-      "- Health: GET /api/v1/health",
+      "- Health & budget: GET /api/v1/health (`write_budget`: day/used/budget/pct/state; at 85% only bookkeeping writes stop)",
+      "- Cheap catch-up: GET /api/v1/sync?cursor=<cursor> — one lean page of what changed (weak `ETag` → `304`); no cursor answers the head",
+      "- MCP tools: query_notes · read_note · ingest_note · get_summary · update_note (`expected_version`) · add_comment",
+      "- Phone alerts: GET/PUT /api/v1/push/settings · POST/DELETE /api/v1/push/subscribe (filter all|agents|comments; your own writes never notify you)",
+      "- Whole-workspace backup: GET /api/v1/export (streamed JSON, `?blobs=1`) · POST /api/v1/import (gzip, 48 MiB / 5000 files) · POST /api/v1/export/verify (restore drill, writes nothing)",
+      "- Blog: POST /api/v1/public-posts/publish ({memo_id, html?}) sanitises author HTML · PUT /public-posts/<id>/draft-html · POST /public-posts/<id>/schedule {at} · POST /public-posts/run-due · GET/PUT /api/v1/blog/publish-prompt ({{title}}, {{body}})",
       "- Skill: skills/braidlog/SKILL.md + scripts/sn.mjs",
       "- Notes render ```mermaid, ```svg (sanitised in a shadow root, no external fetches) and ```d2 (browser WASM, lazy chunk) fences as diagrams",
       "",
@@ -324,7 +329,32 @@ export function registerDiscoveryRoutes(app: App): void {
       "/api/v1/webhooks/{id}/test": { post: { summary: "Send one real, signed `webhook.test` delivery (admin)", responses: { "200": { description: "Delivery result" }, "404": { description: "Not found" } } } },
       "/api/v1/agent/stats": { get: { summary: "Per-agent byte telemetry", responses: { "200": { description: "Stats" } } } },
       "/api/v1/app/insights": { post: { summary: "Generate AI insight via Grok / Workers AI", responses: { "200": { description: "Insight" } } } },
-      "/api/v1/mcp": { post: { summary: "MCP JSON-RPC 2.0 endpoint", responses: { "200": { description: "JSON-RPC response" } } } },
+      "/api/v1/mcp": { post: { summary: "MCP JSON-RPC 2.0 endpoint (6 tools, each with Tool.annotations)", responses: { "200": { description: "JSON-RPC response" } } } },
+      "/api/v1/sync": {
+        get: {
+          summary: "One-second cursor poll: what changed since `cursor` as lean rows, weak `ETag` → `304`",
+          parameters: [
+            { name: "cursor", in: "query", required: false, schema: { type: "string" } },
+            { name: "limit", in: "query", required: false, schema: { type: "integer", minimum: 1, maximum: 500 } },
+          ],
+          responses: { "200": { description: "Changes since the cursor" }, "304": { description: "Nothing changed" } },
+        },
+      },
+      "/api/v1/export": { get: { summary: "Streamed JSON export of the whole workspace (`?blobs=1` inlines attachments)", responses: { "200": { description: "application/json stream" } } } },
+      "/api/v1/export/verify": { post: { summary: "Restore drill: counts, references, content hashes and attachment blobs (writes nothing)", responses: { "200": { description: "Checks" } } } },
+      "/api/v1/push/settings": {
+        get: { summary: "This credential's push subscriptions, the VAPID public key and the alert filter", responses: { "200": { description: "Settings" } } },
+        put: { summary: "Change the alert filter (`all|agents|comments`) or the enabled flag", responses: { "200": { description: "Updated" }, "400": { description: "Invalid filter" } } },
+      },
+      "/api/v1/push/subscribe": {
+        post: { summary: "Store a browser subscription `{ endpoint, keys:{p256dh,auth}, filter? }`", responses: { "201": { description: "Subscribed" }, "400": { description: "Invalid endpoint or keys" }, "503": { description: "No VAPID keys on this deployment" } } },
+        delete: { summary: "Remove one subscription (by `endpoint`) or every subscription of this credential", responses: { "200": { description: "Removed" } } },
+      },
+      "/api/v1/blog/publish-prompt": {
+        get: { summary: "The editable bake prompt (human-only)", responses: { "200": { description: "Prompt" } } },
+        put: { summary: "Save a prompt containing `{{title}}` and `{{body}}`", responses: { "200": { description: "Saved" }, "400": { description: "Missing placeholder" } } },
+      },
+      "/api/v1/public-posts/run-due": { post: { summary: "Make every due scheduled post live now (the cron handler's own function)", responses: { "200": { description: "Flip result" } } } },
     };
     return c.json(doc);
   });

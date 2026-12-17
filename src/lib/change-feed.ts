@@ -138,7 +138,7 @@ export class SubscriberLimitError extends Error {
 /**
  * In-isolate pub/sub with a bounded replay buffer.
  *
- * A module-level instance is shared by every `createSupernoteApp()` call in the same runtime:
+ * A module-level instance is shared by every `createBraidlogApp()` call in the same runtime:
  * on the Node server the app is built once, and in a Worker isolate a long-lived SSE response
  * keeps its isolate alive, so subscriptions do see writes handled there. What it cannot see is a
  * write the router sent to *another* isolate; that gap is closed by the `PollSource` a stream may

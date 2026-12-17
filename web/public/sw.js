@@ -8,12 +8,16 @@
  * - Other same-origin static files use stale-while-revalidate.
  * - /api/ is never intercepted: a note body is private data with its own cache in the app.
  *
+ * Phase 4 (9-B): the worker also receives Web Push. A `push` shows one notification and a
+ * `notificationclick` focuses the app (or opens it) at the note the message names. `/api/` is
+ * still never intercepted: a notification carries a title and a note id, never a note body.
+ *
  * Batch 8-D: the entry files are served `immutable` for a year (`web/public/_headers`), so a
  * cache-first hit here is the same answer the browser would have used anyway; the version is
  * bumped with the deploy so this worker's caches are replaced in one activation, and the shell
  * now pre-caches `/index.html` too (a link straight to that URL used to need the network).
  */
-const VERSION = "v6";
+const VERSION = "v7";
 const SHELL_CACHE = `braidlog-shell-${VERSION}`;
 const RUNTIME_CACHE = `braidlog-runtime-${VERSION}`;
 const SHELL_URLS = ["/", "/index.html", "/manifest.webmanifest"];
@@ -147,4 +151,70 @@ self.addEventListener("fetch", (event) => {
   if (STATIC_FILE_RE.test(url.pathname)) {
     event.respondWith(staleWhileRevalidate(event));
   }
+});
+
+// ---------------------------------------------------------------------------------------------
+// Web Push (Phase 4 · 9-B)
+//
+// The payload is the JSON the Worker sent through `aes128gcm`; the browser has already decrypted
+// it before this handler runs. A malformed payload still shows something — a push that arrives
+// and does nothing looks like a broken app.
+// ---------------------------------------------------------------------------------------------
+self.addEventListener("push", (event) => {
+  let data = {};
+  try {
+    data = event.data ? event.data.json() : {};
+  } catch {
+    try {
+      data = { title: "Braidlog", body: event.data ? event.data.text() : "" };
+    } catch {
+      data = { title: "Braidlog", body: "" };
+    }
+  }
+  const title = typeof data.title === "string" && data.title ? data.title : "Braidlog";
+  const url = typeof data.url === "string" && data.url.startsWith("/") ? data.url : "/";
+  const options = {
+    body: typeof data.body === "string" ? data.body.slice(0, 240) : "",
+    tag: typeof data.tag === "string" ? data.tag : undefined,
+    data: { url },
+    icon: "/logo.png",
+    badge: "/logo.png",
+    lang: "ko",
+  };
+  event.waitUntil(
+    (async () => {
+      // One notification per note: a second edit replaces the first instead of piling up.
+      const existing = options.tag ? await self.registration.getNotifications({ tag: options.tag }) : [];
+      for (const notification of existing) notification.close();
+      await self.registration.showNotification(title, options);
+    })().catch(() => undefined),
+  );
+});
+
+self.addEventListener("notificationclick", (event) => {
+  event.notification.close();
+  const target = new URL(
+    (event.notification.data && event.notification.data.url) || "/",
+    self.location.origin,
+  ).toString();
+  event.waitUntil(
+    (async () => {
+      const windows = await self.clients.matchAll({ type: "window", includeUncontrolled: true });
+      for (const client of windows) {
+        let sameOrigin = false;
+        try {
+          sameOrigin = new URL(client.url).origin === self.location.origin;
+        } catch {
+          sameOrigin = false;
+        }
+        if (!sameOrigin) continue;
+        await client.focus();
+        // `navigate` exists on a WindowClient; a service worker cannot add history, so the app
+        // reads the query it lands with.
+        if (typeof client.navigate === "function") await client.navigate(target).catch(() => undefined);
+        return;
+      }
+      await self.clients.openWindow(target);
+    })().catch(() => undefined),
+  );
 });

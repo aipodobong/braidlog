@@ -1,14 +1,14 @@
 import { describe, expect, it } from "vitest";
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
-import { createSupernoteApp } from "../src/app.js";
+import { createBraidlogApp } from "../src/app.js";
 import { NodeSqliteAdapter } from "../src/storage/sqlite-adapter.js";
 
 const initSql = readFileSync(new URL("../migrations/0001_init.sql", import.meta.url), "utf8");
 
 describe("batch8 gate fixes", () => {
   it("serves /terms, /privacy, /en/terms, /en/privacy with real legal copy", async () => {
-    const app = createSupernoteApp({
+    const app = createBraidlogApp({
       storage: new NodeSqliteAdapter(":memory:", initSql),
       buildSha: "test-sha",
       deployedAt: "2026-12-16T00:00:00.000Z",

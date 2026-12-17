@@ -257,6 +257,8 @@ export interface BlogSettingsRow {
   social_github: string | null;
   social_linkedin: string | null;
   updated_at: string;
+  /** Phase 4: the editable bake prompt. Absent on a database that has not run the additive path. */
+  publish_prompt?: string | null;
 }
 
 export interface PublicPostRow {
@@ -277,6 +279,15 @@ export interface PublicPostRow {
   last_synced_at: string;
   canonical_url: string | null;
   hreflang_en_url: string | null;
+  // Phase 4 (9-B): the baked article HTML a scheduled publish flips into place, and when it is due.
+  // All absent on a database that has not run the additive path — the reader then renders GFM.
+  draft_html?: string | null;
+  draft_html_at?: string | null;
+  draft_html_by?: string | null;
+  published_html?: string | null;
+  html_baked_at?: string | null;
+  scheduled_at?: string | null;
+  schedule_status?: string | null;
 }
 
 /** Default settings for a new blog. */
@@ -311,9 +322,11 @@ export function renderBlogPostHtml(
     lang?: "ko" | "en";
     seriesPosts?: Array<{ part: number; slug: string; title: string }>;
     recentPosts?: Array<{ slug: string; title: string }>;
+    /** A sanitised article body baked ahead of time; empty means "render the Markdown" (GFM). */
+    articleHtml?: string | null;
   } = {}
 ): string {
-  const { lang = "ko", seriesPosts = [], recentPosts = [] } = opts;
+  const { lang = "ko", seriesPosts = [], recentPosts = [], articleHtml = null } = opts;
   const isEn = lang === "en";
 
   const encodedSlug = encodeURIComponent(post.slug);
@@ -345,8 +358,9 @@ export function renderBlogPostHtml(
     mainEntityOfPage: { "@type": "WebPage", "@id": canonicalUrl },
   };
 
-  // Render markdown to HTML (simplified — in production you'd use a proper markdown parser)
-  const contentHtml = markdownToHtml(post.content_md, post.title);
+  // A baked body (Phase 4) is already sanitised HTML; without one the Markdown is rendered here,
+  // which is the GFM fallback a post keeps if its bake never happened or was refused.
+  const contentHtml = articleHtml && articleHtml.trim() ? articleHtml : markdownToHtml(post.content_md, post.title);
 
   // AdSense head script (only on public blog pages)
   const adsenseHead = settings.adsense_pub_id
@@ -764,7 +778,7 @@ export async function pingIndexNow(
  *  ============================================================ */
 
 /** Minimal markdown-to-HTML (for SSR; production should use a proper parser). */
-function markdownToHtml(md: string, title?: string): string {
+export function markdownToHtml(md: string, title?: string): string {
   const clean = title ? stripDuplicateTitle(stripFrontmatter(md), title) : stripFrontmatter(md);
   let html = escapeHtml(clean);
 
@@ -1245,4 +1259,86 @@ const BLOG_INDEX_LAYOUT_CSS = `
 /** Every skin's CSS, plus the index layout that overrides the two-column magazine grid. */
 function getSkinCss(skin: BlogSkin): string {
   return skinCssOnly(skin) + BLOG_INDEX_LAYOUT_CSS;
+}
+// ---------------------------------------------------------------------------------------------
+// Direct publishing (Phase 4 · 9-B)
+//
+// Two ideas, one route family:
+//  · a **publish prompt** an agent (or the person) can edit, with `{{title}}` and `{{body}}`, so the
+//    bake is reproducible and a bad edit can be undone with one press;
+//  · a **baked article** (`draft_html`) that a scheduled publish flips into place at the minute,
+//    with the Markdown render as the fallback when no bake exists.
+// ---------------------------------------------------------------------------------------------
+
+/**
+ * The prompt the bake starts from.
+ *
+ * It is a *contract*, not marketing copy: the first line says the answer must be HTML, and the
+ * placeholders are the only things substituted. `{{title}}` and `{{body}}` are required; a prompt
+ * that drops both would bake the same page for every note, so the route refuses one that has
+ * neither.
+ */
+export const DEFAULT_PUBLISH_PROMPT = [
+  "너는 Braidlog 노트 한 건을 블로그 글로 발행하는 편집자다.",
+  "아래 노트를 읽고, 발행할 글의 본문 HTML만 출력한다.",
+  "",
+  "규칙:",
+  "- 출력은 본문 조각(article 내부) HTML이다. <html>, <head>, <body>, <script>, <style>, <iframe>은 쓰지 않는다.",
+  "- 제목은 이미 페이지가 그리므로 본문에 넣지 않는다. 소제목은 <h2>/<h3>로 시작한다.",
+  "- 노트에 없는 사실·수치·인용을 만들지 않는다. 노트의 문장을 근거로만 쓴다.",
+  "- 코드블록은 <pre><code>로, 인라인 코드는 <code>로 옮기고 원문 표기는 바꾸지 않는다.",
+  "- 링크는 노트에 있는 URL만 <a href>로 남긴다.",
+  "- 마크다운 문법(**, ##, |)을 그대로 남기지 않는다. HTML로 옮긴다.",
+  "",
+  "제목: {{title}}",
+  "",
+  "노트:",
+  "{{body}}",
+].join("\n");
+
+/** Substitute the two placeholders. A prompt without either is refused by the route. */
+export function buildPublishPrompt(prompt: string, input: { title: string; body: string }): string {
+  const template = prompt && prompt.trim() ? prompt : DEFAULT_PUBLISH_PROMPT;
+  return template.replace(/\{\{\s*title\s*\}\}/g, input.title).replace(/\{\{\s*body\s*\}\}/g, input.body);
+}
+
+/** Does this prompt still carry both placeholders? */
+export function promptHasPlaceholders(prompt: string): { title: boolean; body: boolean } {
+  return {
+    title: /\{\{\s*title\s*\}\}/.test(prompt),
+    body: /\{\{\s*body\s*\}\}/.test(prompt),
+  };
+}
+
+/** The row `blog_settings.publish_prompt` holds, or the default when it was never edited. */
+export function resolvePublishPrompt(stored: string | null | undefined): { prompt: string; isDefault: boolean } {
+  const prompt = typeof stored === "string" ? stored.trim() : "";
+  if (!prompt) return { prompt: DEFAULT_PUBLISH_PROMPT, isDefault: true };
+  return { prompt, isDefault: prompt === DEFAULT_PUBLISH_PROMPT };
+}
+
+/** A scheduled publish is a note that becomes public at a minute in the future. */
+export function scheduleState(row: { scheduled_at?: string | null; schedule_status?: string | null }, now = Date.now()): "none" | "pending" | "due" | "done" | "canceled" {
+  const at = row.scheduled_at ? Date.parse(row.scheduled_at) : NaN;
+  if (!row.scheduled_at || Number.isNaN(at)) return "none";
+  const status = row.schedule_status ?? "pending";
+  if (status === "done") return "done";
+  if (status === "canceled") return "canceled";
+  return at <= now ? "due" : "pending";
+}
+
+/**
+ * Is this post readable by an anonymous visitor?
+ *
+ * A post with a future `scheduled_at` exists (its link, its HTML) but is not live until the
+ * minute arrives — the same rule a cron flip enforces, applied to the read so a scheduled post
+ * cannot leak through a cache or a sitemap one tick early.
+ */
+export function isPostLive(row: { status?: string | null; published_at?: string | null; scheduled_at?: string | null }, now = Date.now()): boolean {
+  if (row.status !== undefined && row.status !== "normal") return false;
+  const publishedAt = row.published_at ? Date.parse(row.published_at) : NaN;
+  if (!Number.isNaN(publishedAt) && publishedAt > now) return false;
+  const scheduledAt = row.scheduled_at ? Date.parse(row.scheduled_at) : NaN;
+  if (!Number.isNaN(scheduledAt) && scheduledAt > now) return false;
+  return true;
 }

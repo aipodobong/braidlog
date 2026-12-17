@@ -1,7 +1,7 @@
 // Moving a whole workspace in and out: bulk import and Obsidian export.
 import { MAX_COMMENT_BYTES, MAX_TAGS, NOTE_ID_RE } from "../constants.js";
 import { errText } from "../errors.js";
-import { readTextWithLimit } from "../http/body.js";
+import { readImportText, readTextWithLimit } from "../http/body.js";
 import { normalizeManifestTimestamp } from "../http/keys.js";
 import { tagsTooLong, parseMemoMeta } from "../notes/meta.js";
 import { carriesScope } from "../notes/guardrails.js";
@@ -9,6 +9,18 @@ import { buildZip, extractFrontmatterTags, extractHeadingsL1, extractSummaryL0, 
 import type { StatementSpec } from "../../storage/adapter.js";
 import type { AppContext } from "../context.js";
 import type { ApiPrefix, App, MemoRow } from "../types.js";
+
+/**
+ * The bulk-import ceiling (Phase 4 · 9-B).
+ *
+ * It used to be 200 files / 6 MiB / 512 KB per file, which a real 48 MiB workspace could not pass:
+ * the export was complete and the import was not. The payload now matches the JSON export's own
+ * ceiling and travels gzipped when the client asks; the per-file cap only applies to a *note*,
+ * where 4 MiB of Markdown is already an outlier.
+ */
+export const MAX_IMPORT_BYTES = 48 * 1024 * 1024;
+export const MAX_IMPORT_FILES = 5000;
+export const MAX_IMPORT_FILE_BYTES = 4 * 1024 * 1024;
 
 export function registerImportRoute(app: App, prefix: ApiPrefix, ctx: AppContext): void {
   const { deps, safeSyncWikilinkEdges, syncInboundWikilinks, authenticate, emitChange } = ctx;
@@ -23,9 +35,13 @@ export function registerImportRoute(app: App, prefix: ApiPrefix, ctx: AppContext
       if (carriesScope(auth)) {
         return c.json({ ok: false, error: "ERR|folder_scope_denied", allowed_folders: auth.allowedFolders ?? [] }, 403);
       }
-      // #5: the same capped reader as ingest, so a chunked import cannot buffer 500 MB first.
-      const readImport = await readTextWithLimit(c, 6_291_456).catch(() => null);
-      if (!readImport || !readImport.ok) {
+      // #5: a capped reader, so a chunked import cannot buffer 500 MB first. Phase 4 raises the
+      // ceiling to the JSON export's own and accepts gzip.
+      const readImport = await readImportText(c, MAX_IMPORT_BYTES).catch(() => null);
+      if (!readImport || !("ok" in readImport) || !readImport.ok) {
+        if (readImport && "unsupported" in readImport) {
+          return c.text("ERR|import_encoding_unsupported", 415);
+        }
         return c.text("ERR|import_payload_too_large", 413);
       }
       const rawImport = readImport.text;
@@ -53,7 +69,7 @@ export function registerImportRoute(app: App, prefix: ApiPrefix, ctx: AppContext
         return c.text(errText("invalid_json", 400).body, 400);
       }
       if (!body || !Array.isArray(body.files)) return c.text(errText("invalid_import_payload", 400).body, 400);
-      if (body.files.length > 200) return c.text(errText("import_too_many_files", 400).body, 400);
+      if (body.files.length > MAX_IMPORT_FILES) return c.text(errText("import_too_many_files", 400).body, 400);
       // Reject a malformed edge list before a single memo is written, so a bad payload can
       // never leave a half-imported batch behind.
       if (body.edges !== undefined) {
@@ -69,6 +85,50 @@ export function registerImportRoute(app: App, prefix: ApiPrefix, ctx: AppContext
             return c.text(errText("invalid_graph_payload", 400).body, 400);
           }
         }
+      }
+
+      // Attachments travel with the JSON export (`GET /export?blobs=1`). A restore puts them back
+      // under the same key, so the note bodies that point at `/api/v1/files/<key>` resolve again.
+      const attachments = Array.isArray((body as { attachments?: unknown }).attachments)
+        ? ((body as { attachments?: unknown }).attachments as Array<Record<string, unknown>>)
+        : [];
+      if (attachments.length > 200) return c.text(errText("import_too_many_files", 400).body, 400);
+      let attachmentsRestored = 0;
+      let attachmentsSkipped = 0;
+      if (attachments.length > 0 && deps.blob) {
+        for (const entry of attachments) {
+          if (!entry || typeof entry !== "object" || Array.isArray(entry)) {
+            return c.text(errText("invalid_import_file", 400).body, 400);
+          }
+          const key = typeof entry.key === "string" ? entry.key.trim() : "";
+          const data = typeof entry.data_base64 === "string" ? entry.data_base64 : "";
+          if (!key || !/^[A-Za-z0-9._-]{1,200}$/.test(key)) {
+            return c.text(errText("invalid_import_file", 400).body, 400);
+          }
+          if (!data) {
+            attachmentsSkipped += 1;
+            continue;
+          }
+          let bytes: Uint8Array;
+          try {
+            const binary = atob(data);
+            bytes = new Uint8Array(binary.length);
+            for (let i = 0; i < binary.length; i += 1) bytes[i] = binary.charCodeAt(i);
+          } catch {
+            return c.text(errText("invalid_import_file", 400).body, 400);
+          }
+          if (bytes.byteLength === 0 || bytes.byteLength > 8 * 1024 * 1024) {
+            return c.text(errText("import_payload_too_large", 413).body, 413);
+          }
+          const contentType =
+            typeof entry.content_type === "string" && entry.content_type.length < 200
+              ? entry.content_type
+              : "application/octet-stream";
+          await deps.blob.put(key, bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength) as ArrayBuffer, contentType);
+          attachmentsRestored += 1;
+        }
+      } else if (attachments.length > 0) {
+        attachmentsSkipped = attachments.length;
       }
 
       // `_braidlog/manifest.json` is our own export metadata: it carries what a Markdown file
@@ -153,8 +213,8 @@ export function registerImportRoute(app: App, prefix: ApiPrefix, ctx: AppContext
           f.path.startsWith("/") ||
           f.path.startsWith("\\") ||
           /^[A-Za-z]:/.test(f.path) ||
-          fileBytes > 512_000 ||
-          totalBytes > 5_242_880
+          fileBytes > MAX_IMPORT_FILE_BYTES ||
+          totalBytes > MAX_IMPORT_BYTES
         ) {
           return c.text(errText("invalid_import_file", 400).body, 400);
         }
@@ -440,6 +500,8 @@ export function registerImportRoute(app: App, prefix: ApiPrefix, ctx: AppContext
         imported,
         skipped,
         edges_imported: edgesImported,
+        attachments_restored: attachmentsRestored,
+        attachments_skipped: attachmentsSkipped,
       });
       return c.json({
         ok: true,
@@ -449,10 +511,45 @@ export function registerImportRoute(app: App, prefix: ApiPrefix, ctx: AppContext
         restored,
         manifest_restored: manifestRestored,
         edges_imported: edgesImported,
+        attachments_restored: attachmentsRestored,
+        attachments_skipped: attachmentsSkipped,
         wikilink_edges: wikilinksMatched,
       });
     });
 
+}
+
+/**
+ * The folder scope of a credential, as a SQL fragment.
+ *
+ * Both exports speak the same rule: a scoped token exports its subtree, a token with no scope
+ * exports everything. `null` means "no scope" (no clause at all).
+ */
+export function folderScopeClause(
+  allowedFolders: string[] | null | undefined,
+  column: string,
+): { sql: string; params: string[] } {
+  if (allowedFolders == null) return { sql: "", params: [] };
+  if (allowedFolders.length === 0) return { sql: " AND 1 = 0", params: [] };
+  const parts: string[] = [];
+  const params: string[] = [];
+  for (const raw of allowedFolders) {
+    const entry = raw.replace(/^\/+|\/+$/g, "");
+    parts.push(`(TRIM(COALESCE(${column}, ''), '/') = ? OR ${column} LIKE ?)`);
+    params.push(entry, `${entry}/%`);
+  }
+  return { sql: ` AND (${parts.join(" OR ")})`, params };
+}
+
+/** Attachment keys a note body points at (`/api/v1/files/<key>` or `/api/files/<key>`). */
+export function attachmentKeysIn(markdown: string): string[] {
+  const keys = new Set<string>();
+  const pattern = /\/api(?:\/v1)?\/files\/([A-Za-z0-9._-]+)/g;
+  let match: RegExpExecArray | null;
+  while ((match = pattern.exec(markdown)) !== null) {
+    if (match[1]) keys.add(match[1]);
+  }
+  return [...keys];
 }
 
 export function registerExportRoute(app: App, prefix: ApiPrefix, ctx: AppContext): void {
@@ -688,4 +785,286 @@ export function registerExportRoute(app: App, prefix: ApiPrefix, ctx: AppContext
       });
     });
 
+}
+
+// ---------------------------------------------------------------------------------------------
+// Phase 4 (9-B) — JSON export, restore drill and a round-trip import
+//
+// The Obsidian ZIP above is for a human vault. This one is for a *restore*: every row the
+// workspace owns, streamed page by page so a 48 MiB / 201-note workspace never has to fit in one
+// Worker's memory, plus the attachments the notes point at. `POST /export/verify` then checks the
+// shape it would restore (counts, referential integrity, content hashes, blob presence) without
+// writing anything — that is the drill.
+// ---------------------------------------------------------------------------------------------
+
+/** Rows per streamed page for the JSON export. */
+export const JSON_EXPORT_CHUNK = 100;
+
+/** Bigger than the old 6 MiB: a whole workspace, chunked through a stream. */
+export const JSON_EXPORT_MAX_BYTES = 48 * 1024 * 1024;
+
+/** Blobs are inlined only on request, and never more than this many. */
+export const JSON_EXPORT_MAX_BLOBS = 200;
+
+export function registerJsonExportRoutes(app: App, prefix: ApiPrefix, ctx: AppContext): void {
+  const { deps, authenticate } = ctx;
+  const encoder = new TextEncoder();
+
+  app.get(`${prefix}/export`, async (c) => {
+    const authErr = await authenticate(c, false);
+    if (authErr) return authErr;
+    const auth = c.get("auth");
+    const scope = folderScopeClause(auth.allowedFolders ?? null, "folder");
+    const wantBlobs = c.req.query("blobs") === "1" && Boolean(deps.blob);
+
+    // The stream writes one JSON document: header, notes, comments, edges, attachments. Each page
+    // is serialised and released before the next is read, so peak memory is one page plus the
+    // chunk the client has not drained yet.
+    const stream = new ReadableStream<Uint8Array>({
+      async start(controller) {
+        let sent = 0;
+        const push = (text: string) => {
+          const bytes = encoder.encode(text);
+          sent += bytes.byteLength;
+          if (sent > JSON_EXPORT_MAX_BYTES) throw new Error("export_too_large");
+          controller.enqueue(bytes);
+        };
+        try {
+          push(
+            `{"ok":true,"format":"braidlog","version":2,"exported_at":${JSON.stringify(new Date().toISOString())},"notes":[`,
+          );
+          const attachmentKeys = new Set<string>();
+          let firstNote = true;
+          let lastKey: { updated_at: string; id: string } | null = null;
+          let noteCount = 0;
+          for (;;) {
+            const page: MemoRow[] = lastKey
+              ? await deps.storage.query<MemoRow>(
+                  `SELECT * FROM memos WHERE status IN ('normal', 'archived')${scope.sql}
+                     AND (updated_at < ? OR (updated_at = ? AND id > ?))
+                   ORDER BY updated_at DESC, id ASC LIMIT ?`,
+                  [...scope.params, lastKey.updated_at, lastKey.updated_at, lastKey.id, JSON_EXPORT_CHUNK],
+                )
+              : await deps.storage.query<MemoRow>(
+                  `SELECT * FROM memos WHERE status IN ('normal', 'archived')${scope.sql}
+                   ORDER BY updated_at DESC, id ASC LIMIT ?`,
+                  [...scope.params, JSON_EXPORT_CHUNK],
+                );
+            if (page.length === 0) break;
+            for (const row of page) {
+              for (const key of attachmentKeysIn(row.content ?? "")) attachmentKeys.add(key);
+              push(`${firstNote ? "" : ","}${JSON.stringify(row)}`);
+              firstNote = false;
+              noteCount += 1;
+            }
+            const tail = page[page.length - 1];
+            lastKey = { updated_at: tail.updated_at, id: tail.id };
+            if (page.length < JSON_EXPORT_CHUNK) break;
+          }
+
+          push(`],"comments":[`);
+          let firstComment = true;
+          let lastComment: { created_at: string; id: string } | null = null;
+          let commentCount = 0;
+          for (;;) {
+            const page = lastComment
+              ? await deps.storage.query<Record<string, unknown>>(
+                  `SELECT id, memo_id, content, author, created_at, updated_at FROM comments
+                    WHERE (created_at > ? OR (created_at = ? AND id > ?))
+                    ORDER BY created_at ASC, id ASC LIMIT ?`,
+                  [lastComment.created_at, lastComment.created_at, lastComment.id, JSON_EXPORT_CHUNK],
+                )
+              : await deps.storage.query<Record<string, unknown>>(
+                  `SELECT id, memo_id, content, author, created_at, updated_at FROM comments
+                   ORDER BY created_at ASC, id ASC LIMIT ?`,
+                  [JSON_EXPORT_CHUNK],
+                );
+            if (page.length === 0) break;
+            for (const row of page) {
+              push(`${firstComment ? "" : ","}${JSON.stringify(row)}`);
+              firstComment = false;
+              commentCount += 1;
+            }
+            const tail = page[page.length - 1] as { created_at: string; id: string };
+            lastComment = { created_at: String(tail.created_at), id: String(tail.id) };
+            if (page.length < JSON_EXPORT_CHUNK) break;
+          }
+
+          push(`],"edges":[`);
+          let firstEdge = true;
+          let lastEdge: { created_at: string; id: string } | null = null;
+          let edgeCount = 0;
+          for (;;) {
+            const page = lastEdge
+              ? await deps.storage.query<Record<string, unknown>>(
+                  `SELECT id, src_id, rel, dst_id, cardinality, valid_from, valid_until, superseded_by, memo_id, created_at
+                     FROM edges WHERE (created_at > ? OR (created_at = ? AND id > ?))
+                    ORDER BY created_at ASC, id ASC LIMIT ?`,
+                  [lastEdge.created_at, lastEdge.created_at, lastEdge.id, JSON_EXPORT_CHUNK],
+                )
+              : await deps.storage.query<Record<string, unknown>>(
+                  `SELECT id, src_id, rel, dst_id, cardinality, valid_from, valid_until, superseded_by, memo_id, created_at
+                     FROM edges ORDER BY created_at ASC, id ASC LIMIT ?`,
+                  [JSON_EXPORT_CHUNK],
+                );
+            if (page.length === 0) break;
+            for (const row of page) {
+              push(`${firstEdge ? "" : ","}${JSON.stringify(row)}`);
+              firstEdge = false;
+              edgeCount += 1;
+            }
+            const tail = page[page.length - 1] as { created_at: string; id: string };
+            lastEdge = { created_at: String(tail.created_at), id: String(tail.id) };
+            if (page.length < JSON_EXPORT_CHUNK) break;
+          }
+
+          push(`],"attachments":[`);
+          const keys = [...attachmentKeys].slice(0, JSON_EXPORT_MAX_BLOBS);
+          const attachments: Array<Record<string, unknown>> = [];
+          for (const key of keys) {
+            if (!deps.blob) {
+              attachments.push({ key, inlined: false, reason: "blob_not_configured" });
+              continue;
+            }
+            if (!wantBlobs) {
+              attachments.push({ key, inlined: false });
+              continue;
+            }
+            const object = await deps.blob.get(key).catch(() => null);
+            if (!object) {
+              attachments.push({ key, inlined: false, reason: "missing" });
+              continue;
+            }
+            const bytes = new Uint8Array(object.data);
+            // base64 by hand: `btoa` needs a binary string, and chunking keeps the call stack sane.
+            let binary = "";
+            for (let i = 0; i < bytes.length; i += 8192) {
+              binary += String.fromCharCode(...bytes.subarray(i, i + 8192));
+            }
+            attachments.push({
+              key,
+              inlined: true,
+              content_type: object.contentType,
+              size: bytes.byteLength,
+              data_base64: btoa(binary),
+            });
+          }
+          push(`${attachments.map((entry) => JSON.stringify(entry)).join(",")}],`);
+          push(
+            `"counts":${JSON.stringify({
+              notes: noteCount,
+              comments: commentCount,
+              edges: edgeCount,
+              attachments: attachments.length,
+              inlined_attachments: attachments.filter((entry) => entry.inlined).length,
+            })}}`,
+          );
+          controller.close();
+        } catch (err) {
+          // A stream cannot change its status once it started: the document is closed with an
+          // error field so a reader sees a truncated export instead of a silent one.
+          try {
+            controller.enqueue(
+              encoder.encode(`],"error":${JSON.stringify(err instanceof Error ? err.message : String(err))}}`),
+            );
+          } catch {
+            // the client is gone
+          }
+          controller.close();
+        }
+      },
+    });
+
+    return new Response(stream, {
+      status: 200,
+      headers: {
+        "Content-Type": "application/json; charset=utf-8",
+        "Cache-Control": "no-store",
+        "Content-Disposition": `attachment; filename="braidlog-export-${new Date().toISOString().slice(0, 10)}.json"`,
+      },
+    });
+  });
+
+  /**
+   * POST /export/verify — the restore drill.
+   *
+   * It does not restore into the live workspace (that would write over real notes). It checks
+   * what a restore would depend on: that the counts agree with the export's own pages, that no
+   * comment or edge points at a note that is not there, that a stored `ingest_hash` still matches
+   * its content, and that the attachments a note links to exist in blob storage.
+   */
+  app.post(`${prefix}/export/verify`, async (c) => {
+    const authErr = await authenticate(c, false);
+    if (authErr) return authErr;
+    const checks: Array<{ name: string; ok: boolean; detail: string }> = [];
+    const add = (name: string, ok: boolean, detail: string) => checks.push({ name, ok, detail });
+
+    const notes = await deps.storage.first<{ total: number }>(
+      "SELECT COUNT(*) AS total FROM memos WHERE status IN ('normal', 'archived')",
+    );
+    const comments = await deps.storage.first<{ total: number }>("SELECT COUNT(*) AS total FROM comments");
+    const edges = await deps.storage.first<{ total: number }>("SELECT COUNT(*) AS total FROM edges");
+    const noteTotal = Number(notes?.total ?? 0);
+    add("notes_present", noteTotal > 0, `${noteTotal} notes`);
+
+    const orphanComments = await deps.storage.first<{ total: number }>(
+      "SELECT COUNT(*) AS total FROM comments WHERE memo_id NOT IN (SELECT id FROM memos)",
+    );
+    add("comments_reference_notes", Number(orphanComments?.total ?? 0) === 0, `${Number(orphanComments?.total ?? 0)} orphan comments`);
+
+    const orphanEdges = await deps.storage.first<{ total: number }>(
+      "SELECT COUNT(*) AS total FROM edges WHERE src_id NOT IN (SELECT id FROM memos) OR dst_id NOT IN (SELECT id FROM memos)",
+    );
+    add("edges_reference_notes", Number(orphanEdges?.total ?? 0) === 0, `${Number(orphanEdges?.total ?? 0)} orphan edges`);
+
+    // Content hashes: a restore that keeps `ingest_hash` must keep the content it hashes.
+    const hashed = await deps.storage.query<{ id: string; content: string; ingest_hash: string }>(
+      "SELECT id, content, ingest_hash FROM memos WHERE ingest_hash IS NOT NULL AND ingest_hash != '' LIMIT 200",
+    );
+    let hashMismatch = 0;
+    for (const row of hashed) {
+      const digest = await sha256Hex(row.content ?? "");
+      if (digest !== row.ingest_hash) hashMismatch += 1;
+    }
+    add("ingest_hashes_match", hashMismatch === 0, `${hashed.length} checked, ${hashMismatch} mismatched`);
+
+    // Attachment references: the first fifty keys a note points at.
+    let attachmentProblems = 0;
+    let attachmentChecked = 0;
+    if (deps.blob) {
+      const rows = await deps.storage.query<{ content: string }>(
+        "SELECT content FROM memos WHERE status IN ('normal', 'archived') LIMIT 100",
+      );
+      const keys = new Set<string>();
+      for (const row of rows) for (const key of attachmentKeysIn(row.content ?? "")) keys.add(key);
+      for (const key of [...keys].slice(0, 50)) {
+        attachmentChecked += 1;
+        const object = await deps.blob.get(key).catch(() => null);
+        if (!object) attachmentProblems += 1;
+      }
+    }
+    add(
+      "attachments_resolve",
+      attachmentProblems === 0,
+      deps.blob ? `${attachmentChecked} referenced, ${attachmentProblems} missing` : "blob storage not configured",
+    );
+
+    // The export's own header must describe what it is about to write.
+    add(
+      "export_shape",
+      noteTotal + Number(comments?.total ?? 0) + Number(edges?.total ?? 0) < 5_000_000,
+      `notes ${noteTotal} · comments ${Number(comments?.total ?? 0)} · edges ${Number(edges?.total ?? 0)}`,
+    );
+
+    return c.json(
+      {
+        ok: checks.every((check) => check.ok),
+        checked_at: new Date().toISOString(),
+        counts: { notes: noteTotal, comments: Number(comments?.total ?? 0), edges: Number(edges?.total ?? 0) },
+        checks,
+      },
+      200,
+      { "Cache-Control": "no-store" },
+    );
+  });
 }

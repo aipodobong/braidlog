@@ -80,6 +80,21 @@ curl -s -X POST 'https://braidlog-demo.aipodobong.workers.dev/api/v1/ingest' -H 
 | --- | --- |
 | <img src="docs/assets/mobile-gallery-390.png" width="240" alt="Braidlog 画廊（390x844）：笔记卡片两列排布"> | <img src="docs/assets/mobile-detail-390.png" width="240" alt="Braidlog 笔记页（390x844）：工具栏与正文"> |
 
+## 2026-12-18 更新 — 批次 9-A·9-B·9-C（Phase 3·4·5）
+
+路线图最后的三个阶段一次收尾。每一项都是成本或能力，也都以实测而非声明关闭。
+
+- **请求写的是桶，不是行。** `agent_api_stats_rollup` 在 isolate 内存中折叠请求，每个（代理·端点·方法·状态·10 分钟桶）只写一条 `UPSERT`。3,000 请求的一天也最多是 144 个桶 × 实际用到的端点。`GET /api/v1/agent/stats` 把汇总表与内存缓冲区相加，刚处理的调用也在数字里。
+- **每日写入预算与断路器。** 所有写入汇入一个计数器（`d1_write_budget`）。达到 **70%** 侧边栏警告；达到 **85%** 只停止辅助记录（遥测、博客浏览量、Webhook 最后状态），笔记、评论与账号写入不会停。状态通过 `/api/v1/health`（`write_budget`）与 `/api/v1/summary` 公开。
+- **`GET /api/v1/sync?cursor=…`** 返回 `(updated_at, id)` 光标之后的变化（精简行），弱 `ETag` 让空闲的一秒变成无正文的 `304` —— 这是不重读列表的一秒轮询。
+- **直接发布。** 发布提示词可编辑（`{{title}}`、`{{body}}`，一键恢复默认）；文章的 HTML 存为 `draft_html`，到预约的那一分钟由每分钟 cron 切换为 `published_html`；没有预烘焙时以 Markdown（GFM）作为回退。作者 HTML 经过白名单净化 —— 没有脚本、没有 `on*`、没有 `javascript:`/`data:` URL。
+- **可复原的导出。** `GET /api/v1/export` 以 JSON 流式导出整个工作区（`?blobs=1` 连附件），导入接受 48MiB / 5,000 个文件（含 gzip），并按原键恢复附件。`POST /api/v1/export/verify` 是复原演练：数量、孤立引用、`ingest_hash` 与内容一致、笔记引用的附件仍存在 —— 且不写入任何数据。
+- **手机通知。** 认真的 Web Push：用 Web Crypto 实现 VAPID **ES256** + **RFC 8291 `aes128gcm`**，`sw.js` 处理 `push`/`notificationclick`，设置面板提供过滤（全部／仅代理的笔记与评论／仅评论）与测试按钮。自己写的不会通知自己，`404`/`410` 的订阅会自动删除。
+- **MCP 从 3 个工具增至 6 个。** 新增 `get_summary`、`update_note`（过期的 `expected_version` 会被拒绝并带回当前版本）与 `add_comment`；每个工具都声明四项 `Tool.annotations`，`initialize` 告知 SSE 流、签名 Webhook 与 `/sync` 光标 —— 无需轮询的协作。
+- **旧标识符已清理。** `src/`、`web/src/`、`migrations/` 中 `flaremo`、`supernote`、`pcdoor` 为 0（统一为 `createBraidlogApp`，仅保留两行实体 D1 的 `database_name`）。CI 现在每次推送都会运行 10 功能 E2E、性能预算，以及 390×844、CPU 4 倍节流下的 INP 流程。
+
+门槛：`npm test` **366/366**、`npm run e2e` **10/10**、`npm run perf:gate` **6/6**（query p95 4ms、write p95 10ms、`/changes`·`/sync` 304 10/10·0 字节、初始 JS+CSS 560KB），两个程序 `tsc` 0 错误、构建通过。
+
 ## 2026-12-18 更新 — 批次 8-D（第一张卡片不再等待网络）
 
 批次 8-C 以一个诚实的极限收尾：第一张卡片是一次 `/api/v1/query` 往返加上入口包的启动，按下的那一刻里无法缩短。这一批不把往返变快，而是把它从第一张卡片里拿掉 —— 来过这里的读者，第一页早就在设备上。

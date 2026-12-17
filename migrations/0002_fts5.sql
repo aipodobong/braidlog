@@ -1,4 +1,4 @@
--- Supernote v2 Optional FTS5 Acceleration (for Cloudflare D1 / FTS5-enabled SQLite)
+-- Braidlog v2 optional FTS5 acceleration (for Cloudflare D1 / FTS5-enabled SQLite)
 
 CREATE VIRTUAL TABLE IF NOT EXISTS memos_fts USING fts5(
   memo_id UNINDEXED,

@@ -5,12 +5,12 @@
  * Usage: node scripts/bench-payload.mjs
  */
 import { readFileSync } from "node:fs";
-import { createSupernoteApp } from "../dist/app.js";
+import { createBraidlogApp } from "../dist/app.js";
 import { NodeSqliteAdapter } from "../dist/storage/sqlite-adapter.js";
 
 const initSql = readFileSync(new URL("../migrations/0001_init.sql", import.meta.url), "utf8");
 const storage = new NodeSqliteAdapter(":memory:", initSql);
-const app = createSupernoteApp({
+const app = createBraidlogApp({
   storage,
   bootstrapTokens: { "tok-bench": { agentId: "bench", role: "write" } },
 });

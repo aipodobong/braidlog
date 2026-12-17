@@ -10,7 +10,7 @@
 //   · both surfaces run authentication beside the data read instead of before it.
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
-import { createSupernoteApp } from "../src/app.js";
+import { createBraidlogApp } from "../src/app.js";
 import { NodeSqliteAdapter } from "../src/storage/sqlite-adapter.js";
 import { DEFAULT_CHANGE_LIMIT } from "../src/app/routes/events.js";
 
@@ -57,7 +57,7 @@ function flakyStorage(message = "D1_ERROR: database is locked") {
 }
 
 function setup(storage: NodeSqliteAdapter = new NodeSqliteAdapter(":memory:", initSql)) {
-  const app = createSupernoteApp({
+  const app = createBraidlogApp({
     storage,
     buildSha: "test-sha",
     bootstrapTokens: {
