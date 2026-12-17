@@ -2,6 +2,7 @@ import { Suspense, lazy, useState } from "react";
 import type { CSSProperties, ReactNode } from "react";
 import { isTableDelimiterRow, parseInlineLink, splitTableRow } from "./markdown-inline";
 import { isSafeUrl as isSafeMarkdownUrl } from "./safe-url";
+import { proxiedImageSrc } from "./image-src";
 import { isPreviewableDocument } from "./doc-kinds";
 import { looksLikeHtml } from "./html-sandbox-core";
 
@@ -190,9 +191,13 @@ function MarkdownImage({
       </button>
     );
   }
+  // A third-party picture may answer 200 and still be refused to this page by
+  // `Cross-Origin-Resource-Policy: same-origin` (muse.ai sends it), which paints a broken image.
+  // The same-origin proxy re-serves it, so the click really shows the picture.
+  const shown = proxiedImageSrc(src);
   return (
     <img
-      src={src}
+      src={shown}
       alt={alt}
       loading="lazy"
       referrerPolicy="no-referrer"
@@ -218,7 +223,9 @@ function renderInline(
   // A wikilink target may contain `[`/`]` (titles like `[아이디어] …`, `[리나] …` are the
   // norm here), so the link alternative is lazy and stops at the first `]]` on the line rather
   // than refusing every bracket inside the title.
-  const re = /(\[\[[^\n]+?\]\]|!\[[^\]]*\]\(((?:[^()]|\([^()]*\))*)\)|\[[^\]]+\]\(((?:[^()]|\([^()]*\))*)\)|\*\*[^*]+\*\*|`[^`]+`)/g;
+  // `<br>`, `<br/>` and `<br />` are the one raw HTML tag a table cell may carry: a table is
+  // where a writer needs a line break inside a cell, and GFM has no other spelling for it.
+  const re = /(\[\[[^\n]+?\]\]|!\[[^\]]*\]\(((?:[^()]|\([^()]*\))*)\)|\[[^\]]+\]\(((?:[^()]|\([^()]*\))*)\)|\*\*[^*]+\*\*|`[^`]+`|<[Bb][Rr]\s*\/?>)/g;
   let last = 0;
   let key = 0;
   for (const m of text.matchAll(re)) {
@@ -325,6 +332,8 @@ function renderInline(
           );
         }
       }
+    } else if (/^<[Bb][Rr]\s*\/?>$/.test(tok)) {
+      parts.push(<br key={k} />);
     } else if (tok.startsWith("**") && tok.endsWith("**")) {
       parts.push(<strong key={k}>{tok.slice(2, -2)}</strong>);
     } else if (tok.startsWith("`") && tok.endsWith("`")) {
@@ -558,16 +567,17 @@ export function MarkdownView({
             );
           }
           case "table":
-            // Batch 9-D: a wide table already scrolled sideways; a long one (the 103-row auction
-            // sheet is the case that asked for this) also scrolls inside a box of its own, so the
-            // header row can stick to the top of that box while the reader is 60 rows down.
-            // `overflow-x` alone cannot do it: any overflow makes the box the scroll container,
-            // and a header that sticks to a box which never scrolls vertically never moves — hence
-            // the height cap. A short table never reaches the cap and looks exactly as before.
+            // A table scrolls sideways, never up and down (2026-12-18). Batch 9-D had capped the
+            // wrapper at 70vh with its own vertical scrollbar so a long header could stick while
+            // the reader scrolled rows inside the box — but two scrollbars on one page is a trap:
+            // a thumb inside a thumb, and the page stops moving when the pointer is over the table
+            // (the auction sheet is what reported it). The table is as tall as it is; the page
+            // scrolls it. Sideways still needs its own box because a wide table must not widen the
+            // column it sits in.
             return (
               <div
                 key={i}
-                className="my-1 max-h-[70vh] overflow-auto rounded-lg border"
+                className="my-1 overflow-x-auto rounded-lg border"
                 style={{ borderColor: "var(--border)" }}
                 tabIndex={0}
                 role="region"
@@ -579,9 +589,7 @@ export function MarkdownView({
                       {block.header.map((cell, j) => (
                         <th
                           key={j}
-                          className="sticky top-0 z-[1] whitespace-nowrap border-b px-2.5 py-1.5 font-semibold"
-                          // The header must be opaque: a translucent one lets the rows below it show
-                          // through the letters as they scroll under.
+                          className={`whitespace-nowrap border-b px-2.5 py-1.5 font-semibold [word-break:keep-all] ${j === 0 ? "min-w-[6.5rem]" : ""}`}
                           style={{ borderColor: "var(--border)", backgroundColor: "var(--surface-2)" }}
                         >
                           {ri(cell, `th${i}-${j}`)}
@@ -593,7 +601,14 @@ export function MarkdownView({
                     {block.rows.map((row, r) => (
                       <tr key={r}>
                         {row.map((cell, c) => (
-                          <td key={c} className="border-b px-2.5 py-1.5 align-top" style={{ borderColor: "var(--border)" }}>
+                          <td
+                            key={c}
+                            // `keep-all` is what stops 네트워/크 and 현관 감/지: Korean breaks
+                            // only between words, never inside one. `break-words` still lets an
+                            // unbroken URL wrap instead of pushing the table sideways forever.
+                            className={`border-b px-2.5 py-1.5 align-top break-words [word-break:keep-all] ${c === 0 ? "min-w-[6.5rem]" : ""}`}
+                            style={{ borderColor: "var(--border)" }}
+                          >
                             {ri(cell, `td${i}-${r}-${c}`)}
                           </td>
                         ))}

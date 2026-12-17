@@ -223,23 +223,27 @@ describe("9-D · POST /lint checks a draft without storing it", () => {
 });
 
 describe("9-D · the table header stays in sight on a phone", () => {
-  it("caps the table box and pins the header cells inside it", () => {
+  it("scrolls the table sideways only — the 70vh height cap was removed on 2026-12-18", () => {
     const markdown = read("../web/src/lib/markdown.tsx");
-    // Any overflow makes the wrapper the scroll container; without a height cap that container
-    // never scrolls vertically and a sticky header never moves.
-    expect(markdown).toContain('className="my-1 max-h-[70vh] overflow-auto rounded-lg border"');
-    expect(markdown).toContain("sticky top-0");
-    // The header has to be opaque, or the rows read through it while they scroll under.
-    expect(markdown).toContain('backgroundColor: "var(--surface-2)" }');
+    // The cap made the box a second scroll container: a thumb inside a thumb, and the page
+    // stopped moving while the pointer was over the table. The page scrolls the table now, so
+    // the wrapper keeps only its sideways box (`overflow-x-auto`).
+    expect(markdown).toContain('className="my-1 overflow-x-auto rounded-lg border"');
+    expect(markdown).not.toContain("max-h-[70vh]");
+    expect(markdown).not.toContain("sticky top-0");
     // A scrollable box is reachable by keyboard and has a name.
     expect(markdown).toContain('role="region"');
     expect(markdown).toContain("tableLabel");
+    // And the cell rules the same note asked for: whole Korean words, a first-column floor.
+    expect(markdown).toContain("[word-break:keep-all]");
+    expect(markdown).toContain("min-w-[6.5rem]");
   });
 
   it("applies the same rule to a published post, which is read without the app", () => {
     const blog = read("../src/lib/public-blog.ts");
-    expect(blog).toContain(".braidlog-table-wrap { margin: 1.5rem 0; overflow: auto; max-height: min(70vh, 40rem); }");
-    expect(blog).toContain(".braidlog-table thead th { position: sticky; top: 0; z-index: 1;");
+    expect(blog).toContain(".braidlog-table-wrap { margin: 1.5rem 0; overflow-x: auto; }");
+    expect(blog).not.toContain("max-height: min(70vh, 40rem)");
+    expect(blog).toContain("word-break: keep-all; overflow-wrap: break-word;");
   });
 
   it("does not grow the initial bundle to do it — the change is attributes, not a library", () => {

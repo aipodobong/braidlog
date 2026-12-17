@@ -41,6 +41,7 @@ import type { createTranslator, Locale } from "../i18n";
 import { LOCALE_OPTIONS } from "../i18n";
 import { animateFade } from "../lib/motion";
 import { actorName } from "../lib/actor";
+import { folderRowInset, folderGuideInset, folderTickWidth, folderGuideSegments } from "../lib/folder-tree";
 import { Avatar } from "./Avatar";
 import { roleLabel } from "../lib/note-utils";
 import { THEMES } from "../types";
@@ -322,8 +323,10 @@ export function Sidebar({
   const showUncategorized = !(hideEmptyUncategorized && foldersLoaded && uncategorizedCount === 0);
   const realFolders = folderPaths.filter(Boolean);
 
-  const renderFolderNodes = (parent: string, depth: number, onClose?: () => void): ReactNode =>
-    (folderChildren.children.get(parent) ?? []).map((path) => {
+  const renderFolderNodes = (parent: string, depth: number, onClose?: () => void, ancestorsLast: boolean[] = []): ReactNode => {
+    const siblings = folderChildren.children.get(parent) ?? [];
+    return siblings.map((path, siblingIndex) => {
+      const isLastSibling = siblingIndex === siblings.length - 1;
       const label = path.slice(path.lastIndexOf("/") + 1);
       const row = folderChildren.counts.get(path);
       const hasChildren = (folderChildren.children.get(path) ?? []).length > 0;
@@ -344,11 +347,41 @@ export function Sidebar({
           <div
             {...dropTargetProps(path)}
             data-drop-folder={path}
-            className={`flex min-h-11 items-center gap-1 rounded-lg pr-1 transition-colors md:min-h-8 ${
+            data-folder-depth={depth}
+            className={`relative flex min-h-11 items-center gap-1 rounded-lg border border-transparent pr-1 transition-colors md:min-h-8 ${
               hot ? "ring-1 ring-[var(--accent)]" : ""
             } ${active ? "stitch-accent-soft" : "hover:bg-white/5"}`}
-            style={{ paddingLeft: 4 + depth * 10, backgroundColor: hot ? "var(--accent-soft)" : undefined }}
+            style={{ paddingLeft: folderRowInset(depth), backgroundColor: hot ? "var(--accent-soft)" : undefined }}
           >
+            {/* One hairline per ancestor level that still has rows below it, drawn on that
+                ancestor's chevron centre, plus the tick into this row. The row is the coordinate
+                system, so consecutive rows stack into a continuous line; the last child's own
+                segment stops halfway, which is the elbow that ends the branch. */}
+            {folderGuideSegments(depth, isLastSibling, ancestorsLast).map((segment) => (
+              <span
+                key={`guide-${segment.level}`}
+                aria-hidden="true"
+                className="pointer-events-none absolute w-px"
+                style={{
+                  left: folderGuideInset(segment.level),
+                  top: 0,
+                  bottom: segment.half ? "50%" : 0,
+                  backgroundColor: "var(--border)",
+                }}
+              />
+            ))}
+            {depth > 0 && (
+              <span
+                aria-hidden="true"
+                className="pointer-events-none absolute h-px"
+                style={{
+                  left: folderGuideInset(depth - 1),
+                  top: "50%",
+                  width: folderTickWidth(),
+                  backgroundColor: "var(--border)",
+                }}
+              />
+            )}
             <button
               type="button"
               aria-label={collapsed ? t("folder.expand") : t("folder.collapse")}
@@ -402,7 +435,7 @@ export function Sidebar({
                 if (el) animateFade(el, 150);
               }}
               className="mb-1 flex flex-col gap-1 rounded-lg border p-1.5"
-              style={{ borderColor: "var(--border)", backgroundColor: "var(--surface)", marginLeft: 4 + depth * 10 }}
+              style={{ borderColor: "var(--border)", backgroundColor: "var(--surface)", marginLeft: folderRowInset(depth) }}
             >
               {menuOpen && (
                 <>
@@ -511,15 +544,16 @@ export function Sidebar({
             </div>
           )}
           {hasChildren && !collapsed && (
-            // A hairline guide runs down the child block, so the hierarchy reads as a tree
-            // instead of a flat indented list.
-            <div className="ml-[13px] border-l pl-1.5" style={{ borderColor: "var(--border)" }}>
-              {renderFolderNodes(path, depth + 1, onClose)}
+            // The children carry their own guides (see above), so this block only keeps them in
+            // order — no second indent, or the line would drift away from the chevron it belongs to.
+            <div className="flex flex-col">
+              {renderFolderNodes(path, depth + 1, onClose, [...ancestorsLast, isLastSibling])}
             </div>
           )}
         </div>
       );
     });
+  };
 
   return (
     <div className="flex h-full min-h-0 flex-col">
@@ -1037,10 +1071,13 @@ export function Sidebar({
                 selectFolder(null);
                 onClose?.();
               }}
-              className={`flex min-h-11 items-center gap-1 rounded-lg pr-1 text-left text-[12.5px] transition-colors md:min-h-8 md:py-0.5 ${
+              className={`flex min-h-11 items-center gap-1 rounded-lg border border-transparent pr-1 text-left text-[12.5px] transition-colors md:min-h-8 md:py-0.5 ${
                 folderFilter === null ? "stitch-accent-soft" : "hover:bg-white/5"
               }`}
-              style={{ paddingLeft: 4 }}
+              // The same inset and the same chevron slot as a depth-0 folder: "전체" is the list's
+              // root item, so its folder icon has to sit exactly on the column the folder icons
+              // below it start in (it used to be 3px to the left of them).
+              style={{ paddingLeft: folderRowInset(0) }}
             >
               <span className="size-5 shrink-0" aria-hidden="true" />
               <span className="flex min-w-0 flex-1 items-center gap-1.5 py-1 md:py-0.5">
@@ -1061,15 +1098,15 @@ export function Sidebar({
                 the same icon column as the folders, so it never reads as their parent. */}
             {showUncategorized && (
               <>
-                <div className="my-0.5 ml-[13px] border-t" style={{ borderColor: "var(--border)" }} aria-hidden="true" />
+                <div className="my-0.5 border-t" style={{ borderColor: "var(--border)", marginLeft: folderRowInset(0) }} aria-hidden="true" />
                 <div className="flex flex-col">
                   <div
                     {...dropTargetProps("")}
                     data-drop-folder=""
-                    className={`flex min-h-11 items-center gap-1 rounded-lg pr-1 transition-colors md:min-h-8 ${
+                    className={`flex min-h-11 items-center gap-1 rounded-lg border border-transparent pr-1 transition-colors md:min-h-8 ${
                       dropFolder === "" && dragMemoId ? "ring-1 ring-[var(--accent)]" : ""
                     } ${folderFilter === "" ? "stitch-accent-soft" : "hover:bg-white/5"}`}
-                    style={{ paddingLeft: 4 }}
+                    style={{ paddingLeft: folderRowInset(0) }}
                   >
                     <span className="size-5 shrink-0" aria-hidden="true" />
                     <button

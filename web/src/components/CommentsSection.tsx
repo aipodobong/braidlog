@@ -10,7 +10,7 @@
  */
 
 import { useEffect, useRef, useState } from "react";
-import type { Dispatch, RefObject, SetStateAction } from "react";
+import type { ClipboardEvent as ReactClipboardEvent, Dispatch, RefObject, SetStateAction } from "react";
 import { ImagePlus, MessageSquare, Pencil, Send, Trash2 } from "lucide-react";
 import type { createTranslator, Locale } from "../i18n";
 import { actorKind, actorName } from "../lib/actor";
@@ -34,7 +34,7 @@ export interface CommentsSectionProps {
   setCommentDraft: Dispatch<SetStateAction<string>>;
   commentBusy: boolean;
   postComment: () => void;
-  attachCommentFiles: (files: FileList | null | undefined) => void;
+  attachCommentFiles: (files: FileList | File[] | null | undefined) => void;
   commentAttachBusy: boolean;
   commentDropHot: boolean;
   setCommentDropHot: Dispatch<SetStateAction<boolean>>;
@@ -110,6 +110,35 @@ export function CommentsSection({
   }, [detailId]);
 
   const canTouch = (cm: CommentRow) => !demoMode && (Boolean(isAdmin) || (myActor != null && myActor === cm.author));
+
+  /**
+   * Ctrl+V in the comment box: a copied picture becomes the same chip the camera button makes.
+   *
+   * A comment has no attachment store behind it — its photos live inside the comment text as
+   * `data:` URIs — so the paste never touches `/api/v1/files` (which is 501 while R2 is off) and
+   * works on this deployment. Reading `clipboardData` happens before anything is awaited, because
+   * the DataTransfer is emptied once the event loop turns.
+   */
+  const pasteIntoComment = (event: ReactClipboardEvent<HTMLTextAreaElement>) => {
+    if (demoMode || commentAttachBusy) return;
+    const data = event.clipboardData;
+    if (!data) return;
+    const pasted: File[] = [];
+    const items: DataTransferItem[] = Array.from(data.items ?? []);
+    for (const item of items) {
+      if (item.kind !== "file" || !item.type.startsWith("image/")) continue;
+      const file = item.getAsFile();
+      if (file) pasted.push(file);
+    }
+    // Some browsers list the picture only under `files`; a text paste must keep its default.
+    const files: File[] = Array.from(data.files ?? []);
+    for (const file of files) {
+      if (file.type.startsWith("image/") && !pasted.includes(file)) pasted.push(file);
+    }
+    if (pasted.length === 0) return;
+    event.preventDefault();
+    for (const file of pasted) void attachCommentFiles([file]);
+  };
 
   const saveEdit = async (commentId: string) => {
     if (!updateComment || editBusy || !editDraft.trim()) return;
@@ -369,6 +398,7 @@ export function CommentsSection({
                           rows={1}
                           value={commentDraft}
                           onChange={(e) => setCommentDraft(e.target.value)}
+                          onPaste={pasteIntoComment}
                           placeholder={commentDropHot ? t("comments.dropHere") : t("comments.placeholder")}
                           aria-label={t("comments.placeholder")}
                           className="min-h-9 min-w-0 flex-1 resize-none rounded-xl bg-transparent px-1.5 py-2 text-[13px] leading-relaxed outline-none focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)]"

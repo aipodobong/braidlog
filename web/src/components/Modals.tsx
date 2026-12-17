@@ -13,6 +13,7 @@ import { Copy, Globe, Lock, RotateCcw, Share2, Sparkles, Trash2, UserPlus, X } f
 import type { createTranslator, Locale } from "../i18n";
 import { lineDiff } from "../lib/diff";
 import { MarkdownView } from "../lib/markdown";
+import { proxiedImageSrc } from "../lib/image-src";
 import { actorKind } from "../lib/actor";
 import { formatStamp } from "../lib/note-utils";
 import { seoRefinePrompt, seoSignals } from "../lib/seo-signal";
@@ -365,8 +366,13 @@ export function Modals({
             <X className="size-5" />
           </button>
           <img
-            src={lightbox.src}
+            // The same-origin proxy for a third-party picture: the note already shows it through
+            // the proxy (a host that sends `Cross-Origin-Resource-Policy: same-origin` is refused
+            // by the browser otherwise), so the enlarged view loads the identical URL instead of a
+            // second, broken request to the host.
+            src={proxiedImageSrc(lightbox.src)}
             alt={lightbox.alt}
+            referrerPolicy="no-referrer"
             className="max-h-[92vh] max-w-[94vw] rounded-lg object-contain shadow-2xl"
             onClick={(e) => e.stopPropagation()}
           />

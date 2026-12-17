@@ -24,6 +24,7 @@ import {
   supportsImageSrc,
 } from "../lib/clip/clip-core";
 import { runClipUploads } from "../lib/clip/upload-queue";
+import { commentContent, fitsCommentContent } from "../lib/comment-photos";
 import { animateDetailIn, animateFade, animateIn, animatePopover, EASE_PRIMARY, paneDuration } from "../lib/motion";
 import { actorKind } from "../lib/actor";
 import { getDraftText, setDraftText } from "../lib/draft-store";
@@ -1498,7 +1499,13 @@ export function useWorkspace() {
         return;
       }
       if (openNoteIdRef.current !== targetNoteId) return;
-      // The photo is a chip beside the text: the textarea never holds a 200 KB data URI.
+      // The photo is a chip beside the text: the textarea never holds a 200 KB data URI. A second
+      // photo can push the comment past what the server accepts, so the chip is refused here
+      // rather than at send time.
+      if (!fitsCommentContent(commentDraft, [...commentImages, dataUrl])) {
+        showToast(t("comments.imageTooLarge"));
+        return;
+      }
       setCommentImages((images) => [...images, dataUrl]);
     } catch {
       showToast(t("comments.imageFailed"));
@@ -2855,9 +2862,12 @@ export function useWorkspace() {
     // The request, the cache and the cleared draft all belong to the note the writer was on;
     // a reply that lands after they moved on is cached under *its* id and nowhere else.
     const targetId = detail.id;
-    const text = [commentDraft.trim(), ...commentImages.map((src) => `![사진](${src})`)]
-      .filter(Boolean)
-      .join("\n");
+    // Text plus every photo is one column with the server's byte cap; say so before a 400 does.
+    if (!fitsCommentContent(commentDraft, commentImages)) {
+      showToast(t("comments.imageTooLarge"));
+      return;
+    }
+    const text = commentContent(commentDraft, commentImages);
     setCommentBusy(true);
     try {
       const res = await fetch(`/api/v1/pages/${encodeURIComponent(targetId)}/comments`, {

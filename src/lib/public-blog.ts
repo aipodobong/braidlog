@@ -811,7 +811,7 @@ export function markdownToHtml(md: string, title?: string): string {
   // Images (before links so ![alt](url) isn't matched as a link)
   html = html.replace(/!\[([^\]]*)\]\(([^)\s]+)\)/g, (_m, alt: string, url: string) => {
     const safe = sanitizePublicUrl(url);
-    return safe ? `<figure><img src="${safe}" alt="${alt}" loading="lazy"><figcaption>${alt}</figcaption></figure>` : alt;
+    return safe ? `<figure><img src="${blogImageSrc(safe)}" alt="${alt}" loading="lazy" referrerpolicy="no-referrer"><figcaption>${alt}</figcaption></figure>` : alt;
   });
 
   // Links (only http/https/relative / allowed — blocks javascript:, data:, vbscript:)
@@ -863,6 +863,30 @@ function stripDuplicateTitle(md: string, title: string): string {
     return lines.join("\n");
   }
   return md;
+}
+
+/**
+ * Where a published post's picture loads from.
+ *
+ * A host can answer 200 and still refuse the display: `Cross-Origin-Resource-Policy: same-origin`
+ * (muse.ai sends it with every file) makes the browser drop the response, so the post showed a
+ * broken image. The same-origin proxy re-serves it, and the third-party host never sees the
+ * reader. A relative or same-origin path is left alone.
+ */
+function blogImageSrc(url: string): string {
+  if (!/^https?:\/\//i.test(url)) return url;
+  return `/api/v1/proxy/image?url=${encodeURIComponent(url)}`;
+}
+
+/**
+ * The one raw tag a table cell may carry: `<br>` in its three spellings.
+ *
+ * The body is HTML-escaped before the passes run, so the writer's `<br>` arrives as
+ * `&lt;br&gt;`; turning those three back into a real break is a fixed substitution, not an
+ * opening for arbitrary HTML — anything else stays escaped and shows as text.
+ */
+function tableCellBreaks(text: string): string {
+  return text.replace(/&lt;br\s*\/?&gt;/gi, "<br>");
 }
 
 /** A GFM table's delimiter row: `|---|:---:|---:|`, with or without the outer pipes. */
@@ -919,7 +943,7 @@ function convertGfmTables(html: string): string {
         const aligns = align.map(tableAlignment);
         const cell = (tag: "th" | "td", text: string, k: number) => {
           const style = aligns[k] ? ` style="text-align:${aligns[k]}"` : "";
-          return `<${tag}${style}>${text}</${tag}>`;
+          return `<${tag}${style}>${tableCellBreaks(text)}</${tag}>`;
         };
         const headHtml = head.map((text, k) => cell("th", text, k)).join("");
         let j = i + 2;
@@ -1130,14 +1154,17 @@ function skinCssOnly(skin: BlogSkin): string {
     .braidlog-article-content pre { background: #0f172a; color: #e2e8f0; padding: 1.5rem; border-radius: 0.5rem; overflow-x: auto; margin: 1.5rem 0; }
     .braidlog-article-content pre code { background: transparent; padding: 0; font-size: 0.875rem; line-height: 1.6; }
     .braidlog-article-content img { max-width: 100%; height: auto; border-radius: 0.5rem; }
-    /* Batch 9-D: a long table scrolls inside its own box so its header can stick to the top of
-       that box. The height cap is what makes a sticky header visible at all on a phone — an
-       overflow-x-only wrapper is already a scroll container, and a header pinned to a box that
-       never scrolls vertically does not move. */
-    .braidlog-table-wrap { margin: 1.5rem 0; overflow: auto; max-height: min(70vh, 40rem); }
+    /* Batch 9-D capped this wrapper at 70vh so a long table's header could stick inside it.
+       2026-12-18: the cap made a second scrollbar inside the page — the reading column stopped
+       if the pointer was over the table — so the cap is gone and the page scrolls the table.
+       Sideways still gets its own box, because a wide table must not widen the page. */
+    .braidlog-table-wrap { margin: 1.5rem 0; overflow-x: auto; }
     .braidlog-table { width: 100%; border-collapse: collapse; font-size: 0.9375rem; }
-    .braidlog-table th, .braidlog-table td { border: 1px solid #e2e8f0; padding: 0.5rem 0.75rem; text-align: left; vertical-align: top; }
-    .braidlog-table thead th { position: sticky; top: 0; z-index: 1; background: #f8fafc; font-weight: 600; color: #0f172a; white-space: nowrap; }
+    /* keep-all keeps 네트워크 and 현관 감지 whole; break-word lets a lone URL wrap. */
+    .braidlog-table th, .braidlog-table td { border: 1px solid #e2e8f0; padding: 0.5rem 0.75rem; text-align: left; vertical-align: top; word-break: keep-all; overflow-wrap: break-word; }
+    /* The first column is the row's name (항목 / 구분): 6.5rem is as narrow as it may get. */
+    .braidlog-table th:first-child, .braidlog-table td:first-child { min-width: 6.5rem; }
+    .braidlog-table thead th { background: #f8fafc; font-weight: 600; color: #0f172a; white-space: nowrap; }
     .braidlog-article-content figure { margin: 1.5rem 0; }
     .braidlog-article-content figcaption { text-align: center; font-size: 0.875rem; color: #64748b; margin-top: 0.5rem; }
     .braidlog-ad-slot { margin: 2rem 0; border-radius: 0.5rem; overflow: hidden; }
@@ -1205,10 +1232,11 @@ function skinCssOnly(skin: BlogSkin): string {
       .braidlog-footer { border-color: #1e293b; }
     }
     /* A 320px phone: the grid children must be allowed to shrink, or the pre/table and the
-       newsletter row push the page wider than the viewport. */
+       newsletter row push the page wider than the viewport. The table has its own sideways box
+       now, so it keeps its table layout (display:block would lose the column widths). */
     .braidlog-main { min-width: 0; }
     .braidlog-main > *, .braidlog-article, .braidlog-posts-grid, .braidlog-sidebar { min-width: 0; }
-    .braidlog-article-content table { display: block; width: 100%; overflow-x: auto; }
+    .braidlog-table-wrap { max-width: 100%; }
     .braidlog-article-content pre { max-width: 100%; }
     .braidlog-newsletter { flex-wrap: wrap; }
     .braidlog-newsletter input { min-width: 0; }

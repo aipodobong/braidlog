@@ -144,7 +144,7 @@ export interface NoteDetailProps {
   setCommentDraft: Dispatch<SetStateAction<string>>;
   commentBusy: boolean;
   postComment: () => void;
-  attachCommentFiles: (files: FileList | null | undefined) => void;
+  attachCommentFiles: (files: FileList | File[] | null | undefined) => void;
   commentAttachBusy: boolean;
   commentDropHot: boolean;
   setCommentDropHot: Dispatch<SetStateAction<boolean>>;
