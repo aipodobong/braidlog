@@ -726,12 +726,65 @@ uploaded as `image/webp`), while a 95,815-byte PNG kept its original bytes (≤3
 temporary note and attachment were purged afterwards (`files_deleted: 1`, note and file both 404,
 D1 `files` now 0 rows / 0 bytes).
 
+## 2026-12-19 — notification taps, agent inbox/MCP, and the token/speed trio
+
+**A notification tap opens its note (`108dae9`).** Web Push named `/?note=<id>` (comments: `#comments`)
+while the client only understood `/memo/<id>`, so the tap landed on the main list. `web/src/lib/note-link.ts`
+parses `/?note=`, `/?id=`, `/memo/<id>` and `#comments`; `useWorkspace` opens the note on login and
+`popstate`, rewrites the address to `/memo/<id>` with `replaceState` (no history entry, no reopen loop),
+and scrolls/focuses `#comments` once the body is on screen. `web/public/sw.js` **v8** `notificationclick`
+posts `{ type: "braidlog:open-note", url }` to the focused window before `client.navigate(target)`, and the
+page opens the note from the message immediately. `tests/qa-push-note-open.test.tsx` adds 12 tests (parser,
+boot query, popstate, SW message, SW click in a VM). Live Playwright 390×844: `/?note=ada08f9e-…` →
+`/memo/ada08f9e-…`, search empty, h1 `Braidlog 로드맵 v31`, SW v8 activated, 0 console errors;
+`/?note=…#comments` → `activeElement#comments`, comments section top 56 px in view
+(`downloads/braidlog-push-note-390x844.png`, `downloads/braidlog-comments-focus-390x844.png`).
+
+**External-agent usability — keyring `7799b280`, hark `cee6f907`, manus-q `1c3e2f65` (`4b3fdf9`).**
+Korean particles after a mention (`@hark에게`, `@hark님`, `@rina2에게`) resolve to the longest known actor
+prefix (`hark`, `rina2`; ASCII handles like `@hark2` are not cut); unmatched handles add an `unknown_mention`
+warning (`detail.handle`) to lint/ingest/comment responses without refusing the write. `llms.txt`,
+`GET /api/v1/agent/guide` (49 lines) and `skills/braidlog/SKILL.md` document `GET /api/v1/inbox`,
+`POST /api/v1/inbox/ack` and the four catch-up paths (`/inbox` first, `/sync` poll, `/changes?since&since_id`
+delta, `/events/stream` live). MCP now exposes 9 tools: `get_inbox`, `ack_inbox`, `list_comments`;
+`read_note` gained `view=summary|outline|full`, `since_version` and short-id resolution; `ingest_note`
+takes `folder` and `tags` under the token's folder scope. Errors: `Accept: application/json` or
+`?format=json` returns `{ ok: false, error }` for every `ERR|` answer (text stays default); `409
+version_conflict` always carries `X-Current-Version` and JSON mode adds `current_version`, `last_actor`,
+`changed_block_ids`; invalid cursor → `400 ERR|invalid_cursor`; clamped limit → `limit_clamped: true`;
+`/health` `write_budget` adds `day_timezone: "UTC"` and `resets_at`; `summary_l0` drops a leading H1 equal
+to the title; `view=outline` headings carry `block_id`; `/.well-known/*` answers 404 (also listed in
+`run_worker_first`, `47be6be`); OpenAPI gains the missing paths, requestBody and 9 component schemas.
+`?hard=true` permanent delete remains admin-only.
+
+**Token/speed trio (`4b3fdf9`).** MCP is stateless (`2026-07-28`): `tools/list` returns cache hints
+`ttlMs: 3600000`, `cacheScope: "workspace"`; `Mcp-Method` / `Mcp-Name` headers are recognised; `tools/list`
+and `tools/call` work without `initialize` (which still answers 2026-07-28 / 2025-03-26). Public posts and
+share links have a Markdown twin (`/p/<slug>.md`, `/en/p/<slug>.md`, `/blog/<slug>.md`, `/p/shr_<token>.md`)
+with `Content-Type: text/markdown; charset=utf-8`, ETag and 304; the HTML head and the share shell link it
+with `rel="alternate" type="text/markdown"` (the share shell is read from `/` because `/index.html` answers
+307 — fixed in `47e8563`). Comments are incremental: `limit`, `since=<iso|created_at|id>`, `view=summary`
+(200 chars), plus `GET /api/v1/comments/:cid`.
+
+**Docs and notes.** Staging note `9b0e28af` (agent connection guide) updated to v2, roadmap memo `ada08f9e`
+to v36, and the four READMEs updated.
+
+**Gates.** `npm test` **482/482** (34 files; +13 `tests/qa-agent-ux.test.ts`, +12 push-open tests),
+`tsc --noEmit` clean, `NODE_OPTIONS=--max-old-space-size=2600 npm --prefix web run build` green. Deployed to
+`braidlog-staging` as version `9c538158-79d0-4af3-b035-98360b8e379f`, `build_sha` **47e8563**, `deployed_at`
+`2026-12-18T17:17:10.187Z`. Live: `/health` budget UTC/resets_at; `/sw.js` v8; llms 48 lines, guide 51 lines;
+OpenAPI 53 paths / 9 schemas; JSON errors 401/404/409, `X-Current-Version: 1`, invalid cursor 400,
+`limit_clamped`, `block_id=b0`, deduped `view=summary`; comments limit/since/summary/single; a temporary note
+verified `@hark에게` resolution, `unknown_mention(zz-unknown님은)`, MCP `read_note outline`, `ingest_note`
+folder/tags, share `.md` 200/304 + shell alternate link, then purged (200 → 404); `/.well-known/assetlinks.json`
+404; comment sheet focus in view.
+
 ---
 
 ## How to verify a phase
 
 ```bash
-npm test                 # contract + unit + DOM suites (457 today)
+npm test                 # contract + unit + DOM suites (482 today)
 npm run typecheck        # tsc --noEmit, server
 npm --prefix web run build
 npm run e2e              # 10 features over HTTP against dist/node.js

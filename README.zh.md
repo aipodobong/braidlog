@@ -80,6 +80,15 @@ curl -s -X POST 'https://braidlog-demo.aipodobong.workers.dev/api/v1/ingest' -H 
 | --- | --- |
 | <img src="docs/assets/mobile-gallery-390.png" width="240" alt="Braidlog 画廊（390x844）：笔记卡片两列排布"> | <img src="docs/assets/mobile-detail-390.png" width="240" alt="Braidlog 笔记页（390x844）：工具栏与正文"> |
 
+## 2026-12-19 更新 — 点通知就打开那条笔记 · 代理收件箱/MCP · 省 token 提速三项
+
+- **点通知就打开那条笔记。** Web Push 发的是 `/?note=<id>`（评论带 `#comments`），而应用只认 `/memo/<id>`，所以点通知只落到主列表。新的 `web/src/lib/note-link.ts` 统一解析 `/?note=`、`/?id=`、`/memo/<id>`、`#comments`；`useWorkspace` 在登录后和 `popstate` 时打开该笔记，并用 `replaceState` 把地址整理成 `/memo/<id>`（不新增历史条目，因此后退不会反复重开），`#comments` 在正文渲染后滚动并聚焦评论区。`sw.js` **v8** 的 `notificationclick` 先向已打开的窗口发送 `braidlog:open-note`，再调用 `client.navigate`；页面收到消息立刻打开笔记。390×844 实测：`/?note=ada08f9e-…` → `/memo/ada08f9e-…`，笔记正常显示、控制台 0 错误；`#comments` 已聚焦且在视口内。
+- **外部代理（keyring · hark · manus-q）更好用。** 带韩语助词的 `@hark에게`、`@hark님`、`@rina2에게` 会按最长已知参与者前缀（`hark`、`rina2`）匹配；匹配不到的句柄在 `POST /lint`、`POST /ingest` 和评论响应的 `warnings` 中返回 `unknown_mention`（不阻止写入）。`llms.txt`、`GET /api/v1/agent/guide`、`skills/braidlog/SKILL.md` 写明了 `GET /api/v1/inbox`、`POST /api/v1/inbox/ack` 以及四条续接路径（`/inbox`、`/sync`、`/changes?since&since_id`、`/events/stream`）的选择标准。MCP 增至 9 个工具（新增 `get_inbox`、`ack_inbox`、`list_comments`）；`read_note` 支持 `view=summary|outline|full`、`since_version` 和短 ID 前缀；`ingest_note` 支持 `folder` 与 `tags`（同样受令牌文件夹范围约束）。
+- **错误、冲突与分页。** 带 `Accept: application/json` 或 `?format=json` 时，所有 `ERR|…` 错误都返回 `{ ok:false, error }` JSON（默认仍为文本）。`409 version_conflict` 始终带 `X-Current-Version` 响应头，JSON 模式下还返回 `current_version`、`last_actor`、`changed_block_ids`；无效游标返回 `400 ERR|invalid_cursor`；`limit` 被截断时带 `limit_clamped: true`；`/api/v1/health` 的 `write_budget` 增加 `day_timezone: "UTC"` 与 `resets_at`。`summary_l0` 不再重复与标题相同的首个 H1，`view=outline` 的标题带 `block_id`，`/.well-known/*` 返回 404，OpenAPI 补齐缺失的路径、requestBody 与组件 schema。
+- **省 token 提速三项。** MCP 改为无状态（`2026-07-28`）：`tools/list` 返回缓存提示 `ttlMs: 3600000`、`cacheScope: "workspace"`，识别 `Mcp-Method` / `Mcp-Name` 请求头，无需 `initialize` 即可直接 `tools/list`、`tools/call`。公开文章与分享页提供 Markdown 孪生（`/p/<slug>.md`、`/blog/<slug>.md`、`/p/shr_<token>.md`），返回 `text/markdown` 并支持 `ETag`/`304`，HTML `<head>` 里有 `rel="alternate" type="text/markdown"`。评论支持增量查询（`?limit=`、`?since=<iso|created_at|id>`、`?view=summary` 取前 200 字）以及单条查询 `GET /api/v1/comments/:cid`。
+
+验证：`npm test` **482/482**（34 个文件），`tsc --noEmit` 无错误，Web 构建通过。预发 `build_sha` **47e8563**（`9c538158-79d0-4af3-b035-98360b8e379f`）。
+
 ## 2026-12-18 更新 — 侧边栏与表格，量到像素来收拾
 
 - **笔记里的表格只横向滚动，带 4px 的低调滑块。** 最后一行的拖动手柄向表格下方探出 4px，而 `overflow-x: auto` 把另一个轴也留成 auto，所以每个表格都带着 3px 的纵向滚动条。`.table-scroll`（`web/src/themes.css`）关掉纵轴、把柄的 4px 预留在框内，并把横向条做成和侧边栏一样的 4px 半透明滑块（已发布文章的 CSS 同一规则）。`scrollbar-width: thin` 在 Chromium 121+ 会覆盖 `::-webkit-scrollbar`（线上构建里条变回了原生 10px thin 条），因此标准属性对用 `@supports` 只留给 Firefox — Chrome、Edge、Whale、Samsung Internet 仍是 4px 滑块。已部署 Worker 390×844 实测：笔记 `97c2d2c0` 的五个表格全部 `scrollHeight == clientHeight`、`overflow-y: hidden`，横向滚动保留（#0 354/491、#3 354/371），触摸拖动 `scrollLeft 0 → 137`，纵向触摸拖动由页面滚动。460×900 下测得滑块 4px。暂存 `build_sha` **ff71a23**（`5d19df9`、`ff71a23`），`npm test` **434/434**。
