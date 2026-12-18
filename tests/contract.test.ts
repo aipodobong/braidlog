@@ -90,8 +90,9 @@ describe("Braidlog Contract Suite (48 checks)", () => {
     expect(guideText).toContain("Braidlog");
     // Phase 4 added lines 36–41; 23b is the update-a-note line the guide used to lack; 42–49 add
     // the inbox, catch-up paths, mention particles, JSON errors, comment incremental, outline and
-    // Markdown twin, and the stateless MCP tools.
-    expect(guideText.split("\n").length).toBe(51);
+    // Markdown twin, and the stateless MCP tools. 50–54 add the one-call bootstrap, Korean actor
+    // aliases, per-representation ETags, MCP query/list_comments parity and trash paging.
+    expect(guideText.split("\n").length).toBe(56);
     expect(guideText).toContain("GET /api/v1/sync");
     expect(guideText).toContain("write_budget");
     expect(guideText).toContain("/api/v1/tokens");
@@ -2635,16 +2636,25 @@ describe("Batch 2 organisation, activity and audit fixes", () => {
       expect(body.error.data).toBe("ERR|invalid_query");
     }
 
-    const two = (await (await call({ q: "findable", limit: 2 })).json()) as {
-      result: { content: Array<{ text: string }> };
-    };
-    expect((JSON.parse(two.result.content[0].text) as unknown[]).length).toBe(2);
-    const all = (await (await call({ q: "findable" })).json()) as { result: { content: Array<{ text: string }> } };
-    expect((JSON.parse(all.result.content[0].text) as unknown[]).length).toBe(6);
-    const clamped = (await (await call({ q: "findable", limit: 999 })).json()) as {
-      result: { content: Array<{ text: string }> };
-    };
-    expect((JSON.parse(clamped.result.content[0].text) as unknown[]).length).toBe(6);
+    // 2026-12-19: query_notes now answers the same object REST /query does (items, total, page
+    // cursors), not a bare array.
+    type QueryText = { items: Array<{ id: string; title?: string }>; total: number; has_more: boolean; next_cursor: string | null; limit_clamped?: boolean; limit: number };
+    const parseQuery = (body: { result: { content: Array<{ text: string }> } }) =>
+      JSON.parse(body.result.content[0].text) as QueryText;
+    const two = parseQuery((await (await call({ q: "findable", limit: 2 })).json()) as { result: { content: Array<{ text: string }> } });
+    expect(two.items.length).toBe(2);
+    expect(two.total).toBe(6);
+    expect(two.has_more).toBe(true);
+    expect(two.next_cursor).toBeTruthy();
+    const all = parseQuery((await (await call({ q: "findable" })).json()) as { result: { content: Array<{ text: string }> } });
+    expect(all.items.length).toBe(6);
+    expect(all.total).toBe(6);
+    expect(all.has_more).toBe(false);
+    expect(all.next_cursor).toBeNull();
+    const clamped = parseQuery((await (await call({ q: "findable", limit: 999 })).json()) as { result: { content: Array<{ text: string }> } });
+    expect(clamped.items.length).toBe(6);
+    expect(clamped.limit_clamped).toBe(true);
+    expect(clamped.limit).toBe(50);
 
     const tools = (await asJson(
       await app.request("/api/v1/mcp", {

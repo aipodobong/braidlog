@@ -107,26 +107,33 @@ export async function ackAgentInbox(
   input: { mentionIds: string[]; memoId: string },
 ): Promise<{ ok: true; acked: number; read_at: string } | { ok: false }> {
   const now = new Date().toISOString();
-  let acked = 0;
   try {
+    // One batch round trip instead of one UPDATE per mention id. The count comes from the
+    // adapter's `changes` (SQLite's count of matched rows), never from `rows_written`, which
+    // counts index rows too — the reason a single acknowledgement used to answer `acked: 2`.
+    const statements: Array<{ sql: string; params: Array<string | null> }> = [];
     if (input.memoId) {
-      const res = await storage.execute(
-        "UPDATE mentions SET read_at = ? WHERE target_actor = ? AND memo_id = ? AND read_at IS NULL",
-        [now, agentId, input.memoId],
-      );
-      acked += res.changes ?? 0;
+      statements.push({
+        sql: "UPDATE mentions SET read_at = ? WHERE target_actor = ? AND memo_id = ? AND read_at IS NULL",
+        params: [now, agentId, input.memoId],
+      });
     }
-    for (const id of input.mentionIds) {
-      const res = await storage.execute(
-        "UPDATE mentions SET read_at = ? WHERE id = ? AND target_actor = ? AND read_at IS NULL",
-        [now, id, agentId],
-      );
-      acked += res.changes ?? 0;
+    const ids = [...new Set(input.mentionIds)].slice(0, 50);
+    if (ids.length > 0) {
+      const placeholders = ids.map(() => "?").join(",");
+      statements.push({
+        sql: `UPDATE mentions SET read_at = ? WHERE target_actor = ? AND read_at IS NULL AND id IN (${placeholders})`,
+        params: [now, agentId, ...ids],
+      });
     }
+    if (statements.length === 0) return { ok: true, acked: 0, read_at: now };
+    const results = (await storage.batch(statements)) as Array<{ changes?: number }>;
+    let acked = 0;
+    for (const result of results) acked += Number(result?.changes ?? 0);
+    return { ok: true, acked, read_at: now };
   } catch {
     return { ok: false };
   }
-  return { ok: true, acked, read_at: now };
 }
 
 /** One TOON line: pipe-joined, so a pipe inside a title or snippet must not split the record. */

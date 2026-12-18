@@ -2,10 +2,16 @@
 import { AGENT_GUIDE, MAX_COMMENT_BYTES, MAX_TAGS, MAX_TAG_LEN } from "../constants.js";
 import { errText } from "../errors.js";
 import { readTextWithLimit } from "../http/body.js";
+import { etagMatches, respondJsonWithEtag, respondTextWithEtag, weakEtagOf } from "../http/respond.js";
+import { intParamClamped, isoSinceParam } from "../../lib/params.js";
+import { parseFieldsParam } from "../../lib/search.js";
 import { buildLocalInsight, diffBlocks, extractHeadingsL1, extractSummaryL0, extractTags, extractTitle, markdownToBlocks, normalizeFolder, normalizeTags, publicBlocks, sha256Hex, stripFrontmatter } from "../../lib/note-utils.js";
-import { carriesScope, checkNoteWrite, checkTokenWrite } from "../notes/guardrails.js";
+import { carriesScope, checkNoteWrite, checkTokenWrite, knownMentionActors, syncMentions, unknownMentionWarnings } from "../notes/guardrails.js";
 import { ackAgentInbox, readAgentInbox } from "./inbox.js";
 import { outlineHeadings, resolveMemoId } from "./notes.js";
+import { executeNoteQuery } from "./query.js";
+import { readWorkspaceSummary } from "./summary.js";
+import { formatSyncCursor } from "./sync.js";
 import { mergeAgentTotals } from "../../lib/agent-stats.js";
 import type { AgentTotal } from "../../lib/agent-stats.js";
 import type { AppContext } from "../context.js";
@@ -42,8 +48,28 @@ const MCP_TOOLS = [
   },
   {
     name: "query_notes",
-    description: "Search notes with L0 summaries (q is required; optional limit 1..50)",
-    inputSchema: { type: "object", properties: { q: { type: "string" }, limit: { type: "integer", minimum: 1, maximum: 50 } }, required: ["q"] },
+    description:
+      "Search/list notes exactly like REST GET /api/v1/query (FTS5 ranking, semantic fallback, cursor paging, limit_clamped) with L0 summaries.{q} is required; optional limit, offset, cursor, status, folder, actor, tag, pinned, sort_by, order, fields, max_tokens, format=json|toon",
+    inputSchema: {
+      type: "object",
+      properties: {
+        q: { type: "string" },
+        limit: { type: "integer", minimum: 1, maximum: 50 },
+        offset: { type: "integer", minimum: 0 },
+        cursor: { type: "string", description: "next_cursor from the previous page (off|<n> or keyset)" },
+        status: { type: "string", enum: ["normal", "archived", "all"] },
+        folder: { type: "string" },
+        actor: { type: "string" },
+        tag: { type: "string" },
+        pinned: { type: "boolean" },
+        sort_by: { type: "string", enum: ["updated_at", "created_at", "title"] },
+        order: { type: "string", enum: ["asc", "desc"] },
+        fields: { type: "string", description: "comma-separated item fields, e.g. id,title" },
+        max_tokens: { type: "integer", minimum: 1, maximum: 200000 },
+        format: { type: "string", enum: ["json", "toon"] },
+      },
+      required: ["q"],
+    },
     annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
   },
   {
@@ -62,8 +88,18 @@ const MCP_TOOLS = [
   },
   {
     name: "list_comments",
-    description: "List the comments on a note (id accepts a short prefix)",
-    inputSchema: { type: "object", properties: { id: { type: "string" } }, required: ["id"] },
+    description:
+      "List the comments on a note (id accepts a short prefix). Lean by default: view=summary cuts each content to 200 chars; pass view=full for the whole text; optional limit 1..500 and since=<iso> or <created_at>|<id>",
+    inputSchema: {
+      type: "object",
+      properties: {
+        id: { type: "string" },
+        limit: { type: "integer", minimum: 1, maximum: 500 },
+        since: { type: "string", description: "ISO timestamp or created_at|<id> pair" },
+        view: { type: "string", enum: ["summary", "lean", "full"] },
+      },
+      required: ["id"],
+    },
     annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
   },
   {
@@ -117,10 +153,79 @@ const MCP_PROTOCOL_VERSIONS = ["2026-07-28", "2025-03-26"] as const;
 /** `tools/list` cache hint: the tool list is workspace-wide and changes only with a deploy. */
 const MCP_TOOLS_TTL_MS = 3_600_000;
 
-export function registerAgentGuideRoute(app: App, prefix: ApiPrefix, ctx: AppContext): void {
+/** One TOON field: no pipe, no newline, capped. */
+function toonCell(value: unknown, max = 140): string {
+  return String(value ?? "")
+    .replace(/[|\r\n]+/g, " ")
+    .replace(/\s+/g, " ")
+    .trim()
+    .slice(0, max);
+}
 
-    // 2. Agent Guide
-    app.get(`${prefix}/agent/guide`, (c) => c.text(AGENT_GUIDE));
+export function registerAgentGuideRoute(app: App, prefix: ApiPrefix, ctx: AppContext): void {
+  // 2. Agent Guide — static text: ETag/304 and an hour of cache instead of re-sending 8 KB each turn.
+  app.get(`${prefix}/agent/guide`, (c) =>
+    respondTextWithEtag(c, AGENT_GUIDE, "text/plain; charset=utf-8", {
+      cacheControl: "public, max-age=3600",
+      vary: "Accept-Encoding",
+    }),
+  );
+
+  // 2b. Agent bootstrap — what is waiting for me (inbox) + the workspace totals + the sync head
+  // cursor in one round trip, instead of three (inbox 430 ms + summary 840 ms + sync 500 ms on
+  // staging). `?limit=` bounds the inbox (1..50, default 20), `?fields=` keeps only the named
+  // top-level sections, `?format=toon` prints the compact text form.
+  app.get(`${prefix}/agent/bootstrap`, async (c) => {
+    const authErr = await ctx.authenticate(c, false);
+    if (authErr) return authErr;
+    const auth = c.get("auth");
+    const limitInfo = intParamClamped(c.req.query("limit"), 20, 1, 50);
+    const [items, summary, head] = await Promise.all([
+      readAgentInbox(ctx.deps.storage, auth.agentId, limitInfo.value),
+      readWorkspaceSummary(ctx),
+      ctx.deps.storage
+        .first<{ updated_at: string; id: string }>("SELECT updated_at, id FROM memos ORDER BY updated_at DESC, id DESC LIMIT 1")
+        .catch(() => null),
+    ]);
+    const cursor = formatSyncCursor({ updatedAt: head?.updated_at ?? new Date(0).toISOString(), id: head?.id ?? "" });
+    const fields = parseFieldsParam(c.req.query("fields"));
+    const format = (c.req.query("format") ?? "").trim().toLowerCase();
+    if (format === "toon") {
+      const wanted = fields ? new Set(fields) : null;
+      const lines: string[] = [
+        `OK|mode=bootstrap|actor=${toonCell(auth.agentId, 64)}|cursor=${toonCell(cursor, 120)}|inbox=${items.length}|notes=${Number(summary.notes ?? 0)}|trashed=${Number(summary.trashed ?? 0)}`,
+      ];
+      if (!wanted || wanted.has("summary")) {
+        const budget = (summary.write_budget ?? {}) as { used?: number; budget?: number; state?: string };
+        lines.push(
+          `SUMMARY|notes=${Number(summary.notes ?? 0)}|archived=${Number(summary.archived ?? 0)}|pinned=${Number(summary.pinned ?? 0)}|trashed=${Number(summary.trashed ?? 0)}|tags=${(summary.tags as unknown[] | undefined)?.length ?? 0}|humans=${Number(summary.humans ?? 0)}|agents=${Number(summary.agents ?? 0)}|budget_used=${Number(budget.used ?? 0)}|budget=${Number(budget.budget ?? 0)}|state=${toonCell(budget.state, 16)}`,
+        );
+      }
+      if (!wanted || wanted.has("inbox")) {
+        for (const item of items) {
+          lines.push(
+            [item.kind, item.item_id, item.memo_id, toonCell(item.title, 80), toonCell(item.from_actor, 64), item.created_at, toonCell(item.snippet)]
+              .join("|"),
+          );
+        }
+      }
+      return respondTextWithEtag(c, lines.join("\n"), "text/plain; charset=utf-8");
+    }
+    const body: Record<string, unknown> = {
+      ok: true,
+      actor: auth.agentId,
+      cursor,
+      limit: limitInfo.value,
+      ...(limitInfo.clamped ? { limit_clamped: true } : {}),
+      inbox: { total: items.length, items },
+      summary,
+    };
+    if (fields) {
+      const keep = new Set(["ok", ...fields]);
+      for (const key of Object.keys(body)) if (!keep.has(key)) delete body[key];
+    }
+    return respondJsonWithEtag(c, body);
+  });
 }
 
 export function registerAgentStatsRoute(app: App, prefix: ApiPrefix, ctx: AppContext): void {
@@ -314,7 +419,7 @@ export function registerInsightRoute(app: App, prefix: ApiPrefix, ctx: AppContex
 }
 
 export function registerMcpRoute(app: App, prefix: ApiPrefix, ctx: AppContext): void {
-  const { deps, safeSyncWikilinkEdges, syncInboundWikilinks, authenticate, emitChange, writeBudget } = ctx;
+  const { deps, actorSet, lintNote, safeSyncWikilinkEdges, syncInboundWikilinks, authenticate, emitChange, writeBudget } = ctx;
 
     // 14. MCP JSON-RPC 2.0 — stateless (2026-07-28): a client may skip `initialize` and call
     // `tools/list` / `tools/call` directly. The optional `Mcp-Method` and `Mcp-Name` request
@@ -323,6 +428,8 @@ export function registerMcpRoute(app: App, prefix: ApiPrefix, ctx: AppContext): 
     app.post(`${prefix}/mcp`, async (c) => {
       const authErr = await authenticate(c, false);
       if (authErr) return authErr;
+      // The answer depends on the stateless routing headers, so any cache key must include them.
+      c.header("Vary", "Mcp-Method, Mcp-Name");
       const headerMethod = (c.req.header("mcp-method") ?? "").trim();
       const headerName = (c.req.header("mcp-name") ?? "").trim();
       // Audit #1: the same capped reader ingest/import use. A declared Content-Length was the
@@ -441,13 +548,13 @@ export function registerMcpRoute(app: App, prefix: ApiPrefix, ctx: AppContext): 
           });
         }
         if (method === "tools/list") {
-          return c.json({
-            jsonrpc: "2.0",
-            id: rpcId,
-            // Cache hint: the tool list only changes with a deploy, so a client may hold it for
-            // an hour across calls (and across a stateless reconnect).
-            result: { tools: MCP_TOOLS, ttlMs: MCP_TOOLS_TTL_MS, cacheScope: "workspace" },
-          });
+          const result = { tools: MCP_TOOLS, ttlMs: MCP_TOOLS_TTL_MS, cacheScope: "workspace" };
+          // Cache at the HTTP layer too: the result is workspace-wide and changes only with a
+          // deploy, so the ETag is computed over the result (not the request id).
+          const etag = weakEtagOf(JSON.stringify(result));
+          const headers = { ETag: etag, "Cache-Control": "private, max-age=3600", Vary: "Mcp-Method, Mcp-Name" };
+          if (etagMatches(c.req.header("if-none-match"), etag)) return c.body(null, 304, headers);
+          return c.json({ jsonrpc: "2.0", id: rpcId, result }, 200, headers);
         }
         if (method === "tools/call") {
           // #10: arguments are validated by type, not by `String(...)` coercion. An object sent as
@@ -471,6 +578,8 @@ export function registerMcpRoute(app: App, prefix: ApiPrefix, ctx: AppContext): 
           const args = (params.arguments ?? {}) as Record<string, unknown>;
           const textResult = (body: unknown) =>
             c.json({ jsonrpc: "2.0", id: rpcId, result: { content: [{ type: "text", text: JSON.stringify(body) }] } });
+          const rawTextResult = (text: string) =>
+            c.json({ jsonrpc: "2.0", id: rpcId, result: { content: [{ type: "text", text }] } });
           if (name === "get_inbox") {
             const auth = c.get("auth");
             if (args.limit !== undefined && typeof args.limit !== "number") {
@@ -505,12 +614,67 @@ export function registerMcpRoute(app: App, prefix: ApiPrefix, ctx: AppContext): 
             const resolved = await resolveMemoId(deps.storage, args.id.trim());
             const memo = await deps.storage.first<{ id: string; status: string }>("SELECT id, status FROM memos WHERE id = ?", [resolved.id]);
             if (!memo) return rpcError(-32004, "Note not found");
-            if (memo.status === "trashed") return textResult({ ok: true, id: memo.id, total: 0, items: [], trashed: true });
+            // Lean by default: a 32 KB agent comment read as 33 KB here while REST view=summary
+            // was 600 B. `view=full` brings the whole text back on purpose.
+            let view = "summary";
+            if (args.view !== undefined) {
+              if (typeof args.view !== "string") return rpcError(-32602, "Invalid params: view must be a string", "invalid_view");
+              const requestedView = args.view.trim().toLowerCase();
+              if (requestedView !== "summary" && requestedView !== "lean" && requestedView !== "full") {
+                return rpcError(-32602, "Invalid params: view must be summary, lean or full", "invalid_view");
+              }
+              view = requestedView === "full" ? "full" : "summary";
+            }
+            if (args.limit !== undefined && typeof args.limit !== "number") {
+              return rpcError(-32602, "Invalid params: limit must be a number", "invalid_limit");
+            }
+            const limitRequested = args.limit === undefined ? 50 : Number(args.limit);
+            const limit = Number.isFinite(limitRequested) ? Math.min(Math.max(Math.trunc(limitRequested), 1), 500) : 50;
+            const limitClamped = args.limit !== undefined && (!Number.isFinite(limitRequested) || Math.trunc(limitRequested) !== limit)
+              ? { limit_clamped: true }
+              : {};
+            if (args.since !== undefined && typeof args.since !== "string") {
+              return rpcError(-32602, "Invalid params: since must be a string", "invalid_since");
+            }
+            if (memo.status === "trashed") {
+              return textResult({ ok: true, id: memo.id, view, total: 0, has_more: false, next_cursor: null, items: [], trashed: true });
+            }
+            const sinceRaw = typeof args.since === "string" ? args.since.trim() : "";
+            const sincePair = (() => {
+              if (!sinceRaw) return null;
+              const at = sinceRaw.indexOf("|");
+              if (at <= 0) return null;
+              const createdAt = sinceRaw.slice(0, at).trim();
+              const commentId = sinceRaw.slice(at + 1).trim();
+              if (!createdAt || !commentId || Number.isNaN(Date.parse(createdAt))) return null;
+              return { createdAt, id: commentId };
+            })();
+            const sinceIso = sinceRaw && !sincePair ? isoSinceParam(sinceRaw) : "";
+            const where = sincePair ? "memo_id = ? AND (created_at, id) > (?, ?)" : sinceIso ? "memo_id = ? AND created_at > ?" : "memo_id = ?";
+            const sqlParams: Array<string | number> = sincePair
+              ? [memo.id, sincePair.createdAt, sincePair.id, limit + 1]
+              : sinceIso
+                ? [memo.id, sinceIso, limit + 1]
+                : [memo.id, limit + 1];
             const rows = await deps.storage.query<Record<string, unknown>>(
-              "SELECT id, content, author, created_at, updated_at FROM comments WHERE memo_id = ? ORDER BY created_at ASC, id ASC",
-              [memo.id],
+              `SELECT id, content, author, created_at, updated_at FROM comments WHERE ${where} ORDER BY created_at ASC, id ASC LIMIT ?`,
+              sqlParams,
             );
-            return textResult({ ok: true, id: memo.id, total: rows.length, items: rows });
+            const hasMore = rows.length > limit;
+            const page = hasMore ? rows.slice(0, limit) : rows;
+            const last = page[page.length - 1];
+            return textResult({
+              ok: true,
+              id: memo.id,
+              view,
+              total: page.length,
+              has_more: hasMore,
+              next_cursor: hasMore && last ? `${String(last.created_at)}|${String(last.id)}` : null,
+              ...limitClamped,
+              items: page.map((row) =>
+                view === "summary" ? { ...row, content: String(row.content ?? "").slice(0, 200) } : row,
+              ),
+            });
           }
           if (name === "query_notes") {
             if (typeof args.q !== "string") return rpcError(-32602, "Invalid params: q must be a string", "invalid_query");
@@ -521,18 +685,60 @@ export function registerMcpRoute(app: App, prefix: ApiPrefix, ctx: AppContext): 
             if (args.limit !== undefined && typeof args.limit !== "number") {
               return rpcError(-32602, "Invalid params: limit must be a number", "invalid_limit");
             }
-            const requested = Number(args.limit ?? 10);
-            const limit = Number.isFinite(requested) ? Math.min(Math.max(Math.trunc(requested), 1), 50) : 10;
-            const rows = await deps.storage.query(
-              `SELECT id, title, summary_l0, folder, pinned, version, updated_at
-                 FROM memos
-                WHERE status = 'normal'
-                  AND (instr(lower(content), lower(?)) > 0 OR instr(lower(title), lower(?)) > 0)
-                ORDER BY pinned DESC, updated_at DESC
-                LIMIT ?`,
-              [q, q, limit],
-            );
-            return c.json({ jsonrpc: "2.0", id: rpcId, result: { content: [{ type: "text", text: JSON.stringify(rows) }] } });
+            if (args.offset !== undefined && (typeof args.offset !== "number" || !Number.isInteger(args.offset) || args.offset < 0)) {
+              return rpcError(-32602, "Invalid params: offset must be a non-negative integer", "invalid_offset");
+            }
+            if (args.max_tokens !== undefined && (typeof args.max_tokens !== "number" || !Number.isInteger(args.max_tokens) || args.max_tokens < 1)) {
+              return rpcError(-32602, "Invalid params: max_tokens must be a positive integer", "invalid_max_tokens");
+            }
+            const textArg = (key: string): { ok: true; value: string | undefined } | { ok: false } => {
+              const value = args[key];
+              if (value === undefined || value === null) return { ok: true, value: undefined };
+              if (typeof value !== "string") return { ok: false };
+              return { ok: true, value };
+            };
+            const cursor = textArg("cursor");
+            const status = textArg("status");
+            const folder = textArg("folder");
+            const actor = textArg("actor");
+            const tag = textArg("tag");
+            const sortBy = textArg("sort_by");
+            const sort = textArg("sort");
+            const order = textArg("order");
+            const fields = textArg("fields");
+            const format = textArg("format");
+            if (![cursor, status, folder, actor, tag, sortBy, sort, order, fields, format].every((entry) => entry.ok)) {
+              return rpcError(-32602, "Invalid params: query arguments must be strings", "invalid_payload");
+            }
+            let pinned: string | undefined;
+            if (args.pinned !== undefined) {
+              if (typeof args.pinned === "boolean") pinned = args.pinned ? "1" : "0";
+              else if (typeof args.pinned === "number") pinned = args.pinned ? "1" : "0";
+              else if (typeof args.pinned === "string") pinned = args.pinned;
+              else return rpcError(-32602, "Invalid params: pinned must be a boolean", "invalid_pinned");
+            }
+            // The same implementation REST GET /api/v1/query runs: same FTS ranking, semantic
+            // fallback, cursor, limit clamp, fields / max_tokens projection and toon writer.
+            const outcome = await executeNoteQuery(ctx, {
+              q,
+              limit: args.limit === undefined ? undefined : String(args.limit),
+              offset: args.offset === undefined ? undefined : String(args.offset),
+              cursor: (cursor as { value: string | undefined }).value,
+              status: (status as { value: string | undefined }).value,
+              folder: (folder as { value: string | undefined }).value,
+              actor: (actor as { value: string | undefined }).value,
+              tag: (tag as { value: string | undefined }).value,
+              pinned,
+              sort_by: (sortBy as { value: string | undefined }).value,
+              sort: (sort as { value: string | undefined }).value,
+              order: (order as { value: string | undefined }).value,
+              fields: (fields as { value: string | undefined }).value,
+              max_tokens: args.max_tokens === undefined ? undefined : String(args.max_tokens),
+              format: (format as { value: string | undefined }).value,
+            });
+            if (!outcome.ok) return rpcError(-32602, `Invalid params: ${outcome.error}`, outcome.error);
+            if (outcome.format === "toon") return rawTextResult(outcome.toon);
+            return textResult(outcome.payload);
           }
           if (name === "read_note") {
             if (typeof args.id !== "string" || !args.id.trim()) {
@@ -649,6 +855,19 @@ export function registerMcpRoute(app: App, prefix: ApiPrefix, ctx: AppContext): 
             if (existing) {
               const dedupGuard = checkTokenWrite(auth, { targetFolder: existing.folder ?? "", bodyWrite: false });
               if (dedupGuard) return rpcError(-32003, dedupGuard.body, dedupGuard.body.replace(/^ERR\|/, ""));
+              // The same non-blocking warnings REST ingest gives (lint + unknown mentions), on a
+              // dedup hit too: a repeated body with a typo'd @handle still deserves the warning.
+              const dedupLint = await lintNote(content, extractTitle(content));
+              const dedupWarnings = dedupLint.warnings.length ? { warnings: dedupLint.warnings } : {};
+              const dedupActors = await knownMentionActors(deps, await actorSet());
+              await syncMentions(deps, {
+                memoId: existing.id,
+                sourceType: "note",
+                sourceId: existing.id,
+                content,
+                mentionedBy: auth.agentId,
+                knownActors: dedupActors,
+              });
               let tagsApplied = 0;
               if (explicitTags.length > 0) {
                 let prevTags: string[] = [];
@@ -677,10 +896,10 @@ export function registerMcpRoute(app: App, prefix: ApiPrefix, ctx: AppContext): 
                 await emitChange(c, "note.restored", { id: existing.id, title: extractTitle(content), version: existing.version }, auth.agentId, {
                   via: "mcp_dedup_restore",
                 });
-                return textResult({ ok: true, id: existing.id, version: existing.version, dedup: 1, restored: 1, ...tagPatch });
+                return textResult({ ok: true, id: existing.id, version: existing.version, dedup: 1, restored: 1, ...tagPatch, ...dedupWarnings });
               }
               await safeSyncWikilinkEdges(existing.id, content);
-              return textResult({ ok: true, id: existing.id, version: existing.version, dedup: 1, ...tagPatch });
+              return textResult({ ok: true, id: existing.id, version: existing.version, dedup: 1, ...tagPatch, ...dedupWarnings });
             }
             const id = crypto.randomUUID();
             const now = new Date().toISOString();
@@ -703,8 +922,28 @@ export function registerMcpRoute(app: App, prefix: ApiPrefix, ctx: AppContext): 
             }
             await safeSyncWikilinkEdges(id, content);
             await syncInboundWikilinks(title, id).catch(() => 0);
+            // M2: a new MCP note gets the same mention inbox + lint warnings as REST ingest.
+            const newLint = await lintNote(content, title);
+            const newActors = await knownMentionActors(deps, await actorSet());
+            await syncMentions(deps, {
+              memoId: id,
+              sourceType: "note",
+              sourceId: id,
+              content,
+              mentionedBy: auth.agentId,
+              knownActors: newActors,
+            });
             await emitChange(c, "note.created", { id, title, version: 1 }, auth.agentId, { via: "mcp", folder, tags });
-            return textResult({ ok: true, id, version: 1, dedup: 0, actor: auth.agentId, folder, tags });
+            return textResult({
+              ok: true,
+              id,
+              version: 1,
+              dedup: 0,
+              actor: auth.agentId,
+              folder,
+              tags,
+              ...(newLint.warnings.length ? { warnings: newLint.warnings } : {}),
+            });
           }
           if (name === "get_summary") {
             const auth = c.get("auth");
@@ -879,18 +1118,28 @@ export function registerMcpRoute(app: App, prefix: ApiPrefix, ctx: AppContext): 
               "INSERT INTO comments (id, memo_id, content, author, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?)",
               [commentId, id, text, auth.agentId, now, now],
             );
+            // Same mention sync and warnings as REST POST /pages/:id/comments: an MCP comment that
+            // @mentions an actor must reach that actor's inbox, and an unknown handle rides back
+            // as an `unknown_mention` warning instead of disappearing.
+            const commentHumans = await actorSet();
+            const commentActors = await knownMentionActors(deps, commentHumans);
+            await syncMentions(deps, {
+              memoId: id,
+              sourceType: "comment",
+              sourceId: commentId,
+              content: text,
+              mentionedBy: auth.agentId,
+              knownActors: commentActors,
+            });
+            const mentionWarnings = unknownMentionWarnings(text, commentActors);
             await emitChange(c, "comment.created", { id, version: null }, auth.agentId, { comment_id: commentId, via: "mcp" });
-            return c.json({
-              jsonrpc: "2.0",
-              id: rpcId,
-              result: {
-                content: [
-                  {
-                    type: "text",
-                    text: JSON.stringify({ ok: true, id, comment_id: commentId, author: auth.agentId, created_at: now }),
-                  },
-                ],
-              },
+            return textResult({
+              ok: true,
+              id,
+              comment_id: commentId,
+              author: auth.agentId,
+              created_at: now,
+              ...(mentionWarnings.length ? { warnings: mentionWarnings } : {}),
             });
           }
           return rpcError(-32602, `Unknown tool: ${name}`);

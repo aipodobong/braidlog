@@ -70,11 +70,17 @@ export function extractSummaryL0(md: string, maxChars = 200): string {
   const body = dropIndex >= 0 ? [...lines.slice(0, dropIndex), ...lines.slice(dropIndex + 1)].join("\n") : source;
   const clean = body
     .replace(/!\[[^\]]*\]\([^)]*\)/g, " ")
+    // A Markdown table's alignment row (`|:---|---:|:---:|`) is layout, not prose: leave it out
+    // of the L0 summary instead of letting the now-preserved hyphens print `|:---` in a meta tag.
+    .replace(/^\s*\|?\s*:?-{2,}:?\s*(\|\s*:?-{2,}:?\s*)*\|?\s*$/gm, " ")
     .replace(/\[([^\]]*)\]\([^)]*\)/g, "$1")
     .replace(/\[\[([^\]|]*)(?:\|([^\]]*))?\]\]/g, (_m, a: string, b?: string) => b || a)
     .replace(/<[^>]+>/g, " ")
     .replace(/^#{1,6}\s+/gm, "")
-    .replace(/[`*_>#-]/g, " ")
+    // Hyphens and backticks are kept: an L0 summary is what an agent reads first, and eating the
+    // `-` of a URL/date/handle (`braidlog-staging`, `2026-12-19`, `@zz-unknown`) or the backticks
+    // around an inline identifier changed the spelling of what it was summarising.
+    .replace(/[*_>#]/g, " ")
     .replace(/\s+/g, " ")
     .trim();
   return clean.slice(0, maxChars);

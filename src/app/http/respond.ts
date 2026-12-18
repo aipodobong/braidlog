@@ -2,69 +2,105 @@
 import type { Context } from "hono";
 import { parseFieldsParam, projectFields, trimToTokenBudget } from "../../lib/search.js";
 import { intParam } from "../../lib/params.js";
-  // --- Weak ETag / 304 conditional responses for list surfaces ---
-  function weakEtagOf(text: string): string {
-    let h1 = 0x811c9dc5;
-    let h2 = 0x9e3779b9;
-    for (let i = 0; i < text.length; i++) {
-      const ch = text.charCodeAt(i);
-      h1 ^= ch;
-      h1 = Math.imul(h1, 0x01000193);
-      h2 ^= ch ^ ((i & 0xff) << 8);
-      h2 = Math.imul(h2, 0x85ebca6b);
-    }
-    const hashHex = (h1 >>> 0).toString(16).padStart(8, "0") + (h2 >>> 0).toString(16).padStart(8, "0");
-    return `W/"${text.length.toString(16)}-${hashHex}"`;
-  }
 
-  function respondJsonWithEtag(c: Context, body: unknown): Response {
-    const text = JSON.stringify(body);
-    const etag = weakEtagOf(text);
-    const normEtag = etag.replace(/^W\//i, "").toLowerCase();
-    const inm = c.req.header("if-none-match") ?? "";
-    const hit =
-      inm.length > 0 &&
-      inm
-        .split(",")
-        .map((s) => s.trim().replace(/^W\//i, "").toLowerCase())
-        .some((s) => s === "*" || s === normEtag);
-    if (hit) {
-      return c.body(null, 304, { ETag: etag, "Cache-Control": "no-cache", Vary: "Authorization" });
-    }
-    return c.body(text, 200, {
-      ETag: etag,
-      "Content-Type": "application/json; charset=utf-8",
-      "Cache-Control": "no-cache",
-      Vary: "Authorization",
-    });
+// --- Weak ETag / 304 conditional responses for list surfaces ---
+function weakEtagOf(text: string): string {
+  let h1 = 0x811c9dc5;
+  let h2 = 0x9e3779b9;
+  for (let i = 0; i < text.length; i++) {
+    const ch = text.charCodeAt(i);
+    h1 ^= ch;
+    h1 = Math.imul(h1, 0x01000193);
+    h2 ^= ch ^ ((i & 0xff) << 8);
+    h2 = Math.imul(h2, 0x85ebca6b);
   }
+  const hashHex = (h1 >>> 0).toString(16).padStart(8, "0") + (h2 >>> 0).toString(16).padStart(8, "0");
+  return `W/"${text.length.toString(16)}-${hashHex}"`;
+}
 
-  /**
-   * Apply a caller's projection (`fields=a,b`) and token budget (`max_tokens=800`) to a page of
-   * rows. Tokenomics v2: an agent that only needs `id,title` should not pay for summaries, and a
-   * caller with a fixed context window gets the top rows plus `truncated: true` instead of a
-   * payload it has to cut itself.
-   */
-  function shapePage(c: Context, rows: Array<Record<string, unknown>>): {
-    items: Array<Record<string, unknown>>;
-    truncated: boolean;
-    estimated_tokens: number;
-  } {
-    const fields = parseFieldsParam(c.req.query("fields"));
-    const projected = fields ? projectFields(rows, fields) : rows;
-    const rawMax = intParam(c.req.query("max_tokens"), 0, 0, 200_000);
-    const budget = trimToTokenBudget(projected, Number.isFinite(rawMax) && rawMax > 0 ? rawMax : 0);
-    return { items: budget.items, truncated: budget.truncated, estimated_tokens: budget.estimated_tokens };
+/** Does an `If-None-Match` header name this ETag? Weak prefixes (`W/`) are ignored on both sides. */
+function etagMatches(ifNoneMatch: string | undefined, etag: string): boolean {
+  const header = (ifNoneMatch ?? "").trim();
+  if (!header) return false;
+  const bare = (value: string) => value.trim().replace(/^W\//i, "");
+  return header
+    .split(",")
+    .map((part) => part.trim())
+    .some((part) => part === "*" || bare(part) === bare(etag));
+}
+
+function respondJsonWithEtag(c: Context, body: unknown): Response {
+  const text = JSON.stringify(body);
+  const etag = weakEtagOf(text);
+  if (etagMatches(c.req.header("if-none-match"), etag)) {
+    return c.body(null, 304, { ETag: etag, "Cache-Control": "no-cache", Vary: "Authorization" });
   }
+  return c.body(text, 200, {
+    ETag: etag,
+    "Content-Type": "application/json; charset=utf-8",
+    "Cache-Control": "no-cache",
+    Vary: "Authorization",
+  });
+}
 
-  /**
-   * Add the insight columns on first use.
-   *
-   * `wrangler d1 migrations apply` needs the D1 permission, which a deploy-only token does not
-   * have; the Worker adds these columns itself the first time an insight is stored (the same
-   * on-demand pattern as the human-auth tables). Every statement is idempotent in effect: a
-   * column that already exists raises and is ignored.
-   */
+/**
+ * ETag/304 for a text (or JSON serialized elsewhere) answer.
+ *
+ * `format=toon` used to go out with no ETag at all, so a client that picked the compact wire
+ * format gave up the 304 it would have had in JSON. Both formats now carry an ETag computed over
+ * the bytes actually sent, so the representation is part of the validator by construction.
+ */
+function respondTextWithEtag(
+  c: Context,
+  text: string,
+  contentType: string,
+  opts?: { cacheControl?: string; vary?: string; extraHeaders?: Record<string, string> },
+): Response {
+  const etag = weakEtagOf(text);
+  const headers: Record<string, string> = {
+    ETag: etag,
+    "Cache-Control": opts?.cacheControl ?? "no-cache",
+    Vary: opts?.vary ?? "Authorization",
+    ...(opts?.extraHeaders ?? {}),
+  };
+  if (etagMatches(c.req.header("if-none-match"), etag)) return c.body(null, 304, headers);
+  return c.body(text, 200, { ...headers, "Content-Type": contentType });
+}
+
+/**
+ * Apply a caller's projection (`fields=a,b`) and token budget (`max_tokens=800`) to a page of
+ * rows. Tokenomics v2: an agent that only needs `id,title` should not pay for summaries, and a
+ * caller with a fixed context window gets the top rows plus `truncated: true` instead of a
+ * payload it has to cut itself.
+ */
+function shapeRows(
+  rows: Array<Record<string, unknown>>,
+  fieldsRaw: string | null | undefined,
+  maxTokensRaw: string | number | null | undefined,
+): {
+  items: Array<Record<string, unknown>>;
+  truncated: boolean;
+  estimated_tokens: number;
+} {
+  const fields = parseFieldsParam(fieldsRaw ?? undefined);
+  const projected = fields ? projectFields(rows, fields) : rows;
+  const rawMax = intParam(maxTokensRaw === undefined || maxTokensRaw === null ? undefined : String(maxTokensRaw), 0, 0, 200_000);
+  const budget = trimToTokenBudget(projected, Number.isFinite(rawMax) && rawMax > 0 ? rawMax : 0);
+  return { items: budget.items, truncated: budget.truncated, estimated_tokens: budget.estimated_tokens };
+}
+
+function shapePage(c: Context, rows: Array<Record<string, unknown>>) {
+  return shapeRows(rows, c.req.query("fields"), c.req.query("max_tokens"));
+}
+
+/**
+ * Add the insight columns on first use.
+ *
+ * `wrangler d1 migrations apply` needs the D1 permission, which a deploy-only token does not
+ * have; the Worker adds these columns itself the first time an insight is stored (the same
+ * on-demand pattern as the human-auth tables). Every statement is idempotent in effect: a
+ * column that already exists raises and is ignored.
+ */
 
 /**
  * Does this caller want JSON error details? `?format=json` (the existing opt-in) or an
@@ -77,4 +113,4 @@ function wantsJson(c: {
   return /application\/json/i.test(c.req.header("accept") ?? "");
 }
 
-export { weakEtagOf, respondJsonWithEtag, shapePage, wantsJson };
+export { weakEtagOf, etagMatches, respondJsonWithEtag, respondTextWithEtag, shapeRows, shapePage, wantsJson };

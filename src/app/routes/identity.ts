@@ -3,6 +3,7 @@ import { TOKEN_PREFIX, AGENT_ID_RE, TOKEN_ROLES } from "../constants.js";
 import { errText } from "../errors.js";
 import { randomHex } from "../http/keys.js";
 import { sha256Hex, normalizeFolder } from "../../lib/note-utils.js";
+import { invalidateAgentToken } from "../auth-cache.js";
 import { changeFeed } from "../../lib/change-feed.js";
 import { DUMMY_PASSWORD_RECORD, USERNAME_RE, hashPassword, normalizeUsername, passwordProblem, verifyPassword } from "../../lib/human-auth.js";
 import type { HumanUserRow } from "../auth.js";
@@ -319,8 +320,8 @@ export function registerTokenRoutes(app: App, prefix: ApiPrefix, ctx: AppContext
       const adminErr = await requireAdmin(c);
       if (adminErr) return adminErr;
       const id = c.req.param("id");
-      const row = await deps.storage.first<{ id: string; agent_id: string; role: string; expires_at: string | null; allowed_folders: string | null; comment_only: number | null }>(
-        "SELECT id, agent_id, role, expires_at, allowed_folders, comment_only FROM agent_tokens WHERE id = ?",
+      const row = await deps.storage.first<{ id: string; agent_id: string; role: string; expires_at: string | null; allowed_folders: string | null; comment_only: number | null; token_hash: string }>(
+        "SELECT id, agent_id, role, expires_at, allowed_folders, comment_only, token_hash FROM agent_tokens WHERE id = ?",
         [id],
       );
       if (!row) return c.text(errText("token_not_found", 404).body, 404);
@@ -352,6 +353,9 @@ export function registerTokenRoutes(app: App, prefix: ApiPrefix, ctx: AppContext
         "UPDATE agent_tokens SET role = ?, allowed_folders = ?, comment_only = ? WHERE id = ?",
         [role, folders.value ? JSON.stringify(folders.value) : null, commentOnly ? 1 : 0, id],
       );
+      // The isolate cache holds the old role/scope for up to 60 s: drop it now so the change
+      // binds on the very next call.
+      invalidateAgentToken(row.token_hash);
       return c.json({ ok: true, id: row.id, agent_id: row.agent_id, role, allowed_folders: folders.value, comment_only: commentOnly });
     });
 
@@ -359,8 +363,8 @@ export function registerTokenRoutes(app: App, prefix: ApiPrefix, ctx: AppContext
       const adminErr = await requireAdmin(c);
       if (adminErr) return adminErr;
       const id = c.req.param("id");
-      const row = await deps.storage.first<{ id: string; agent_id: string; role: string; expires_at: string | null }>(
-        "SELECT id, agent_id, role, expires_at FROM agent_tokens WHERE id = ?",
+      const row = await deps.storage.first<{ id: string; agent_id: string; role: string; expires_at: string | null; token_hash: string }>(
+        "SELECT id, agent_id, role, expires_at, token_hash FROM agent_tokens WHERE id = ?",
         [id],
       );
       if (!row) return c.text(errText("token_not_found", 404).body, 404);
@@ -372,6 +376,8 @@ export function registerTokenRoutes(app: App, prefix: ApiPrefix, ctx: AppContext
         }
       }
       await deps.storage.execute("DELETE FROM agent_tokens WHERE id = ?", [id]);
+      // A revoked token must stop working on the next call, not after the 60 s cache TTL.
+      invalidateAgentToken(row.token_hash);
       return c.json({ ok: true, id: row.id, agent_id: row.agent_id, revoked: 1 });
     });
 

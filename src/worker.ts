@@ -57,6 +57,8 @@ const WORKERS_AI_MODEL = "@cf/google/gemma-4-26b-a4b-it";
 type WorkersAiChatInput = {
   messages: Array<{ role: "system" | "user"; content: string }>;
   max_tokens?: number;
+  /** 0 for the synonym expander: the same miss must get the same keywords on any isolate. */
+  temperature?: number;
   /** Gemma 4 thinks before it answers unless told not to (see `runWorkersAi`). */
   chat_template_kwargs?: { enable_thinking?: boolean };
 };
@@ -135,6 +137,7 @@ function createWorkerAi(env: Env): AiAdapter | undefined {
       if (!env.AI) return [];
       const text = await runWorkersAi(env, "expand_failed", {
         max_tokens: 256,
+        temperature: 0,
         messages: [
           {
             role: "user",
@@ -381,6 +384,29 @@ export default {
     // with index.html and a 200, which told a probe that a well-known document existed when it
     // did not. A plain 404 is the honest answer until a real well-known route is added.
     if (url.pathname.startsWith("/.well-known/")) {
+      return withSecurityHeaders(
+        new Response("404 Not Found", {
+          status: 404,
+          headers: { "content-type": "text/plain; charset=utf-8", "cache-control": "no-store" },
+        }),
+      );
+    }
+
+    // Non-UI paths an agent may try by mistake: `/health`, `/openapi.json`, `/mcp`,
+    // `/llms-full.txt`, `/llm.txt` are not pages of the app. The assets SPA fallback used to
+    // answer them with index.html and a 200, which looks like a document exists. GET/HEAD is a
+    // plain 404; a write method on such a path is 405 with `Allow`.
+    const NOT_UI_PATHS = new Set(["/health", "/openapi.json", "/mcp", "/llms-full.txt", "/llm.txt"]);
+    if (NOT_UI_PATHS.has(url.pathname)) {
+      const method = request.method.toUpperCase();
+      if (method !== "GET" && method !== "HEAD") {
+        return withSecurityHeaders(
+          new Response("405 Method Not Allowed", {
+            status: 405,
+            headers: { "content-type": "text/plain; charset=utf-8", "cache-control": "no-store", Allow: "GET, HEAD" },
+          }),
+        );
+      }
       return withSecurityHeaders(
         new Response("404 Not Found", {
           status: 404,

@@ -7,6 +7,7 @@ import {
 } from "../lib/human-auth.js";
 import { randomHex as humanRandomHex } from "../lib/human-auth.js";
 import { sha256Hex } from "../lib/note-utils.js";
+import { getCachedAgentToken, setCachedAgentToken } from "./auth-cache.js";
 import { DEMO_PUBLIC_READ_PATHS } from "./constants.js";
 import { errText } from "./errors.js";
 import type { AppDeps, AuthIdentity } from "./types.js";
@@ -151,6 +152,26 @@ const sharedLoginThrottle = createLoginThrottle();
     // `human_sessions`, so every signed-in person paid two sequential D1 round trips (the staging
     // DB is a continent away from the edge — that is ~75ms each) before the route even started.
     const isHumanToken = token.startsWith(HUMAN_TOKEN_PREFIX);
+    // Isolate cache (60 s): a never-expiring agent token's row was just read on a previous call.
+    // Expiring tokens are never cached — their expiry is read from the row every time.
+    if (!isHumanToken) {
+      const cached = getCachedAgentToken(hash);
+      if (cached) {
+        if (needWrite && cached.role === "read") {
+          return new Response("ERR|forbidden_read_only_token", { status: 403 });
+        }
+        if (headerActor && headerActor !== cached.agentId) {
+          return new Response("ERR|agent_id_mismatch", { status: 403 });
+        }
+        c.set("auth", {
+          agentId: cached.agentId,
+          role: cached.role,
+          allowedFolders: cached.allowedFolders,
+          commentOnly: cached.commentOnly,
+        });
+        return null;
+      }
+    }
     const row = isHumanToken
       ? null
       : await deps.storage.first<{
@@ -192,6 +213,11 @@ const sharedLoginThrottle = createLoginThrottle();
         return new Response("ERR|token_expired", { status: 401 });
       }
     }
+    const allowedFolders = readFolderScope(row.allowed_folders);
+    const commentOnly = Number(row.comment_only ?? 0) === 1;
+    if (!row.expires_at) {
+      setCachedAgentToken(hash, { agentId: row.agent_id, role: row.role, allowedFolders, commentOnly });
+    }
     if (needWrite && row.role === "read") {
       return new Response("ERR|forbidden_read_only_token", { status: 403 });
     }
@@ -201,8 +227,8 @@ const sharedLoginThrottle = createLoginThrottle();
     c.set("auth", {
       agentId: row.agent_id,
       role: row.role,
-      allowedFolders: readFolderScope(row.allowed_folders),
-      commentOnly: Number(row.comment_only ?? 0) === 1,
+      allowedFolders,
+      commentOnly,
     });
     return null;
   }

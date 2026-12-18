@@ -59,7 +59,10 @@ export function registerCommentShareRoutes(app: App, prefix: ApiPrefix, ctx: App
       const hasMore = fetched.length > limit;
       const page = hasMore ? fetched.slice(0, limit) : fetched;
       const humans = await actorSet();
-      const view = (c.req.query("view") ?? "").trim().toLowerCase() === "summary" ? "summary" : "full";
+      // `lean` is accepted as the same thing as `summary` (200 chars): a caller that says it wants
+      // a lean answer must not get the full 30 KB comment back because the word was different.
+      const viewParam = (c.req.query("view") ?? "").trim().toLowerCase();
+      const view = viewParam === "summary" || viewParam === "lean" ? "summary" : "full";
       const last = page[page.length - 1];
       return c.json({
         ok: true,
@@ -99,14 +102,17 @@ export function registerCommentShareRoutes(app: App, prefix: ApiPrefix, ctx: App
       );
       if (!row || row.memo_status === "trashed") return c.text(errText("comment_not_found", 404).body, 404);
       const humans = await actorSet();
+      const viewParam = (c.req.query("view") ?? "").trim().toLowerCase();
+      const view = viewParam === "summary" || viewParam === "lean" ? "summary" : "full";
       return c.json({
         ok: true,
         id: row.id,
         memo_id: row.memo_id,
+        ...(view === "summary" ? { view } : {}),
         comment: {
           id: row.id,
           memo_id: row.memo_id,
-          content: row.content,
+          content: view === "summary" ? row.content.slice(0, 200) : row.content,
           author: row.author,
           actor_kind: classifyActor(row.author, humans),
           created_at: row.created_at,

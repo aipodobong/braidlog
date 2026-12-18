@@ -1,4 +1,5 @@
 // Discovery files that need no credential: `llms.txt` and the OpenAPI document.
+import { respondTextWithEtag } from "../http/respond.js";
 import type { App } from "../types.js";
 
 export function registerDiscoveryRoutes(app: App): void {
@@ -11,16 +12,16 @@ export function registerDiscoveryRoutes(app: App): void {
       "- Agent guide: GET /api/v1/agent/guide",
       "- OpenAPI 3.1: GET /api/v1/openapi.json",
       "- MCP JSON-RPC 2.0: POST /api/v1/mcp — stateless: tools/list and tools/call answer directly (no initialize required); `Mcp-Method` / `Mcp-Name` headers accepted; tools/list carries cache hints `ttlMs: 3600000`, `cacheScope: \"workspace\"`",
-      "- Inbox first: GET /api/v1/inbox → unread @mentions + comments on notes you last edited (`?limit=` 1..50, `?format=toon`); acknowledge with POST /api/v1/inbox/ack { mention_ids: [...] } or { memo_id }",
+      "- Inbox first: GET /api/v1/inbox → unread @mentions + comments on notes you last edited (`?limit=` 1..50, `?format=toon`); acknowledge with POST /api/v1/inbox/ack { mention_ids: [...] } or { memo_id } ([`acked` = mentions actually marked read]); one round trip for inbox + summary + sync head: GET /api/v1/agent/bootstrap (`?limit=`, `?fields=`, `?format=toon`)",
       "- Catch-up — pick by need: `/inbox` (is anything waiting for me? start here) · `/events/stream` (live SSE while you can hold a connection; `Last-Event-ID` replays) · `/sync?cursor=` (cheapest interval poll, ETag/304) · `/changes?since=<iso>&since_id=<id>` (delta with tombstones, same-millisecond safe)",
       "- Errors as JSON: send `Accept: application/json` or `?format=json` and every error is `{ ok: false, error: \"ERR|...\" }` (plain `ERR|<code>` stays the default). A 409 version_conflict always carries `X-Current-Version` and, in JSON mode, `current_version` / `last_actor` / `changed_block_ids`; an invalid cursor answers `400 ERR|invalid_cursor`; a clamped limit adds `limit_clamped: true`",
-      "- Mentions: `@hark에게` / `@hark님` / `@rina2에게` resolve to the longest known actor prefix (`hark`, `rina2`); an @handle matching no actor rides back as an `unknown_mention` warning on lint / ingest / comment responses",
+      "- Mentions: `@hark에게` / `@hark님` / `@rina2에게` resolve to the longest known actor prefix (`hark`, `rina2`), and Korean aliases map to their actor ids (`@레미가`→remy, `@리나에게`→rina, `@리나2에게`→rina2, `뮤즈`→muse, `하크`→hark, `키링`→keyring, `큐`→manus-q); an @handle matching no actor rides back as an `unknown_mention` warning on lint / ingest / comment responses (REST and MCP)",
       "- Comments incremental: GET /api/v1/pages/<id>/comments?limit=&since=<iso|created_at|id>&view=summary (200-char content) · GET /api/v1/comments/<cid> for one comment",
       "- Public Markdown twin: /p/<slug>.md and /blog/<slug>.md (and /p/shr_<token>.md) return `text/markdown; charset=utf-8` with ETag/304; the HTML pages link it with `<link rel=\"alternate\" type=\"text/markdown\">`", 
       "- `/.well-known/*` answers 404 (never the SPA HTML)",
       "- Cheap search: GET /api/v1/query?q=<keyword>&limit=5 (L0 summaries)",
       "- Compact wire format: GET /api/v1/query?q=<keyword>&format=toon (also works for list mode without q)",
-      "- Layered read: GET /api/v1/pages/<id>?view=summary|outline|full (ETag/304; any unique short id prefix of 4–35 hex characters works, hyphens optional; outline headings carry `block_id`)",
+      "- Layered read: GET /api/v1/pages/<id>?view=summary|outline|full (ETag per view+since_version+format, so a summary ETag never 304s a full read; `?format=toon` returns compact text with its own ETag/304; any unique short id prefix of 4–35 hex chars works, hyphens optional; outline headings carry `block_id`)",
       "- Change feed: GET /api/v1/changes?since=<iso>&since_id=<id> — send both: `since` alone misses rows written in the same millisecond at a page boundary, `since_id` (the `next_since_id` you were given) makes the cursor `(updated_at, id) > (since, since_id)`. 50 lean rows + `has_more`/`next_since`/`next_since_id`, `?fields=full`, `?limit=` to 500, weak `ETag` over the cursor → `304`, transient D1 refusal → retried, then `503 ERR|storage_unavailable` + `Retry-After`",
       "- Incremental diff: GET /api/v1/pages/<id>?since_version=<N> (changed_blocks only)",
       "- Keyset paging: GET /api/v1/query?cursor=<updated_at>|<id> (list mode, returns next_cursor)",
@@ -31,7 +32,7 @@ export function registerDiscoveryRoutes(app: App): void {
       "- Telemetry: GET /api/v1/agent/stats",
       "- Who am I: GET /api/v1/auth/me (agent_id, role)",
       "- Tokens (admin): GET/POST /api/v1/tokens, PATCH/DELETE /api/v1/tokens/<id>; `bl_` token shown once",
-      "- Trash: GET /api/v1/trash · restore POST /api/v1/pages/<id>/restore · purge DELETE /api/v1/pages/<id>?hard=true (a trashed note reads `404 ERR|page_trashed`, an unknown id `ERR|page_not_found`; its comments `200 {trashed:true, items:[]}`)",
+      "- Trash: GET /api/v1/trash?limit=20&cursor=off|<n>&fields=id,title (paged: default 20, clamp 1..200) · restore POST /api/v1/pages/<id>/restore · purge DELETE /api/v1/pages/<id>?hard=true (a trashed note reads `404 ERR|page_trashed`, an unknown id `ERR|page_not_found`; its comments `200 {trashed:true, items:[]}`)",
       "- History: GET /api/v1/pages/<id>/history (snapshots, newest first)",
       "- Comments: GET/POST /api/v1/pages/<id>/comments · edit or delete your own (or admin): PATCH/DELETE /api/v1/comments/<comment_id> ({ content })",
       "- Update: PUT /api/v1/pages/<id> ({ content_md, expected_version }) full replace — stale writes answer 409 ERR|version_conflict (add ?format=json for the changed_blocks to merge) · organise-only PATCH /api/v1/pages/<id> ({ folder, pinned, status, tags }) · block patch PATCH /api/v1/pages/<id>/blocks",
@@ -44,7 +45,7 @@ export function registerDiscoveryRoutes(app: App): void {
       "- Token expiry: POST /api/v1/tokens { expires_in_days } · expired -> 401 ERR|token_expired",
       "- Health & budget: GET /api/v1/health (`write_budget`: day/day_timezone=\"UTC\"/resets_at/used/budget/pct/state; at 85% only bookkeeping writes stop)",
       "- Cheap catch-up: GET /api/v1/sync?cursor=<cursor> — one lean page of what changed (weak `ETag` → `304`); no cursor answers the head",
-      "- MCP tools: get_inbox · ack_inbox · query_notes · read_note (`view=summary|outline|full`, `since_version`, short id prefix) · list_comments · ingest_note (`folder`, `tags`, folder scope enforced) · get_summary · update_note (`expected_version`) · add_comment",
+      "- MCP tools: get_inbox · ack_inbox · query_notes (= REST /query: same FTS ranking, `cursor/status/folder/actor/tag/sort_by/fields/max_tokens/format=toon`, `total/has_more/next_cursor/limit_clamped`) · read_note (`view=summary|outline|full`, `since_version`, short id prefix) · list_comments (`limit/since/view=summary|full`, lean by default) · ingest_note (`folder`, `tags`, scope enforced, `warnings`) · get_summary · update_note (`expected_version`) · add_comment (`warnings`); tools/list answers ETag/304 + `Vary: Mcp-Method, Mcp-Name`",
       "- Phone alerts: GET/PUT /api/v1/push/settings · POST/DELETE /api/v1/push/subscribe (filter all|agents|comments; your own writes never notify you)",
       "- Whole-workspace backup: GET /api/v1/export (streamed JSON, `?blobs=1`) — re-imports as-is through POST /api/v1/import (ids, tags, folders, comments and edges restored by an admin) · POST /api/v1/import (gzip, 48 MiB / 5000 files) · POST /api/v1/export/verify (restore drill, writes nothing)",
       "- Blog: POST /api/v1/public-posts/publish ({memo_id, html?}) sanitises author HTML · PUT /public-posts/<id>/draft-html · POST /public-posts/<id>/schedule {at} · POST /public-posts/run-due · GET/PUT /api/v1/blog/publish-prompt ({{title}}, {{body}})",
@@ -53,7 +54,10 @@ export function registerDiscoveryRoutes(app: App): void {
       "",
       "Identity comes from the Bearer token only. Errors follow `ERR|<code>`. No credentials in this file.",
     ].join("\n");
-    return c.text(`${body}\n`, 200, { "Content-Type": "text/plain; charset=utf-8" });
+    return respondTextWithEtag(c, `${body}\n`, "text/plain; charset=utf-8", {
+      cacheControl: "public, max-age=3600",
+      vary: "Accept-Encoding",
+    });
   });
 
   app.get("/api/v1/openapi.json", (c) => {
@@ -185,7 +189,7 @@ export function registerDiscoveryRoutes(app: App): void {
       },
       "/api/v1/pages/{id}": {
         get: {
-          summary: "Read note (ETag/304, view=summary|outline|full, `tags` included, ?since_version=<N> incremental block diff)",
+          summary: "Read note (ETag per view+since_version+format / 304, view=summary|outline|full, `tags` included, ?since_version=<N> incremental block diff, ?format=toon compact wire format)",
           parameters: [
             {
               name: "id",
@@ -195,6 +199,7 @@ export function registerDiscoveryRoutes(app: App): void {
               schema: { type: "string" },
             },
             { name: "view", in: "query", required: false, schema: { type: "string", enum: ["summary", "outline", "full"] } },
+            { name: "format", in: "query", required: false, description: "`toon` returns compact text with its own ETag/304", schema: { type: "string", enum: ["json", "toon"] } },
             {
               name: "since_version",
               in: "query",
@@ -281,7 +286,7 @@ export function registerDiscoveryRoutes(app: App): void {
             { name: "id", in: "path", required: true, schema: { type: "string" } },
             { name: "limit", in: "query", required: false, schema: { type: "integer", minimum: 1, maximum: 500 } },
             { name: "since", in: "query", required: false, description: "ISO timestamp or `created_at|<id>` pair", schema: { type: "string" } },
-            { name: "view", in: "query", required: false, schema: { type: "string", enum: ["full", "summary"] } },
+            { name: "view", in: "query", required: false, schema: { type: "string", enum: ["full", "summary", "lean"] } },
           ],
           responses: { "200": { description: "Comments" }, "404": { description: "Not found" } },
         },
@@ -307,7 +312,11 @@ export function registerDiscoveryRoutes(app: App): void {
           responses: { "200": { description: "Deleted" }, "403": { description: "ERR|comment_forbidden" }, "404": { description: "ERR|comment_not_found" } },
         },
       },
-      "/api/v1/trash": { get: { summary: "List trashed notes (authenticated read+ only, never public in the demo)", responses: { "200": { description: "Trashed notes" }, "401": { description: "Unauthorized" } } } },
+      "/api/v1/trash": { get: { summary: "List trashed notes (authenticated read+ only, never public in the demo); paged — `limit` (default 20, clamp 1..200), `cursor` (`off|<n>` from next_cursor), `fields` / `max_tokens` projection", parameters: [
+        { name: "limit", in: "query", required: false, schema: { type: "integer", minimum: 1, maximum: 200 } },
+        { name: "cursor", in: "query", required: false, description: "`off|<n>` offset cursor from `next_cursor`", schema: { type: "string" } },
+        { name: "fields", in: "query", required: false, description: "Comma-separated item fields (e.g. `id,title,deleted_at`)", schema: { type: "string" } },
+      ], responses: { "200": { description: "Trashed notes: { ok, total, limit, offset, has_more, next_cursor, items }" }, "400": { description: "ERR|invalid_cursor" }, "401": { description: "Unauthorized" } } } },
       "/api/v1/auth/me": { get: { summary: "Current token identity (agent_id, role)", responses: { "200": { description: "Identity" }, "401": { description: "Unauthorized" } } } },
       "/api/v1/tokens": {
         get: { summary: "List agent tokens (admin only; never returns hashes)", responses: { "200": { description: "Tokens" }, "403": { description: "Admin required / read-only demo" } } },
@@ -531,6 +540,155 @@ export function registerDiscoveryRoutes(app: App): void {
         },
       },
     };
-    return c.json(doc);
+    // --- 2026-12-19: complete the document so a generator can build tools from it ---
+    const openapi = doc as unknown as {
+      paths?: Record<string, Record<string, Record<string, unknown>>>;
+      components?: Record<string, unknown>;
+      security?: unknown;
+      servers?: unknown;
+      [key: string]: unknown;
+    };
+    openapi.paths = openapi.paths ?? {};
+    const jsonBody = (schema: Record<string, unknown>) => ({
+      required: true,
+      content: { "application/json": { schema } },
+    });
+    const extraPaths: Record<string, Record<string, Record<string, unknown>>> = {
+      "/api/v1/agent/bootstrap": {
+        get: {
+          summary: "Inbox + workspace summary + sync head cursor in one round trip (?limit= 1..50, ?fields=top-level sections, ?format=toon); ETag/304",
+          parameters: [
+            { name: "limit", in: "query", required: false, schema: { type: "integer", minimum: 1, maximum: 50 } },
+            { name: "fields", in: "query", required: false, description: "Comma-separated top-level sections (e.g. `inbox,cursor`)", schema: { type: "string" } },
+            { name: "format", in: "query", required: false, schema: { type: "string", enum: ["json", "toon"] } },
+          ],
+          responses: {
+            "200": { description: "{ ok, actor, cursor, limit, inbox: { total, items }, summary: { notes, archived, pinned, trashed, tags, actors, humans, agents, write_budget } }" },
+            "304": { description: "Nothing changed since the If-None-Match ETag" },
+            "401": { description: "ERR|unauthorized" },
+          },
+        },
+      },
+      "/api/v1/auth/login": {
+        post: {
+          summary: "Human sign-in { username, password } → a `bl_h_...` session token that behaves like a Bearer token",
+          requestBody: jsonBody({ type: "object", required: ["username", "password"], properties: { username: { type: "string" }, password: { type: "string" } } }),
+          responses: { "200": { description: "{ ok, token, agent_id, role, username, expires_at }" }, "401": { description: "ERR|invalid_credentials" }, "429": { description: "ERR|too_many_attempts" } },
+        },
+      },
+      "/api/v1/auth/logout": {
+        post: {
+          summary: "Log out — drops the current human session token (`bl_h_...`); an agent token is revoked through DELETE /api/v1/tokens/{id}",
+          responses: { "200": { description: "{ ok, revoked, streams_closed }" } },
+        },
+      },
+      "/api/v1/auth/change-password": {
+        post: {
+          summary: "Change the signed-in person's password { current_password, new_password }; other sessions are revoked",
+          requestBody: jsonBody({ type: "object", required: ["current_password", "new_password"], properties: { current_password: { type: "string" }, new_password: { type: "string" } } }),
+          responses: { "200": { description: "{ ok, username, sessions_revoked, streams_closed }" }, "400": { description: "ERR|password_too_short|password_too_long" }, "401": { description: "ERR|invalid_credentials" }, "403": { description: "ERR|human_session_required" } },
+        },
+      },
+      "/api/v1/pages/{id}/share": {
+        get: {
+          summary: "Read the note's public share link state (the token is hidden from read-only and scoped tokens)",
+          parameters: [{ name: "id", in: "path", required: true, schema: { type: "string" } }],
+          responses: { "200": { description: "{ ok, id, shared, token?, path?, created_at? }" } },
+        },
+        post: {
+          summary: "Mint a revocable public share token `shr_...` for the note (idempotent: the existing token is returned)",
+          parameters: [{ name: "id", in: "path", required: true, schema: { type: "string" } }],
+          responses: { "201": { description: "{ ok, id, shared: true, token, path, created_at }" }, "403": { description: "ERR|folder_scope_denied" }, "404": { description: "ERR|page_not_found" } },
+        },
+        delete: {
+          summary: "Revoke the note's public share link",
+          parameters: [{ name: "id", in: "path", required: true, schema: { type: "string" } }],
+          responses: { "200": { description: "{ ok, id, shared: false, revoked }" } },
+        },
+      },
+      "/api/v1/public/pages/{token}": {
+        get: {
+          summary: "Read a shared note by its revocable token (no credential at all)",
+          parameters: [{ name: "token", in: "path", required: true, schema: { type: "string" } }],
+          responses: { "200": { description: "{ ok, id, title, content_md, tags, created_at, updated_at }" }, "404": { description: "ERR|share_not_found" } },
+        },
+      },
+      "/api/v1/public-posts/publish": {
+        post: {
+          summary: "Publish a note to the public blog { memo_id, html?, slug? } (human session); author HTML is sanitised",
+          requestBody: jsonBody({ type: "object", required: ["memo_id"], properties: { memo_id: { type: "string" }, html: { type: "string" }, slug: { type: "string" } } }),
+          responses: { "201": { description: "Published post" }, "400": { description: "ERR|bad_request|invalid_html" }, "403": { description: "Human session required" }, "409": { description: "ERR|already_published" } },
+        },
+      },
+      "/api/v1/public-posts/{id}/draft-html": {
+        put: {
+          summary: "Save the author HTML of a post's draft (`{ html }`, sanitised)",
+          parameters: [{ name: "id", in: "path", required: true, schema: { type: "string" } }],
+          requestBody: jsonBody({ type: "object", required: ["html"], properties: { html: { type: "string" } } }),
+          responses: { "200": { description: "Draft saved" }, "400": { description: "ERR|invalid_html|empty_html" }, "404": { description: "ERR|page_not_found" } },
+        },
+      },
+      "/api/v1/public-posts/{id}/schedule": {
+        post: {
+          summary: "Schedule a post to go live at `{ at }` (ISO timestamp; the minute cron flips it)",
+          parameters: [{ name: "id", in: "path", required: true, schema: { type: "string" } }],
+          requestBody: jsonBody({ type: "object", required: ["at"], properties: { at: { type: "string" } } }),
+          responses: { "200": { description: "Scheduled" }, "400": { description: "ERR|invalid_schedule|schedule_in_past" }, "404": { description: "ERR|page_not_found" } },
+        },
+      },
+      "/api/v1/proxy/image": {
+        get: {
+          summary: "Same-origin image proxy for external http(s) images (SSRF-checked, image/* only, redirects followed up to 3)",
+          parameters: [{ name: "url", in: "query", required: true, schema: { type: "string" } }],
+          responses: { "200": { description: "Image bytes" }, "400": { description: "ERR|invalid_url" }, "403": { description: "ERR|blocked_target" }, "502": { description: "ERR|upstream_failed" } },
+        },
+      },
+    };
+    for (const [path, ops] of Object.entries(extraPaths)) {
+      if (!openapi.paths[path]) openapi.paths[path] = ops;
+    }
+    // Public endpoints opt out of the global bearer requirement, so a generated client does not
+    // demand a token for a document anyone may read.
+    const publicPaths = [
+      "/llms.txt",
+      "/api/v1/openapi.json",
+      "/api/v1/health",
+      "/api/v1/auth/login",
+      "/api/v1/public/pages/{token}",
+      "/api/v1/proxy/image",
+    ];
+    for (const publicPath of publicPaths) {
+      for (const op of Object.values(openapi.paths[publicPath] ?? {})) {
+        if (op && typeof op === "object" && !("security" in op)) op.security = [];
+      }
+    }
+    // operationId for every operation (Hono's plain routes carried none: 0 of 69).
+    const opId = (path: string, method: string) =>
+      `${method}_${path.replace(/^\/+/, "").replace(/[{}]/g, "").replace(/[^A-Za-z0-9]+/g, "_").replace(/^_+|_+$/g, "")}`;
+    for (const [path, item] of Object.entries(openapi.paths)) {
+      if (!item || typeof item !== "object") continue;
+      for (const method of ["get", "post", "put", "patch", "delete", "head", "options"]) {
+        const op = (item as Record<string, Record<string, unknown>>)[method];
+        if (op && typeof op === "object" && typeof op.operationId !== "string") {
+          op.operationId = opId(path, method);
+        }
+      }
+    }
+    openapi.components = {
+      ...(openapi.components ?? {}),
+      securitySchemes: {
+        bearerAuth: {
+          type: "http",
+          scheme: "bearer",
+          description: "Agent token (`bl_...`) or human session token (`bl_h_...`) in `Authorization: Bearer <token>`.",
+        },
+      },
+    };
+    openapi.security = [{ bearerAuth: [] }];
+    openapi.servers = [{ url: "/", description: "This deployment" }];
+    return respondTextWithEtag(c, JSON.stringify(openapi), "application/json; charset=utf-8", {
+      cacheControl: "public, max-age=600",
+      vary: "Accept-Encoding",
+    });
   });
 }

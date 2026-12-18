@@ -1,7 +1,7 @@
 // The read-side indexes: trash, folders, tags, activity and one note's history.
 import { errText } from "../errors.js";
-import { escapeLike } from "../http/keys.js";
-import { respondJsonWithEtag } from "../http/respond.js";
+import { escapeLike, parseCursor } from "../http/keys.js";
+import { respondJsonWithEtag, shapePage } from "../http/respond.js";
 import { classifyActor, normalizeFolder } from "../../lib/note-utils.js";
 import { carriesScope } from "../notes/guardrails.js";
 import { intParam, intParamClamped } from "../../lib/params.js";
@@ -21,17 +21,41 @@ export function registerLibraryRoutes(app: App, prefix: ApiPrefix, ctx: AppConte
       }
       const denied = demoPrivateReadDenied(c, c.get("auth"));
       if (denied) return denied;
-      const rows = await deps.storage.query<{
-        id: string;
-        title: string;
-        summary_l0: string;
-        updated_at: string;
-        last_actor: string;
-        deleted_at: string | null;
-      }>(
-        "SELECT id, title, summary_l0, updated_at, last_actor, deleted_at FROM memos WHERE status = 'trashed' ORDER BY deleted_at DESC, updated_at DESC, id ASC",
-      );
-      return c.json({ ok: true, total: rows.length, items: rows });
+      // The trash used to return every trashed note in one answer (50 KB / 118 rows on staging).
+      // It is paged like the list surfaces: `limit` (default 20, clamp 1..200), an `off|<n>`
+      // cursor in `next_cursor`, and the same `fields` / `max_tokens` projection as /query.
+      const limitInfo = intParamClamped(c.req.query("limit"), 20, 1, 200);
+      const limit = limitInfo.value;
+      const limitClamped = limitInfo.clamped ? { limit_clamped: true } : {};
+      const rawCursor = (c.req.query("cursor") ?? "").trim();
+      const cursor = rawCursor ? parseCursor(rawCursor) : null;
+      if (rawCursor && (!cursor || cursor.kind !== "offset")) {
+        return c.text(errText("invalid_cursor", 400).body, 400);
+      }
+      const offset = cursor && cursor.kind === "offset" ? cursor.offset : intParam(c.req.query("offset"), 0, 0, 1_000_000);
+      const [countRows, fetched] = (await deps.storage.batch([
+        { sql: "SELECT COUNT(*) AS cnt FROM memos WHERE status = 'trashed'", params: [] },
+        {
+          sql: "SELECT id, title, summary_l0, updated_at, last_actor, deleted_at FROM memos WHERE status = 'trashed' ORDER BY deleted_at DESC, updated_at DESC, id ASC LIMIT ? OFFSET ?",
+          params: [limit + 1, offset],
+        },
+      ])) as [Array<{ cnt: number }>, Array<Record<string, unknown>>];
+      const total = Number(countRows[0]?.cnt ?? 0);
+      const hasMore = fetched.length > limit;
+      const page = hasMore ? fetched.slice(0, limit) : fetched;
+      const shaped = shapePage(c, page);
+      return respondJsonWithEtag(c, {
+        ok: true,
+        total,
+        limit,
+        offset,
+        has_more: hasMore,
+        next_cursor: hasMore ? `off|${offset + page.length}` : null,
+        items: shaped.items,
+        estimated_tokens: shaped.estimated_tokens,
+        ...limitClamped,
+        ...(shaped.truncated ? { truncated: true } : {}),
+      });
     });
 
     // 2c.2 Folders — folder paths with the counts of the list each one opens (read+; public in the demo).

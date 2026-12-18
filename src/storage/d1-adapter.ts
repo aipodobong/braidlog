@@ -19,11 +19,16 @@ export class D1StorageAdapter implements StorageAdapter {
    * How many rows a write actually wrote.
    *
    * D1's `meta.changes` is not dependable for an UPDATE (the live demo answered a successful PUT
-   * with `changes: 0`), while `meta.rows_written` is the field D1 documents for exactly this. Prefer
-   * it and fall back to `changes` for runtimes that only report the old field.
+   * with `changes: 0`), while `meta.rows_written` is the field D1 documents for exactly this.
+   * But `rows_written` counts index writes too: measured on staging (2026-12-19), a one-row
+   * UPDATE on `mentions` answered `changes: 1, rows_written: 2` (its UNIQUE index entry is a
+   * second written row), and that made `POST /api/v1/inbox/ack` report `acked: 2` for one
+   * mention. So `changes` wins whenever it is non-zero, and `rows_written` remains the fallback
+   * for the older `changes: 0` quirk.
    */
   private static wrote(meta: { changes?: number; rows_written?: number } | undefined): number {
     if (!meta) return 0;
+    if (typeof meta.changes === "number" && meta.changes > 0) return meta.changes;
     if (typeof meta.rows_written === "number") return meta.rows_written;
     return meta.changes ?? 0;
   }

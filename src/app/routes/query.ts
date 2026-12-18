@@ -1,388 +1,471 @@
-// Search or list notes (`GET /{prefix}/query`).
+// Search or list notes (`GET /{prefix}/query`), and the one implementation MCP `query_notes`
+// calls too so both surfaces rank, page and clamp the same way.
 import { errText } from "../errors.js";
 import { escapeLike, parseCursor } from "../http/keys.js";
 import { intParam, intParamClamped } from "../../lib/params.js";
 import { MAX_TAG_LEN } from "../constants.js";
-import { respondJsonWithEtag, shapePage } from "../http/respond.js";
+import { respondJsonWithEtag, respondTextWithEtag, shapeRows } from "../http/respond.js";
 import { classifyActor, normalizeFolder, normalizeTags } from "../../lib/note-utils.js";
 import { reciprocalRankFusion } from "../../lib/search.js";
 import type { AppContext } from "../context.js";
 import type { ApiPrefix, App } from "../types.js";
 
+/** The raw query-string inputs both surfaces accept; every value is normalised inside. */
+export interface QueryInput {
+  q?: string | null;
+  limit?: string | number | null;
+  offset?: string | number | null;
+  cursor?: string | null;
+  status?: string | null;
+  folder?: string | null;
+  actor?: string | null;
+  tag?: string | null;
+  pinned?: string | number | boolean | null;
+  sort_by?: string | null;
+  sort?: string | null;
+  order?: string | null;
+  fields?: string | null;
+  max_tokens?: string | number | null;
+  format?: string | null;
+}
+
+export type QueryOutcome =
+  | { ok: false; status: 400; error: string }
+  | { ok: true; format: "toon"; toon: string }
+  | { ok: true; format: "json"; payload: Record<string, unknown> };
+
+/**
+ * A query that is keyboard noise rather than words: punctuation only, or a run of four or more
+ * of the same character (`zzzznonexistentzzzz`). The semantic fallback used to send such a miss
+ * to the AI synonym model — ~2 s and an AI daily-cap slot for a query that matched nothing — and
+ * what came back depended on the day's model answer. A noise query now stops at FTS/LIKE with
+ * `mode: "none", total: 0` instead of falling through.
+ */
+export function isNoiseQuery(raw: string): boolean {
+  const s = raw.trim();
+  if (!s) return true;
+  if (!/[\p{L}\p{N}]/u.test(s)) return true;
+  if (/([\p{L}\p{N}])\1{3,}/u.test(s)) return true;
+  return false;
+}
+
+export async function executeNoteQuery(ctx: AppContext, input: QueryInput): Promise<QueryOutcome> {
+  const { deps, actorSet, expandQueryCached } = ctx;
+
+  const q = String(input.q ?? "").trim();
+  const limitInfo = intParamClamped(input.limit === undefined || input.limit === null ? undefined : String(input.limit), 10, 1, 50);
+  const limit = limitInfo.value;
+  const limitClamped = limitInfo.clamped ? { limit_clamped: true } : {};
+  const offset = intParam(input.offset === undefined || input.offset === null ? undefined : String(input.offset), 0, 0, 1_000_000);
+  const format = String(input.format ?? "json").trim().toLowerCase();
+  // One cursor parameter, two shapes: a keyset cursor pages the timestamp-ordered list,
+  // an `off|<n>` cursor pages search results (relevance order has no stable key).
+  // A cursor that is neither shape is a caller bug: answer 400 ERR|invalid_cursor instead of
+  // silently starting over at page 1 (which made a typo look like "no more rows").
+  const rawCursor = String(input.cursor ?? "").trim();
+  const cursor = rawCursor ? parseCursor(rawCursor) : null;
+  if (rawCursor && !cursor) return { ok: false, status: 400, error: "invalid_cursor" };
+  const listKeyset = cursor?.kind === "keyset" ? cursor : null;
+  const pageOffset = cursor?.kind === "offset" ? cursor.offset : offset;
+
+  // `status` defaults to live notes; `archived` opens the archive and `all` covers both
+  // (trash stays behind GET /trash so a deleted note never leaks into a public list).
+  const statusRaw = String(input.status ?? "normal").trim().toLowerCase();
+  if (statusRaw !== "normal" && statusRaw !== "archived" && statusRaw !== "all") {
+    return { ok: false, status: 400, error: "invalid_status" };
+  }
+  const filters: string[] = [];
+  const filterParams: Array<string | number | null> = [];
+  if (statusRaw === "all") filters.push("m.status IN ('normal', 'archived')");
+  else {
+    filters.push("m.status = ?");
+    filterParams.push(statusRaw);
+  }
+
+  const folderQuery = input.folder;
+  if (folderQuery !== undefined && folderQuery !== null) {
+    const folder = normalizeFolder(String(folderQuery));
+    if (folder === null) return { ok: false, status: 400, error: "invalid_folder" };
+    if (folder === "") filters.push("m.folder = ''");
+    else {
+      // Exact folder or any descendant: `work` also lists `work/auction`.
+      filters.push("(m.folder = ? OR m.folder LIKE ? ESCAPE '\\')");
+      filterParams.push(folder, `${escapeLike(folder)}/%`);
+    }
+  }
+
+  const actorQuery = String(input.actor ?? "").trim();
+  if (actorQuery) {
+    if (actorQuery.length > 64) return { ok: false, status: 400, error: "invalid_actor" };
+    filters.push("m.last_actor = ?");
+    filterParams.push(actorQuery);
+  }
+  // #12: tag filtering used to be a client-side pass over the loaded page, so it silently
+  // missed every note that was not on that page. The filter runs here instead; tags are stored
+  // JSON-quoted, so `%"tag"%` matches the whole tag and not a prefix of a longer one.
+  const pinnedQuery = String(input.pinned ?? "").trim().toLowerCase();
+  if (pinnedQuery === "1" || pinnedQuery === "true") filters.push("m.pinned = 1");
+  const tagQuery = String(input.tag ?? "").trim();
+  if (tagQuery) {
+    // The filter accepts exactly what the write side accepts (`MAX_TAG_LEN`): the old 100
+    // ceiling refused to filter a tag the very same workspace had stored.
+    if (tagQuery.length > MAX_TAG_LEN) return { ok: false, status: 400, error: "invalid_tag" };
+    // One normaliser with the write side, then an exact match inside the JSON array.
+    //
+    // The old filter built `%"tag"%` and D1 refused long ones: `LIKE or GLOB pattern too
+    // complex` — D1 caps a LIKE pattern at 50 bytes, and the quoted, escaped, `%`-wrapped
+    // pattern passes that at a 47-character tag (a tag with `_` reaches it earlier, because
+    // every `_` is escaped to `\_`). A real tag of 47+ characters answered 500
+    // `ERR|internal_error` while the same tag on the write side was accepted. `json_each`
+    // compares the label itself, so length stops mattering and no pattern is built at all.
+    const tagList = normalizeTags(tagQuery);
+    if (tagList.length !== 1) return { ok: false, status: 400, error: "invalid_tag" };
+    filters.push("EXISTS (SELECT 1 FROM json_each(m.tags_json) WHERE json_each.value = ?)");
+    filterParams.push(tagList[0]);
+  }
+  const scopeWhere = filters.join(" AND ");
+
+  // Sorting: a whitelist, never a column name from the query string.
+  //
+  // `sort=title&order=asc` used to answer 200 with the default order — the parameters were
+  // read by nobody, so the report could not tell "unsupported" from "ignored". The list now
+  // orders by the column asked for, and an unknown column or direction is a 400 instead of a
+  // silent default. The keyset cursor only describes the default order (`pinned`, then
+  // `updated_at`), so any other order pages by offset (`off|<n>`) and says so.
+  const SORT_COLUMNS: Record<string, string> = {
+    updated_at: "m.updated_at",
+    created_at: "m.created_at",
+    title: "m.title COLLATE NOCASE",
+  };
+  const sortRaw = String(input.sort_by ?? input.sort ?? "").trim().toLowerCase();
+  const orderRaw = String(input.order ?? "").trim().toLowerCase();
+  if (sortRaw && !SORT_COLUMNS[sortRaw]) return { ok: false, status: 400, error: "invalid_sort" };
+  if (orderRaw && orderRaw !== "asc" && orderRaw !== "desc") {
+    return { ok: false, status: 400, error: "invalid_order" };
+  }
+  const sortColumn = sortRaw ? SORT_COLUMNS[sortRaw] : null;
+  const sortDir = orderRaw === "asc" ? "ASC" : "DESC";
+  // The default order (no parameters) keeps pinned-first; an explicit `updated_at desc` is the
+  // same list, so it keeps it too.
+  const pinnedFirst = !sortColumn || (sortRaw === "updated_at" && orderRaw !== "asc");
+  const orderBy = sortColumn
+    ? pinnedFirst
+      ? `ORDER BY m.pinned DESC, ${sortColumn} ${sortDir}, m.id ${sortDir}`
+      : `ORDER BY ${sortColumn} ${sortDir}, m.id ASC`
+    : "ORDER BY m.pinned DESC, m.updated_at DESC, m.id DESC";
+  const keysetEligible = pinnedFirst;
+
+  const cleanCell = (v: unknown) => String(v ?? "").replace(/[\r\n|]+/g, " ").trim();
+  // C3: every listed note carries whose voice it is (`human` or `agent`) so the web UI can
+  // show a `🤖 muse` / `👤 owner` badge without re-implementing the naming rule.
+  const humanActorsForRequest = await actorSet();
+  const withActorKind = (row: Record<string, unknown>): Record<string, unknown> => ({
+    ...row,
+    actor_kind: classifyActor(row.last_actor, humanActorsForRequest),
+  });
+  const toToon = (mode: string, total: number, echoOffset: number, rows: Array<Record<string, unknown>>) => {
+    const header = `OK|mode=${mode}|total=${total}|limit=${limit}|offset=${echoOffset}`;
+    return [header, ...rows.map((it) => `${cleanCell(it.id)}|${cleanCell(it.title)}|${cleanCell(it.summary_l0)}`)].join("\n");
+  };
+
+  if (!q) {
+    // P1-5 keyset cursor; pinned notes come first, then newest-updated. Any other sort order
+    // is offset-paged, because the cursor carries `pinned|updated_at|id`.
+    const useKeyset = Boolean(listKeyset) && keysetEligible;
+    const echoOffset = useKeyset ? 0 : pageOffset;
+    const listSql = useKeyset
+      ? `SELECT m.id, m.title, m.summary_l0, m.tags_json, m.version, m.last_actor, m.updated_at, m.folder, m.pinned, m.status
+           FROM memos m
+          WHERE ${scopeWhere}
+            AND (m.pinned < ? OR (m.pinned = ? AND (m.updated_at < ? OR (m.updated_at = ? AND m.id < ?))))
+          ${orderBy} LIMIT ?`
+      : `SELECT m.id, m.title, m.summary_l0, m.tags_json, m.version, m.last_actor, m.updated_at, m.folder, m.pinned, m.status
+           FROM memos m
+          WHERE ${scopeWhere}
+          ${orderBy} LIMIT ? OFFSET ?`;
+    const listParams = useKeyset
+      ? [...filterParams, listKeyset!.pinned, listKeyset!.pinned, listKeyset!.updatedAt, listKeyset!.updatedAt, listKeyset!.id, limit + 1]
+      : [...filterParams, limit + 1, echoOffset];
+    const [cntRows, fetched] = (await deps.storage.batch([
+      { sql: `SELECT COUNT(*) AS cnt FROM memos m WHERE ${scopeWhere}`, params: filterParams },
+      { sql: listSql, params: listParams },
+    ])) as [Array<{ cnt: number }>, Array<Record<string, unknown>>];
+    const total = cntRows[0]?.cnt ?? 0;
+    const hasMore = fetched.length > limit;
+    const items = (hasMore ? fetched.slice(0, limit) : fetched).map(withActorKind);
+    const last = items[items.length - 1];
+    const next_cursor = !hasMore || !last
+      ? null
+      : keysetEligible
+        ? `${Number(last.pinned ?? 0)}|${String(last.updated_at)}|${String(last.id)}`
+        // An offset cursor: the next page of a title/created order, which has no stable key.
+        : `off|${echoOffset + items.length}`;
+    const shaped = shapeRows(items, input.fields, input.max_tokens);
+    if (format === "toon") {
+      return { ok: true, format: "toon", toon: toToon("list", total, echoOffset, shaped.items) };
+    }
+    return {
+      ok: true,
+      format: "json",
+      payload: {
+        ok: true,
+        mode: "list",
+        total,
+        limit,
+        offset: echoOffset,
+        has_more: hasMore,
+        next_cursor,
+        items: shaped.items,
+        estimated_tokens: shaped.estimated_tokens,
+        ...limitClamped,
+        ...(shaped.truncated ? { truncated: true } : {}),
+      },
+    };
+  }
+
+  const tokens = q
+    .split(/\s+/)
+    .map((t) => t.replace(/["'*()]/g, "").trim())
+    .filter(Boolean);
+  const noiseQuery = isNoiseQuery(q);
+
+  // Vectorize and FTS5 now run together instead of one after the other. An exact id or a
+  // `tag:` filter is a pure index lookup, so it does not pay for an embedding at all.
+  const simpleQuery = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}/i.test(q.trim()) || /^(id|tag):/i.test(q.trim());
+  const wantsVector = Boolean(deps.vector) && tokens.length > 0 && pageOffset === 0 && !simpleQuery && !noiseQuery;
+  const vectorPromise: Promise<Array<{ id: string; score: number }>> = wantsVector
+    ? deps.vector!.search(q, Math.min(50, limit + 20)).catch(() => [])
+    : Promise.resolve([]);
+
+  // Step 1: FTS5 unicode61 / LIKE safe instr()
+  let items: Array<Record<string, unknown>> = [];
+  let total = 0;
+  let mode = "keyword";
+
+  /**
+   * Fuse the keyword ranking with the semantic one (reciprocal rank fusion, k=60).
+   *
+   * Called with whichever keyword list found something — FTS5 on D1, or the `instr()` scan on
+   * a SQLite build without FTS5 — so the same hybrid behaviour exists on both. The scoped
+   * SELECT re-checks permission and status, because a vector index can still remember a note
+   * that was trashed after it was embedded.
+   */
+  const fuseWithVector = async (baseIds: string[]): Promise<boolean> => {
+    if (baseIds.length === 0) return false;
+    const vectorHits = await vectorPromise;
+    if (vectorHits.length === 0) return false;
+    const vectorIds = [...vectorHits].sort((a, b) => b.score - a.score).map((hit) => hit.id);
+    const fused = reciprocalRankFusion([baseIds, vectorIds]);
+    const pageIds = fused.slice(pageOffset, pageOffset + limit);
+    if (pageIds.length === 0) return false;
+    const placeholders = pageIds.map(() => "?").join(",");
+    const rows = await deps.storage.query<Record<string, unknown>>(
+      `SELECT m.id, m.title, m.summary_l0, m.tags_json, m.version, m.last_actor, m.updated_at, m.folder, m.pinned, m.status
+         FROM memos m WHERE ${scopeWhere} AND m.id IN (${placeholders})`,
+      [...filterParams, ...pageIds],
+    );
+    const byId = new Map(rows.map((row) => [String(row.id), row]));
+    const ordered = pageIds
+      .map((id) => byId.get(id))
+      .filter((row): row is Record<string, unknown> => Boolean(row));
+    if (ordered.length === 0) return false;
+    items = ordered;
+    total = Math.max(total, fused.length);
+    mode = "hybrid";
+    return true;
+  };
+
+  if (tokens.length > 0) {
+    const ftsExpr = tokens.map((t) => `"${t.replace(/"/g, '""')}"*`).join(" AND ");
+    try {
+      // The page query is LIMIT/OFFSET-bounded, so its row count is a page size —
+      // never the total. Count the whole match set in the same batch.
+      // Statement 2 is the ranking the vector fusion fuses with (LIMIT 60); statement 3 is this
+      // page. Read the other way round, every search on D1 answered with 60 bare `{ id }` rows
+      // and ignored limit/offset — the search list lost its titles (contract test 44).
+      const [countRows, rankRows, pageRows] = (await deps.storage.batch([
+        {
+          sql: `SELECT COUNT(*) AS cnt
+                FROM memos_fts f
+                JOIN memos m ON m.id = f.memo_id
+                WHERE memos_fts MATCH ? AND ${scopeWhere}`,
+          params: [ftsExpr, ...filterParams],
+        },
+        {
+          sql: `SELECT m.id
+                FROM memos_fts f
+                JOIN memos m ON m.id = f.memo_id
+                WHERE memos_fts MATCH ? AND ${scopeWhere}
+                ORDER BY bm25(memos_fts) LIMIT 60`,
+          params: [ftsExpr, ...filterParams, ],
+        },
+        {
+          sql: `SELECT m.id, m.title, m.summary_l0, m.tags_json, m.version, m.last_actor, m.updated_at, m.folder, m.pinned, m.status
+                FROM memos_fts f
+                JOIN memos m ON m.id = f.memo_id
+                WHERE memos_fts MATCH ? AND ${scopeWhere}
+                ORDER BY m.pinned DESC,
+                         (CASE WHEN lower(m.title) = lower(?) THEN 1 ELSE 0 END) DESC,
+                         bm25(memos_fts)
+                LIMIT ? OFFSET ?`,
+          params: [ftsExpr, ...filterParams, q.trim(), limit, pageOffset],
+        },
+      ])) as [Array<{ cnt: number }>, Array<{ id: string }>, Array<Record<string, unknown>>];
+      const ftsTotal = countRows[0]?.cnt ?? 0;
+      // Keep mode=fts even when this page is past the last hit (offset > total):
+      // a non-zero total must not fall through to the LIKE/vector fallbacks.
+      if (ftsTotal > 0) {
+        items = pageRows;
+        total = ftsTotal;
+        mode = "fts";
+        await fuseWithVector(rankRows.map((row) => String(row.id)));
+      }
+    } catch {
+      // FTS5 table/module absent: fall back to instr()
+    }
+  }
+
+  // LIKE fallback stays unfiltered only while nothing matched at all.
+  if (total === 0 && tokens.length > 0) {
+    const where = tokens.map(() => "(instr(lower(m.content), lower(?)) > 0 OR instr(lower(m.title), lower(?)) > 0)").join(" AND ");
+    const params = tokens.flatMap((t) => [t, t]);
+    const [cntRows, listRows] = (await deps.storage.batch([
+      { sql: `SELECT COUNT(*) AS cnt FROM memos m WHERE ${scopeWhere} AND ${where}`, params: [...filterParams, ...params] },
+      {
+        sql: `SELECT m.id, m.title, m.summary_l0, m.tags_json, m.version, m.last_actor, m.updated_at, m.folder, m.pinned, m.status
+              FROM memos m WHERE ${scopeWhere} AND ${where}
+              ORDER BY m.pinned DESC,
+                       (CASE WHEN lower(m.title) = lower(?) THEN 1 ELSE 0 END) DESC,
+                       m.updated_at DESC
+              LIMIT ? OFFSET ?`,
+        params: [...filterParams, ...params, q.trim(), limit, pageOffset],
+      },
+    ])) as [Array<{ cnt: number }>, Array<Record<string, unknown>>];
+    items = listRows;
+    total = cntRows[0]?.cnt ?? 0;
+    // No FTS5 on this host: the same fusion still applies to the scan's ranking.
+    if (total > 0) await fuseWithVector(listRows.map((row) => String(row.id)));
+  }
+
+  // Step 2: VectorAdapter fallback, paged in vector-score order (only when keyword search found nothing).
+  // A noise query stops before the semantic steps: no embedding, no AI expansion, no daily cap.
+  if (total === 0 && deps.vector && !noiseQuery) {
+    const topK = Math.min(limit + pageOffset, 50);
+    const matches = await deps.vector.search(q, topK).catch(() => []);
+    const seen = new Set<string>();
+    const ranked = [...matches]
+      .sort((a, b) => b.score - a.score)
+      .filter((m) => (seen.has(m.id) ? false : (seen.add(m.id), true)));
+    if (ranked.length > 0) {
+      const ids = ranked.map((m) => m.id);
+      const ph = ids.map(() => "?").join(",");
+      const rows = await deps.storage.query<Record<string, unknown>>(
+        `SELECT m.id, m.title, m.summary_l0, m.tags_json, m.version, m.last_actor, m.updated_at, m.folder, m.pinned, m.status
+           FROM memos m WHERE ${scopeWhere} AND m.id IN (${ph})`,
+        [...filterParams, ...ids],
+      );
+      // `IN (...)` rows come back in table order: re-apply score order, then page.
+      const byId = new Map(rows.map((row) => [String(row.id), row]));
+      const ordered = ids
+        .map((id) => byId.get(id))
+        .filter((row): row is Record<string, unknown> => Boolean(row));
+      total = ordered.length;
+      if (total > 0) {
+        items = ordered.slice(pageOffset, pageOffset + limit);
+        mode = "semantic";
+      }
+    }
+  }
+
+  // Step 3: AI synonym expansion — counted and paged, and valid at any offset when nothing else matched.
+  let expansionInfo: { source: string; used_today: number; daily_cap: number } | null = null;
+  if (total === 0 && deps.ai && !noiseQuery) {
+    const expansion = await expandQueryCached(q);
+    expansionInfo = { source: expansion.source, used_today: expansion.used_today, daily_cap: expansion.daily_cap };
+    const synonyms = expansion.keywords;
+    if (synonyms.length > 0) {
+      const where = synonyms.map(() => "(instr(lower(m.content), lower(?)) > 0 OR instr(lower(m.title), lower(?)) > 0)").join(" OR ");
+      const params = synonyms.flatMap((s) => [s, s]);
+      const [countRows, rows] = (await deps.storage.batch([
+        { sql: `SELECT COUNT(*) AS cnt FROM memos m WHERE ${scopeWhere} AND (${where})`, params: [...filterParams, ...params] },
+        {
+          sql: `SELECT m.id, m.title, m.summary_l0, m.tags_json, m.version, m.last_actor, m.updated_at, m.folder, m.pinned, m.status
+                FROM memos m WHERE ${scopeWhere} AND (${where})
+                ORDER BY m.pinned DESC, m.updated_at DESC LIMIT ? OFFSET ?`,
+          params: [...filterParams, ...params, limit, pageOffset],
+        },
+      ])) as [Array<{ cnt: number }>, Array<Record<string, unknown>>];
+      total = countRows[0]?.cnt ?? 0;
+      if (total > 0) {
+        items = rows;
+        mode = "semantic";
+      }
+    }
+  }
+
+  // Nothing matched by any path: say so in the mode instead of leaving "keyword" on an empty
+  // answer, so a caller can tell "no results" from "the keyword engine answered".
+  if (total === 0) mode = "none";
+
+  items = items.map(withActorKind);
+  const shaped = shapeRows(items, input.fields, input.max_tokens);
+  const searchHasMore = total > pageOffset + shaped.items.length;
+  const nextCursor = searchHasMore ? `off|${pageOffset + shaped.items.length}` : null;
+  const semanticUsed = mode === "semantic" || mode === "hybrid";
+  if (format === "toon") {
+    return { ok: true, format: "toon", toon: toToon(mode, total, pageOffset, shaped.items) };
+  }
+  return {
+    ok: true,
+    format: "json",
+    payload: {
+      ok: true,
+      mode,
+      total,
+      limit,
+      offset: pageOffset,
+      has_more: searchHasMore,
+      next_cursor: nextCursor,
+      ...(expansionInfo ? { ai_expansion: expansionInfo } : {}),
+      ...(semanticUsed ? { semantic_used: true } : {}),
+      ...(noiseQuery ? { semantic_skipped: "noise_query" } : {}),
+      items: shaped.items,
+      estimated_tokens: shaped.estimated_tokens,
+      ...limitClamped,
+      ...(shaped.truncated ? { truncated: true } : {}),
+    },
+  };
+}
+
 export function registerQueryRoute(app: App, prefix: ApiPrefix, ctx: AppContext): void {
-  const { deps, actorSet, expandQueryCached, authenticate } = ctx;
+  const { authenticate } = ctx;
 
     // 4. Query (FTS5 -> Vector -> AI synonym), scoped by status / folder / actor
     app.get(`${prefix}/query`, async (c) => {
       const authErr = await authenticate(c, false);
       if (authErr) return authErr;
-
-      const q = (c.req.query("q") ?? "").trim();
-      const limitInfo = intParamClamped(c.req.query("limit"), 10, 1, 50);
-      const limit = limitInfo.value;
-      const limitClamped = limitInfo.clamped ? { limit_clamped: true } : {};
-      const offset = intParam(c.req.query("offset"), 0, 0, 1_000_000);
-      const format = (c.req.query("format") ?? "json").toLowerCase();
-      // One cursor parameter, two shapes: a keyset cursor pages the timestamp-ordered list,
-      // an `off|<n>` cursor pages search results (relevance order has no stable key).
-      // A cursor that is neither shape is a caller bug: answer 400 ERR|invalid_cursor instead of
-      // silently starting over at page 1 (which made a typo look like "no more rows").
-      const rawCursor = (c.req.query("cursor") ?? "").trim();
-      const cursor = rawCursor ? parseCursor(rawCursor) : null;
-      if (rawCursor && !cursor) return c.text(errText("invalid_cursor", 400).body, 400);
-      const listKeyset = cursor?.kind === "keyset" ? cursor : null;
-      const pageOffset = cursor?.kind === "offset" ? cursor.offset : offset;
-
-      // `status` defaults to live notes; `archived` opens the archive and `all` covers both
-      // (trash stays behind GET /trash so a deleted note never leaks into a public list).
-      const statusRaw = (c.req.query("status") ?? "normal").trim().toLowerCase();
-      if (statusRaw !== "normal" && statusRaw !== "archived" && statusRaw !== "all") {
-        return c.text(errText("invalid_status", 400).body, 400);
-      }
-      const filters: string[] = [];
-      const filterParams: Array<string | number | null> = [];
-      if (statusRaw === "all") filters.push("m.status IN ('normal', 'archived')");
-      else {
-        filters.push("m.status = ?");
-        filterParams.push(statusRaw);
-      }
-
-      const folderQuery = c.req.query("folder");
-      if (folderQuery !== undefined) {
-        const folder = normalizeFolder(folderQuery);
-        if (folder === null) return c.text(errText("invalid_folder", 400).body, 400);
-        if (folder === "") filters.push("m.folder = ''");
-        else {
-          // Exact folder or any descendant: `work` also lists `work/auction`.
-          filters.push("(m.folder = ? OR m.folder LIKE ? ESCAPE '\\')");
-          filterParams.push(folder, `${escapeLike(folder)}/%`);
-        }
-      }
-
-      const actorQuery = (c.req.query("actor") ?? "").trim();
-      if (actorQuery) {
-        if (actorQuery.length > 64) return c.text(errText("invalid_actor", 400).body, 400);
-        filters.push("m.last_actor = ?");
-        filterParams.push(actorQuery);
-      }
-      // #12: tag filtering used to be a client-side pass over the loaded page, so it silently
-      // missed every note that was not on that page. The filter runs here instead; tags are stored
-      // JSON-quoted, so `%"tag"%` matches the whole tag and not a prefix of a longer one.
-      const pinnedQuery = (c.req.query("pinned") ?? "").trim().toLowerCase();
-      if (pinnedQuery === "1" || pinnedQuery === "true") filters.push("m.pinned = 1");
-      const tagQuery = (c.req.query("tag") ?? "").trim();
-      if (tagQuery) {
-        // The filter accepts exactly what the write side accepts (`MAX_TAG_LEN`): the old 100
-        // ceiling refused to filter a tag the very same workspace had stored.
-        if (tagQuery.length > MAX_TAG_LEN) return c.text(errText("invalid_tag", 400).body, 400);
-        // One normaliser with the write side, then an exact match inside the JSON array.
-        //
-        // The old filter built `%"tag"%` and D1 refused long ones: `LIKE or GLOB pattern too
-        // complex` — D1 caps a LIKE pattern at 50 bytes, and the quoted, escaped, `%`-wrapped
-        // pattern passes that at a 47-character tag (a tag with `_` reaches it earlier, because
-        // every `_` is escaped to `\_`). A real tag of 47+ characters answered 500
-        // `ERR|internal_error` while the same tag on the write side was accepted. `json_each`
-        // compares the label itself, so length stops mattering and no pattern is built at all.
-        const tagList = normalizeTags(tagQuery);
-        if (tagList.length !== 1) return c.text(errText("invalid_tag", 400).body, 400);
-        filters.push("EXISTS (SELECT 1 FROM json_each(m.tags_json) WHERE json_each.value = ?)");
-        filterParams.push(tagList[0]);
-      }
-      const scopeWhere = filters.join(" AND ");
-
-      // Sorting: a whitelist, never a column name from the query string.
-      //
-      // `sort=title&order=asc` used to answer 200 with the default order — the parameters were
-      // read by nobody, so the report could not tell "unsupported" from "ignored". The list now
-      // orders by the column asked for, and an unknown column or direction is a 400 instead of a
-      // silent default. The keyset cursor only describes the default order (`pinned`, then
-      // `updated_at`), so any other order pages by offset (`off|<n>`) and says so.
-      const SORT_COLUMNS: Record<string, string> = {
-        updated_at: "m.updated_at",
-        created_at: "m.created_at",
-        title: "m.title COLLATE NOCASE",
-      };
-      const sortRaw = (c.req.query("sort_by") ?? c.req.query("sort") ?? "").trim().toLowerCase();
-      const orderRaw = (c.req.query("order") ?? "").trim().toLowerCase();
-      if (sortRaw && !SORT_COLUMNS[sortRaw]) return c.text(errText("invalid_sort", 400).body, 400);
-      if (orderRaw && orderRaw !== "asc" && orderRaw !== "desc") {
-        return c.text(errText("invalid_order", 400).body, 400);
-      }
-      const sortColumn = sortRaw ? SORT_COLUMNS[sortRaw] : null;
-      const sortDir = orderRaw === "asc" ? "ASC" : "DESC";
-      // The default order (no parameters) keeps pinned-first; an explicit `updated_at desc` is the
-      // same list, so it keeps it too.
-      const pinnedFirst = !sortColumn || (sortRaw === "updated_at" && orderRaw !== "asc");
-      const orderBy = sortColumn
-        ? pinnedFirst
-          ? `ORDER BY m.pinned DESC, ${sortColumn} ${sortDir}, m.id ${sortDir}`
-          : `ORDER BY ${sortColumn} ${sortDir}, m.id ASC`
-        : "ORDER BY m.pinned DESC, m.updated_at DESC, m.id DESC";
-      const keysetEligible = pinnedFirst;
-
-      const cleanCell = (v: unknown) => String(v ?? "").replace(/[\r\n|]+/g, " ").trim();
-      // C3: every listed note carries whose voice it is (`human` or `agent`) so the web UI can
-      // show a `🤖 muse` / `👤 owner` badge without re-implementing the naming rule.
-      const humanActorsForRequest = await actorSet();
-      const withActorKind = (row: Record<string, unknown>): Record<string, unknown> => ({
-        ...row,
-        actor_kind: classifyActor(row.last_actor, humanActorsForRequest),
+      const outcome = await executeNoteQuery(ctx, {
+        q: c.req.query("q"),
+        limit: c.req.query("limit"),
+        offset: c.req.query("offset"),
+        cursor: c.req.query("cursor"),
+        status: c.req.query("status"),
+        folder: c.req.query("folder"),
+        actor: c.req.query("actor"),
+        tag: c.req.query("tag"),
+        pinned: c.req.query("pinned"),
+        sort_by: c.req.query("sort_by"),
+        sort: c.req.query("sort"),
+        order: c.req.query("order"),
+        fields: c.req.query("fields"),
+        max_tokens: c.req.query("max_tokens"),
+        format: c.req.query("format"),
       });
-      const toToon = (mode: string, total: number, echoOffset: number, rows: Array<Record<string, unknown>>) => {
-        const header = `OK|mode=${mode}|total=${total}|limit=${limit}|offset=${echoOffset}`;
-        return [header, ...rows.map((it) => `${cleanCell(it.id)}|${cleanCell(it.title)}|${cleanCell(it.summary_l0)}`)].join("\n");
-      };
-
-      if (!q) {
-        // P1-5 keyset cursor; pinned notes come first, then newest-updated. Any other sort order
-        // is offset-paged, because the cursor carries `pinned|updated_at|id`.
-        const useKeyset = Boolean(listKeyset) && keysetEligible;
-        const echoOffset = useKeyset ? 0 : pageOffset;
-        const listSql = useKeyset
-          ? `SELECT m.id, m.title, m.summary_l0, m.tags_json, m.version, m.last_actor, m.updated_at, m.folder, m.pinned, m.status
-               FROM memos m
-              WHERE ${scopeWhere}
-                AND (m.pinned < ? OR (m.pinned = ? AND (m.updated_at < ? OR (m.updated_at = ? AND m.id < ?))))
-              ${orderBy} LIMIT ?`
-          : `SELECT m.id, m.title, m.summary_l0, m.tags_json, m.version, m.last_actor, m.updated_at, m.folder, m.pinned, m.status
-               FROM memos m
-              WHERE ${scopeWhere}
-              ${orderBy} LIMIT ? OFFSET ?`;
-        const listParams = useKeyset
-          ? [...filterParams, listKeyset!.pinned, listKeyset!.pinned, listKeyset!.updatedAt, listKeyset!.updatedAt, listKeyset!.id, limit + 1]
-          : [...filterParams, limit + 1, echoOffset];
-        const [cntRows, fetched] = (await deps.storage.batch([
-          { sql: `SELECT COUNT(*) AS cnt FROM memos m WHERE ${scopeWhere}`, params: filterParams },
-          { sql: listSql, params: listParams },
-        ])) as [Array<{ cnt: number }>, Array<Record<string, unknown>>];
-        const total = cntRows[0]?.cnt ?? 0;
-        const hasMore = fetched.length > limit;
-        const items = (hasMore ? fetched.slice(0, limit) : fetched).map(withActorKind);
-        const last = items[items.length - 1];
-        const next_cursor = !hasMore || !last
-          ? null
-          : keysetEligible
-            ? `${Number(last.pinned ?? 0)}|${String(last.updated_at)}|${String(last.id)}`
-            // An offset cursor: the next page of a title/created order, which has no stable key.
-            : `off|${echoOffset + items.length}`;
-        const shaped = shapePage(c, items);
-        if (format === "toon") {
-          return c.body(toToon("list", total, echoOffset, shaped.items), 200, { "Content-Type": "text/plain; charset=utf-8" });
-        }
-        return respondJsonWithEtag(c, {
-          ok: true,
-          mode: "list",
-          total,
-          limit,
-          offset: echoOffset,
-          has_more: hasMore,
-          next_cursor,
-          items: shaped.items,
-          estimated_tokens: shaped.estimated_tokens,
-          ...limitClamped,
-          ...(shaped.truncated ? { truncated: true } : {}),
-        });
+      if (!outcome.ok) return c.text(errText(outcome.error, outcome.status).body, outcome.status);
+      if (outcome.format === "toon") {
+        return respondTextWithEtag(c, outcome.toon, "text/plain; charset=utf-8");
       }
-
-      const tokens = q
-        .split(/\s+/)
-        .map((t) => t.replace(/["'*()]/g, "").trim())
-        .filter(Boolean);
-
-      // Vectorize and FTS5 now run together instead of one after the other. An exact id or a
-      // `tag:` filter is a pure index lookup, so it does not pay for an embedding at all.
-      const simpleQuery = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}/i.test(q.trim()) || /^(id|tag):/i.test(q.trim());
-      const wantsVector = Boolean(deps.vector) && tokens.length > 0 && pageOffset === 0 && !simpleQuery;
-      const vectorPromise: Promise<Array<{ id: string; score: number }>> = wantsVector
-        ? deps.vector!.search(q, Math.min(50, limit + 20)).catch(() => [])
-        : Promise.resolve([]);
-
-      // Step 1: FTS5 unicode61 / LIKE safe instr()
-      let items: Array<Record<string, unknown>> = [];
-      let total = 0;
-      let mode = "keyword";
-
-      /**
-       * Fuse the keyword ranking with the semantic one (reciprocal rank fusion, k=60).
-       *
-       * Called with whichever keyword list found something — FTS5 on D1, or the `instr()` scan on
-       * a SQLite build without FTS5 — so the same hybrid behaviour exists on both. The scoped
-       * SELECT re-checks permission and status, because a vector index can still remember a note
-       * that was trashed after it was embedded.
-       */
-      const fuseWithVector = async (baseIds: string[]): Promise<boolean> => {
-        if (baseIds.length === 0) return false;
-        const vectorHits = await vectorPromise;
-        if (vectorHits.length === 0) return false;
-        const vectorIds = [...vectorHits].sort((a, b) => b.score - a.score).map((hit) => hit.id);
-        const fused = reciprocalRankFusion([baseIds, vectorIds]);
-        const pageIds = fused.slice(pageOffset, pageOffset + limit);
-        if (pageIds.length === 0) return false;
-        const placeholders = pageIds.map(() => "?").join(",");
-        const rows = await deps.storage.query<Record<string, unknown>>(
-          `SELECT m.id, m.title, m.summary_l0, m.tags_json, m.version, m.last_actor, m.updated_at, m.folder, m.pinned, m.status
-             FROM memos m WHERE ${scopeWhere} AND m.id IN (${placeholders})`,
-          [...filterParams, ...pageIds],
-        );
-        const byId = new Map(rows.map((row) => [String(row.id), row]));
-        const ordered = pageIds
-          .map((id) => byId.get(id))
-          .filter((row): row is Record<string, unknown> => Boolean(row));
-        if (ordered.length === 0) return false;
-        items = ordered;
-        total = Math.max(total, fused.length);
-        mode = "hybrid";
-        return true;
-      };
-
-      if (tokens.length > 0) {
-        const ftsExpr = tokens.map((t) => `"${t.replace(/"/g, '""')}"*`).join(" AND ");
-        try {
-          // The page query is LIMIT/OFFSET-bounded, so its row count is a page size —
-          // never the total. Count the whole match set in the same batch.
-          // Statement 2 is the ranking the vector fusion fuses with (LIMIT 60); statement 3 is this
-          // page. Read the other way round, every search on D1 answered with 60 bare `{ id }` rows
-          // and ignored limit/offset — the search list lost its titles (contract test 44).
-          const [countRows, rankRows, pageRows] = (await deps.storage.batch([
-            {
-              sql: `SELECT COUNT(*) AS cnt
-                    FROM memos_fts f
-                    JOIN memos m ON m.id = f.memo_id
-                    WHERE memos_fts MATCH ? AND ${scopeWhere}`,
-              params: [ftsExpr, ...filterParams],
-            },
-            {
-              sql: `SELECT m.id
-                    FROM memos_fts f
-                    JOIN memos m ON m.id = f.memo_id
-                    WHERE memos_fts MATCH ? AND ${scopeWhere}
-                    ORDER BY bm25(memos_fts) LIMIT 60`,
-              params: [ftsExpr, ...filterParams, ],
-            },
-            {
-              sql: `SELECT m.id, m.title, m.summary_l0, m.tags_json, m.version, m.last_actor, m.updated_at, m.folder, m.pinned, m.status
-                    FROM memos_fts f
-                    JOIN memos m ON m.id = f.memo_id
-                    WHERE memos_fts MATCH ? AND ${scopeWhere}
-                    ORDER BY m.pinned DESC,
-                             (CASE WHEN lower(m.title) = lower(?) THEN 1 ELSE 0 END) DESC,
-                             bm25(memos_fts)
-                    LIMIT ? OFFSET ?`,
-              params: [ftsExpr, ...filterParams, q.trim(), limit, pageOffset],
-            },
-          ])) as [Array<{ cnt: number }>, Array<{ id: string }>, Array<Record<string, unknown>>];
-          const ftsTotal = countRows[0]?.cnt ?? 0;
-          // Keep mode=fts even when this page is past the last hit (offset > total):
-          // a non-zero total must not fall through to the LIKE/vector fallbacks.
-          if (ftsTotal > 0) {
-            items = pageRows;
-            total = ftsTotal;
-            mode = "fts";
-            await fuseWithVector(rankRows.map((row) => String(row.id)));
-          }
-        } catch {
-          // FTS5 table/module absent: fall back to instr()
-        }
-      }
-
-      // LIKE fallback stays unfiltered only while nothing matched at all.
-      if (total === 0 && tokens.length > 0) {
-        const where = tokens.map(() => "(instr(lower(m.content), lower(?)) > 0 OR instr(lower(m.title), lower(?)) > 0)").join(" AND ");
-        const params = tokens.flatMap((t) => [t, t]);
-        const [cntRows, listRows] = (await deps.storage.batch([
-          { sql: `SELECT COUNT(*) AS cnt FROM memos m WHERE ${scopeWhere} AND ${where}`, params: [...filterParams, ...params] },
-          {
-            sql: `SELECT m.id, m.title, m.summary_l0, m.tags_json, m.version, m.last_actor, m.updated_at, m.folder, m.pinned, m.status
-                  FROM memos m WHERE ${scopeWhere} AND ${where}
-                  ORDER BY m.pinned DESC,
-                           (CASE WHEN lower(m.title) = lower(?) THEN 1 ELSE 0 END) DESC,
-                           m.updated_at DESC
-                  LIMIT ? OFFSET ?`,
-            params: [...filterParams, ...params, q.trim(), limit, pageOffset],
-          },
-        ])) as [Array<{ cnt: number }>, Array<Record<string, unknown>>];
-        items = listRows;
-        total = cntRows[0]?.cnt ?? 0;
-        // No FTS5 on this host: the same fusion still applies to the scan's ranking.
-        if (total > 0) await fuseWithVector(listRows.map((row) => String(row.id)));
-      }
-
-      // Step 2: VectorAdapter fallback, paged in vector-score order (only when keyword search found nothing).
-      if (total === 0 && deps.vector) {
-        const topK = Math.min(limit + pageOffset, 50);
-        const matches = await deps.vector.search(q, topK).catch(() => []);
-        const seen = new Set<string>();
-        const ranked = [...matches]
-          .sort((a, b) => b.score - a.score)
-          .filter((m) => (seen.has(m.id) ? false : (seen.add(m.id), true)));
-        if (ranked.length > 0) {
-          const ids = ranked.map((m) => m.id);
-          const ph = ids.map(() => "?").join(",");
-          const rows = await deps.storage.query<Record<string, unknown>>(
-            `SELECT m.id, m.title, m.summary_l0, m.tags_json, m.version, m.last_actor, m.updated_at, m.folder, m.pinned, m.status
-               FROM memos m WHERE ${scopeWhere} AND m.id IN (${ph})`,
-            [...filterParams, ...ids],
-          );
-          // `IN (...)` rows come back in table order: re-apply score order, then page.
-          const byId = new Map(rows.map((row) => [String(row.id), row]));
-          const ordered = ids
-            .map((id) => byId.get(id))
-            .filter((row): row is Record<string, unknown> => Boolean(row));
-          total = ordered.length;
-          if (total > 0) {
-            items = ordered.slice(pageOffset, pageOffset + limit);
-            mode = "semantic";
-          }
-        }
-      }
-
-      // Step 3: AI synonym expansion — counted and paged, and valid at any offset when nothing else matched.
-      let expansionInfo: { source: string; used_today: number; daily_cap: number } | null = null;
-      if (total === 0 && deps.ai) {
-        const expansion = await expandQueryCached(q);
-        expansionInfo = { source: expansion.source, used_today: expansion.used_today, daily_cap: expansion.daily_cap };
-        const synonyms = expansion.keywords;
-        if (synonyms.length > 0) {
-          const where = synonyms.map(() => "(instr(lower(m.content), lower(?)) > 0 OR instr(lower(m.title), lower(?)) > 0)").join(" OR ");
-          const params = synonyms.flatMap((s) => [s, s]);
-          const [countRows, rows] = (await deps.storage.batch([
-            { sql: `SELECT COUNT(*) AS cnt FROM memos m WHERE ${scopeWhere} AND (${where})`, params: [...filterParams, ...params] },
-            {
-              sql: `SELECT m.id, m.title, m.summary_l0, m.tags_json, m.version, m.last_actor, m.updated_at, m.folder, m.pinned, m.status
-                    FROM memos m WHERE ${scopeWhere} AND (${where})
-                    ORDER BY m.pinned DESC, m.updated_at DESC LIMIT ? OFFSET ?`,
-              params: [...filterParams, ...params, limit, pageOffset],
-            },
-          ])) as [Array<{ cnt: number }>, Array<Record<string, unknown>>];
-          total = countRows[0]?.cnt ?? 0;
-          if (total > 0) {
-            items = rows;
-            mode = "semantic";
-          }
-        }
-      }
-
-      items = items.map(withActorKind);
-      const shaped = shapePage(c, items);
-      if (format === "toon") {
-        return c.body(toToon(mode, total, pageOffset, shaped.items), 200, { "Content-Type": "text/plain; charset=utf-8" });
-      }
-      const searchHasMore = total > pageOffset + shaped.items.length;
-      const nextCursor = searchHasMore ? `off|${pageOffset + shaped.items.length}` : null;
-      return respondJsonWithEtag(c, {
-        ok: true,
-        mode,
-        total,
-        limit,
-        offset: pageOffset,
-        has_more: searchHasMore,
-        next_cursor: nextCursor,
-        ...(expansionInfo ? { ai_expansion: expansionInfo } : {}),
-        items: shaped.items,
-        estimated_tokens: shaped.estimated_tokens,
-        ...limitClamped,
-        ...(shaped.truncated ? { truncated: true } : {}),
-      });
+      return respondJsonWithEtag(c, outcome.payload);
     });
 
     // 4c. Incremental delta feed — everything that changed after a cursor.
@@ -390,4 +473,5 @@ export function registerQueryRoute(app: App, prefix: ApiPrefix, ctx: AppContext)
     // A client that syncs (an agent, a mirror, another device) should not refetch the whole
     // workspace to find three edited notes. `since` is the `updated_at` it saw last; the answer is
     // ordered oldest-first and `next_since` is the cursor for the next call. A note that was
+    // trashed is reported as a tombstone in `deleted`.
 }

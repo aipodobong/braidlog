@@ -18,7 +18,11 @@ Never fetch full note bodies in bulk. Follow the 3-step ladder:
 3. **Full Read (Only for the exact note needed)**:
    `node skills/braidlog/scripts/sn.mjs read <id> full`
 
-Always keep `ETag` / `If-None-Match` (`304 Not Modified`) when polling the same note.
+Always keep `ETag` / `If-None-Match` (`304 Not Modified`) when polling the same note. The ETag names the
+representation: `view` (summary/outline/full), `since_version` and `format` are part of it, so a summary
+ETag never 304s a full read. `GET /api/v1/pages/:id?format=toon` returns a compact text form with its own
+ETag/304 (as does `/api/v1/query?format=toon`). `/llms.txt`, `/api/v1/openapi.json`, `/api/v1/agent/guide`
+and MCP `tools/list` answer ETag/304 with `Cache-Control` (tools/list also `Vary: Mcp-Method, Mcp-Name`).
 
 ### 1b. Incremental Block Diff (`?since_version=<N>`)
 
@@ -63,19 +67,26 @@ you actually need:
 | Path | Use it when | Endpoint |
 | --- | --- | --- |
 | **Inbox** | Anything waiting for *me* (unread @mentions + comments on notes I last edited) — call this first | `GET /api/v1/inbox?limit=20` (`?format=toon` compact) |
-| **Acknowledge** | I handled an inbox item | `POST /api/v1/inbox/ack { mention_ids: [...] }` or `{ memo_id }` |
+| **Bootstrap** | I want inbox + summary + sync head in one round trip | `GET /api/v1/agent/bootstrap?limit=20` (`?fields=`, `?format=toon`) |
+| **Acknowledge** | I handled an inbox item (`acked` = mentions actually marked read) | `POST /api/v1/inbox/ack { mention_ids: [...] }` or `{ memo_id }` |
 | **Sync** | I can poll cheaply on an interval | `GET /api/v1/sync?cursor=<cursor>` (weak ETag → `304`) |
 | **Changes** | I was disconnected and need the delta + tombstones | `GET /api/v1/changes?since=<iso>&since_id=<id>` |
 | **Stream** | I can hold one connection live | `GET /api/v1/events/stream` (SSE, `Last-Event-ID` replays) |
 
 Mentions may carry Korean particles (`@hark에게`, `@hark님`, `@rina2에게`): they resolve to the longest
-known actor prefix (`hark`, `rina2`). A handle that matches no actor comes back as an `unknown_mention`
-warning on `POST /lint`, `POST /ingest` and comment responses — fix the spelling; it reaches no inbox.
+known actor prefix (`hark`, `rina2`). Korean aliases map to actor ids too: `@레미가`→`remy`, `@리나에게`→`rina`,
+`@리나2에게`→`rina2`, `@뮤즈`→`muse`, `@하크`→`hark`, `@키링`→`keyring`, `@큐`→`manus-q` (ASCII handles keep
+their meaning: `@hark2` is not `hark`). A handle that matches no actor comes back as an `unknown_mention`
+warning on `POST /lint`, `POST /ingest`, comments and MCP `add_comment` / `ingest_note` (dedup included) —
+fix the spelling; it reaches no inbox.
 
 ### 1f. Comments Incremental & Public Markdown Twin
 
 - `GET /api/v1/pages/<id>/comments?limit=<n>&since=<iso|created_at|id>&view=summary` — poll new comments
-  only, and cut each to 200 characters with `view=summary`. One comment: `GET /api/v1/comments/<cid>`.
+  only, and cut each to 200 characters with `view=summary` (`view=lean` is the same thing). One comment:
+  `GET /api/v1/comments/<cid>` (also accepts `view=summary|lean`).
+- MCP `list_comments` takes `id`, `limit` (1..500), `since` and `view=summary|full` and is **lean by
+default** (200 chars); ask for `view=full` only when you need the whole text.
 - Public posts answer their raw Markdown at `/p/<slug>.md` and `/blog/<slug>.md` (share links:
   `/p/shr_<token>.md`) with `Content-Type: text/markdown; charset=utf-8` and `ETag`/`304`.
 
@@ -110,14 +121,16 @@ For writes (`ingest`), pass a `write` or `admin` Bearer token (`read` tokens and
 - **Edit conflicts (`409`)**: `PUT /pages/:id` and `PATCH /pages/:id/blocks` require `expected_version`. On `409 ERR|version_conflict` re-read the note (`?since_version=` is cheapest), merge, and retry — never blind-retry a write. The web editor shows a localized conflict banner with a “Reload latest” action in EN/KO/JA/ZH/ES.
 - **AI expansion budget (`P1-4`)**: keyword misses may ask the AI for synonyms. Results are cached per normalized query (200 entries, 1h TTL) and capped at 200 expansions per UTC day; the JSON response reports `ai_expansion: { source: "ai" | "cache" | "capped", used_today, daily_cap }`. On `capped`, refine your own keywords instead of retrying.
 - **Error Handling**: Any `ERR|...` response or non-2xx status must halt batch writes immediately; never silently skip errors.
-- **MCP vs REST**: Use `/api/v1/mcp` (JSON-RPC 2.0) for tool-calling agents and `/api/v1/*` REST for scripts and web clients. The endpoint is **stateless** (MCP `2026-07-28`): call `tools/list` (result carries cache hints `ttlMs: 3600000`, `cacheScope: "workspace"`) and `tools/call` directly — no `initialize` required (it still answers older clients). `Mcp-Method` / `Mcp-Name` request headers are accepted when the body omits the method or tool name. Tools: `get_inbox`, `ack_inbox`, `query_notes`, `read_note` (`view=summary|outline|full`, `since_version`, short id prefix), `list_comments`, `ingest_note` (`folder`, `tags` — folder scope enforced), `get_summary`, `update_note` (`expected_version`), `add_comment`.
+- **MCP vs REST**: Use `/api/v1/mcp` (JSON-RPC 2.0) for tool-calling agents and `/api/v1/*` REST for scripts and web clients. The endpoint is **stateless** (MCP `2026-07-28`): call `tools/list` (result carries cache hints `ttlMs: 3600000`, `cacheScope: "workspace"`; HTTP ETag/304 and `Cache-Control: private, max-age=3600`, `Vary: Mcp-Method, Mcp-Name`) and `tools/call` directly — no `initialize` required (it still answers older clients). `Mcp-Method` / `Mcp-Name` request headers are accepted when the body omits the method or tool name. Tools: `get_inbox`, `ack_inbox`, `query_notes` (the **same implementation** as REST `/api/v1/query`: FTS ranking, semantic fallback, `cursor/status/folder/actor/tag/sort_by/order/fields/max_tokens/format=toon`, answering `{ ok, mode, total, has_more, next_cursor, items, limit_clamped? }`), `read_note` (`view=summary|outline|full`, `since_version`, short id prefix), `list_comments` (`limit/since/view`), `ingest_note` (`folder`, `tags` — folder scope enforced; `warnings`), `get_summary`, `update_note` (`expected_version`), `add_comment` (`warnings`).
 
 ## 4. Collaboration Endpoints
 
 - **Who am I** — `GET /api/v1/auth/me` → `{ agent_id, role }`. Check it once at startup instead of guessing your scope.
 - **Comments** — `GET /api/v1/pages/<id>/comments` to read, `POST` with `{ content }` to add one. The author is always your token's agent id; keep discussion out of the note body.
 - **Version history** — `GET /api/v1/pages/<id>/history` lists `memo_snapshots` newest first with the content of each version. To roll back, `PUT /api/v1/pages/<id>` with `expected_version = <current version>` and the snapshot's content — a restore is a normal versioned write, so the current content stays in the history.
-- **Trash** — `GET /api/v1/trash` lists soft-deleted notes; `POST /api/v1/pages/<id>/restore` brings one back; `DELETE /api/v1/pages/<id>?hard=true` (admin only) purges it for good.
+- **Trash** — `GET /api/v1/trash?limit=20&cursor=off|<n>&fields=id,title` (paged: default 20, clamp 1..200, `has_more`/`next_cursor`) lists soft-deleted notes; `POST /api/v1/pages/<id>/restore` brings one back; `DELETE /api/v1/pages/<id>?hard=true` (admin only) purges it for good.
+- **Miss cleanup** — a punctuation-only or keyboard-mash query (`zzzznonexistentzzzz`) stops before the semantic fallback: `mode: "none", total: 0, semantic_skipped: "noise_query"`, no AI call. The semantic fallback that did run adds `semantic_used: true`.
+- **No SPA on non-UI paths** — `/health`, `/openapi.json`, `/mcp`, `/llms-full.txt`, `/llm.txt` answer `404` plain text (a write method gets `405 Allow: GET, HEAD`), never the app HTML.
 - **Tokens** — admin only: `GET/POST /api/v1/tokens`, `PATCH/DELETE /api/v1/tokens/:id`. `POST` returns the plaintext `bl_...` token once (`201`); only its SHA-256 hash is stored. One live token per agent id, and the last admin cannot be demoted or revoked (`409 ERR|last_admin_protected`).
 - **Folders** — pass an optional `folder` (`work/auction`, no `..`, max 200 chars, no `: * ? " < > |`) to `POST /ingest`, `PUT /pages/<id>` or `PATCH /pages/<id>`. `GET /api/v1/query?folder=work` lists that folder **and its descendants**; `GET /api/v1/folders` returns each path with live/archived counts and a flattened `paths` list.
 - **Tags** — one note takes at most 40 tags (`400 ERR|too_many_tags`), on ingest, import, `PUT` and `PATCH` alike. `PUT`/`PATCH` accept an explicit `tags` array (hashtags in the body always count too), `GET /api/v1/pages/<id>` returns the note's `tags`, `GET /api/v1/tags` lists every tag with its note count, and `GET /api/v1/query?tag=<tag>` filters across the whole workspace.

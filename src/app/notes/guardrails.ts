@@ -185,6 +185,28 @@ export interface MentionDirectory {
   resolve(handle: string): string | null;
 }
 
+/**
+ * Korean names the agents and the owner go by in a note, mapped to the actor id a token is
+ * issued for.
+ *
+ * The mention regex reads a Hangul run as one handle, so `@레미에게` arrives as `레미에게` and
+ * used to be an `unknown_mention` even though `@remy에게` reached `remy`. These aliases close
+ * that gap: `@레미가`, `@리나에게`, `@리나2에게` resolve to `remy` / `rina` / `rina2` (longest
+ * alias first, so `리나2` never collapses to `리나`). An alias is only used when its target actor
+ * is in this workspace's directory — a typo still warns instead of writing to a name that does
+ * not exist. ASCII handles (`@hark2`, `@hark-jr`) are untouched: an ASCII letter or digit after
+ * the alias refuses the match.
+ */
+export const MENTION_ALIASES: Readonly<Record<string, string>> = Object.freeze({
+  "레미": "remy",
+  "리나": "rina",
+  "리나2": "rina2",
+  "뮤즈": "muse",
+  "하크": "hark",
+  "키링": "keyring",
+  "큐": "manus-q",
+});
+
 export function mentionDirectory(ids: Iterable<string>): MentionDirectory {
   const canonical = [...new Set([...ids].filter((id) => typeof id === "string" && id.trim() !== ""))];
   const byLower = new Map<string, string>();
@@ -208,7 +230,21 @@ export function mentionDirectory(ids: Iterable<string>): MentionDirectory {
         if (/[A-Za-z0-9._-]/.test(next)) continue;
         best = key;
       }
-      return best ? byLower.get(best) ?? null : null;
+      if (best) return byLower.get(best) ?? null;
+      // Korean alias with a particle (`레미가`, `리나에게`): longest alias wins and the target
+      // must be a known actor of this workspace.
+      let aliasBest = "";
+      let aliasTarget: string | null = null;
+      for (const [alias, target] of Object.entries(MENTION_ALIASES)) {
+        if (!trimmed.startsWith(alias) || alias.length <= aliasBest.length) continue;
+        const next = trimmed[alias.length] ?? "";
+        if (next && /[A-Za-z0-9._@:+\-]/.test(next)) continue;
+        const resolved = byLower.get(target.toLowerCase());
+        if (!resolved) continue;
+        aliasBest = alias;
+        aliasTarget = resolved;
+      }
+      return aliasTarget;
     },
   };
 }
@@ -241,18 +277,22 @@ export async function knownMentionActors(
 export function analyzeMentions(
   markdown: string,
   directory: MentionDirectory,
-): { targets: string[]; unknown: string[] } {
+): { targets: string[]; unknown: string[]; rawByTarget: Record<string, string> } {
   const targets: string[] = [];
   const unknown: string[] = [];
+  const rawByTarget: Record<string, string> = {};
   for (const raw of extractMentionHandles(markdown)) {
     const resolved = directory.resolve(raw);
     if (resolved) {
-      if (!targets.includes(resolved)) targets.push(resolved);
+      if (!targets.includes(resolved)) {
+        targets.push(resolved);
+        rawByTarget[resolved] = raw;
+      }
     } else if (!unknown.includes(raw)) {
       unknown.push(raw);
     }
   }
-  return { targets: targets.slice(0, 20), unknown: unknown.slice(0, 20) };
+  return { targets: targets.slice(0, 20), unknown: unknown.slice(0, 20), rawByTarget };
 }
 
 /** The first line (1-based) where `@handle` appears in a body. */
@@ -301,7 +341,8 @@ export async function syncMentions(
   },
 ): Promise<{ added: number; removed: number }> {
   try {
-    const desired = analyzeMentions(input.content, input.knownActors).targets;
+    const analysis = analyzeMentions(input.content, input.knownActors);
+    const desired = analysis.targets;
     const rows = await deps.storage.query<{ target_actor: string }>(
       "SELECT target_actor FROM mentions WHERE source_type = ? AND source_id = ?",
       [input.sourceType, input.sourceId],
@@ -332,7 +373,7 @@ export async function syncMentions(
           input.sourceId,
           handle,
           input.mentionedBy,
-          mentionSnippet(input.content, handle),
+          mentionSnippet(input.content, analysis.rawByTarget[handle] ?? handle),
           createdAt,
         ],
       );

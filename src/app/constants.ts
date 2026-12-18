@@ -52,6 +52,11 @@ const AGENT_GUIDE = [
   "47. Layered read additions: view=outline headings carry block_id; summary_l0 no longer repeats a leading H1 that equals the title; GET /api/v1/health write_budget carries day_timezone:'UTC' and resets_at.",
   "48. MCP is stateless (2026-07-28): tools/list (with ttlMs:3600000, cacheScope:'workspace') and tools/call answer directly without initialize; Mcp-Method/Mcp-Name headers are accepted. Tools: get_inbox, ack_inbox, query_notes, read_note (view, since_version, short id prefix), list_comments, ingest_note (folder, tags), get_summary, update_note, add_comment.",
   "49. Public Markdown twin: /p/<slug>.md and /blog/<slug>.md (and share /p/shr_<token>.md) return text/markdown; charset=utf-8 with ETag/304; the HTML pages link them with rel=alternate type=text/markdown. /.well-known/* answers 404.",
+  "50. One-call bootstrap: GET /api/v1/agent/bootstrap returns inbox + summary + sync head cursor in one round trip (?limit= 1..50, ?fields=, ?format=toon).",
+  "51. Korean actor aliases: @레미가→remy, @리나에게→rina, @리나2에게→rina2, @뮤즈→muse, @하크→hark, @키링→keyring, @큐→manus-q (ASCII handles unchanged; unknown handles still warn).",
+  "52. ETags are per representation: GET /pages/:id names view + since_version + format in the ETag, and ?format=toon answers ETag/304; /llms.txt, /api/v1/openapi.json, /api/v1/agent/guide and MCP tools/list answer ETag/304 with Cache-Control (tools/list also Vary: Mcp-Method, Mcp-Name).",
+  "53. MCP parity: query_notes runs REST /query (same ranking, cursor/status/folder/actor/tag/sort_by/fields/max_tokens/format=toon; total/has_more/next_cursor/limit_clamped); list_comments takes limit/since/view=summary|full (lean by default); add_comment and ingest_note (dedup included) return warnings; ingest_note syncs mentions.",
+  "54. Trash paging: GET /api/v1/trash?limit=20&cursor=off|<n>&fields=id,title (has_more/next_cursor). Unknown non-UI paths (/health, /openapi.json, /mcp, /llms-full.txt, /llm.txt) answer 404, not the SPA HTML.",
 ].join("\n");
 
 /**

@@ -2,7 +2,7 @@
 import { MAX_TAGS, MAX_INGEST_BYTES, FILE_REF_RE } from "../constants.js";
 import { errText, batchChanges } from "../errors.js";
 import { readJsonBody } from "../http/body.js";
-import { wantsJson } from "../http/respond.js";
+import { etagMatches, wantsJson } from "../http/respond.js";
 import { embedsFileKey } from "../http/keys.js";
 import { parseExplicitTags, tagsTooLong, mergeTags, parseMemoMeta } from "../notes/meta.js";
 import { blocksToMarkdown, classifyActor, diffBlocks, extractHeadingsL1, extractSummaryL0, extractTitle, markdownToBlocks, publicBlocks, replaceCodeBlockText, stripFrontmatter } from "../../lib/note-utils.js";
@@ -226,7 +226,8 @@ export function outlineHeadings(
 export function registerNoteReadRoute(app: App, prefix: ApiPrefix, ctx: AppContext): void {
   const { deps, actorSet, authenticate } = ctx;
 
-    // 5. Read Page (ETag/304, view=summary|outline|full, include=content_md|blocks|all)
+    // 5. Read Page (ETag/304 per view+format, view=summary|outline|full, include=content_md|blocks|all,
+    // ?format=toon compact wire format, ?since_version=<N> incremental diff)
     app.get(`${prefix}/pages/:id`, async (c) => {
       // A short id prefix (`a897fccc`) resolves to its one note before the read below.
       const resolved = await resolveMemoId(deps.storage, c.req.param("id"));
@@ -242,49 +243,53 @@ export function registerNoteReadRoute(app: App, prefix: ApiPrefix, ctx: AppConte
 
       // M1: trashed notes are never served by a read endpoint. (`?reason=delete` used to
       // bypass this and leaked deleted notes to any reader.) Restore is the only way back.
-      //
-      // The two refusals carry different codes: a note in the trash still exists, so the reader
-      // that kept it in an address can be told "this one is in the trash" and sent back to the
-      // list, instead of painting a generic error and leaving the pane on a dead address.
       if (!row) return c.text(errText("page_not_found", 404).body, 404);
       if (row.status === "trashed") return c.text(errText("page_trashed", 404).body, 404);
 
-      // The ETag names the insight too: generating one changes neither `version` nor
-      // `updated_at`, so a reader holding the note's old ETag would get a 304 for a payload
-      // that now carries an insight — the panel then stayed empty until the body was edited.
-      // The lock marker does the same for a freeze: it bumps no version, but it changes what the
-      // editor must show (a read-only banner), so it has to invalidate the cached read.
-      const etag = `"v${row.version}-${row.updated_at}-${row.insight_updated_at ?? ""}${row.locked ? `-L${row.locked_at ?? ""}` : ""}"`;
+      const viewParam = (c.req.query("view") ?? "").trim().toLowerCase();
+      const view = viewParam === "summary" || viewParam === "outline" ? viewParam : "full";
+      const format = (c.req.query("format") ?? "").trim().toLowerCase() === "toon" ? "toon" : "json";
+      const sinceRaw = (c.req.query("since_version") ?? "").trim();
+      const sinceVersion = /^\d+$/.test(sinceRaw) && Number(sinceRaw) > 0 ? Number(sinceRaw) : null;
+
+      // The ETag names the representation a caller is asking for, not just the row: `view`
+      // (summary/outline/full), the `since_version` of a diff and the wire `format` are all part
+      // of it, so a summary ETag can never answer 304 to a full read that was never sent.
+      // The insight and lock markers stay too: neither bumps `version`, and both change the read.
+      const representation = sinceVersion !== null ? `d${sinceVersion}` : view;
+      const etag = `"v${row.version}-${row.updated_at}-${row.insight_updated_at ?? ""}${row.locked ? `-L${row.locked_at ?? ""}` : ""}-${representation}-${format}"`;
+      const baseHeaders: Record<string, string> = {
+        ETag: etag,
+        "Cache-Control": "private, no-cache",
+        Vary: "Authorization, If-None-Match, Accept-Encoding",
+      };
+      if (etagMatches(c.req.header("if-none-match"), etag)) return c.body(null, 304, baseHeaders);
+      const toonText = (body: string) => c.body(body, 200, { ...baseHeaders, "Content-Type": "text/plain; charset=utf-8" });
+      const cell = (value: unknown) => String(value ?? "").replace(/[\r\n|]+/g, " ").trim();
 
       // P2-9 Incremental block diff: `?since_version=<N>` returns only the blocks that changed.
       let diffFallback: string | null = null;
-      const sinceRaw = (c.req.query("since_version") ?? "").trim();
-      if (/^\d+$/.test(sinceRaw) && Number(sinceRaw) > 0) {
-        const sinceVersion = Number(sinceRaw);
+      if (sinceVersion !== null) {
         const currentBlocks = markdownToBlocks(row.content);
+        let diffBody: Record<string, unknown> | null = null;
         if (sinceVersion >= row.version) {
-          return c.json(
-            {
-              id: row.id,
-              version: row.version,
-              since_version: sinceVersion,
-              mode: "diff",
-              changed_blocks: [],
-              removed_block_ids: [],
-              unchanged_count: currentBlocks.length,
-            },
-            200,
-            { ETag: etag },
+          diffBody = {
+            id: row.id,
+            version: row.version,
+            since_version: sinceVersion,
+            mode: "diff",
+            changed_blocks: [],
+            removed_block_ids: [],
+            unchanged_count: currentBlocks.length,
+          };
+        } else {
+          const snapshot = await deps.storage.first<{ content: string }>(
+            "SELECT content FROM memo_snapshots WHERE memo_id = ? AND version = ? ORDER BY created_at DESC LIMIT 1",
+            [id, sinceVersion],
           );
-        }
-        const snapshot = await deps.storage.first<{ content: string }>(
-          "SELECT content FROM memo_snapshots WHERE memo_id = ? AND version = ? ORDER BY created_at DESC LIMIT 1",
-          [id, sinceVersion],
-        );
-        if (snapshot) {
-          const diff = diffBlocks(snapshot.content, row.content);
-          return c.json(
-            {
+          if (snapshot) {
+            const diff = diffBlocks(snapshot.content, row.content);
+            diffBody = {
               id: row.id,
               version: row.version,
               since_version: sinceVersion,
@@ -292,35 +297,48 @@ export function registerNoteReadRoute(app: App, prefix: ApiPrefix, ctx: AppConte
               changed_blocks: publicBlocks(diff.changed_blocks),
               removed_block_ids: diff.removed_block_ids,
               unchanged_count: diff.unchanged_count,
-            },
-            200,
-            { ETag: etag },
+            };
+          } else {
+            diffFallback = "snapshot_not_found";
+          }
+        }
+        if (diffBody) {
+          if (format === "toon") {
+            const changed = (diffBody.changed_blocks as Array<Record<string, unknown>> | undefined) ?? [];
+            const lines = [
+              `OK|mode=diff|id=${row.id}|version=${row.version}|since_version=${sinceVersion}|unchanged=${String(diffBody.unchanged_count ?? 0)}`,
+              ...changed.map((block) => `${cell(block.id)}|${cell(block.type)}|${cell(block.text)}`),
+            ];
+            return toonText(lines.join("\n"));
+          }
+          return c.json(diffBody, 200, baseHeaders);
+        }
+      }
+
+      if (view === "summary") {
+        if (format === "toon") {
+          return toonText(
+            `OK|mode=page|view=summary|id=${row.id}|version=${row.version}|title=${cell(row.title)}|summary_l0=${cell(row.summary_l0)}`,
           );
         }
-        diffFallback = "snapshot_not_found";
-      }
-
-      const inm = c.req.header("if-none-match") ?? "";
-      const normEtag = etag.replace(/^W\//i, "");
-      if (
-        inm
-          .split(",")
-          .map((s) => s.trim().replace(/^W\//i, ""))
-          .some((s) => s === "*" || s === normEtag)
-      ) {
-        return c.body(null, 304, { ETag: etag });
-      }
-      c.header("ETag", etag);
-
-      const view = c.req.query("view") ?? "full";
-      if (view === "summary") {
-        return c.json({ id: row.id, title: row.title, summary_l0: row.summary_l0, version: row.version, last_actor: row.last_actor });
+        return c.json(
+          { id: row.id, title: row.title, summary_l0: row.summary_l0, version: row.version, last_actor: row.last_actor },
+          200,
+          baseHeaders,
+        );
       }
       if (view === "outline") {
-        return c.json({ id: row.id, title: row.title, headings: outlineHeadings(row), version: row.version });
+        const headings = outlineHeadings(row);
+        if (format === "toon") {
+          const lines = [
+            `OK|mode=page|view=outline|id=${row.id}|version=${row.version}|title=${cell(row.title)}|headings=${headings.length}`,
+            ...headings.map((heading) => `${heading.level}|${cell(heading.text)}|${heading.block_id ?? ""}`),
+          ];
+          return toonText(lines.join("\n"));
+        }
+        return c.json({ id: row.id, title: row.title, headings, version: row.version }, 200, baseHeaders);
       }
 
-      const include = c.req.query("include") ?? "content_md";
       // #2/#6: the read view now carries the note's tag list, so an agent can see what it is
       // about to edit (and what PUT/PATCH would keep) without re-parsing `content_md`.
       let tags: string[] = [];
@@ -330,6 +348,12 @@ export function registerNoteReadRoute(app: App, prefix: ApiPrefix, ctx: AppConte
       } catch {
         tags = [];
       }
+      if (format === "toon") {
+        const header = `OK|mode=page|view=full|id=${row.id}|version=${row.version}|status=${row.status}|folder=${cell(row.folder ?? "")}|pinned=${row.pinned ? 1 : 0}|tags=${cell(tags.join(","))}|title=${cell(row.title)}`;
+        return toonText(`${header}\n${row.content}`);
+      }
+
+      const include = c.req.query("include") ?? "content_md";
       const res: Record<string, unknown> = {
         id: row.id,
         title: row.title,
@@ -355,7 +379,7 @@ export function registerNoteReadRoute(app: App, prefix: ApiPrefix, ctx: AppConte
       if (include === "content_md" || include === "all") res.content_md = row.content;
       if (include === "blocks" || include === "all") res.blocks = publicBlocks(markdownToBlocks(row.content));
       if (diffFallback) res.diff_fallback = diffFallback;
-      return c.json(res);
+      return c.json(res, 200, baseHeaders);
     });
 
 }
