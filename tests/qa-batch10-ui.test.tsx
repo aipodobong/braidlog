@@ -91,7 +91,11 @@ describe("2026-12-18 · a table keeps its height to the page", () => {
     // The last row's drag handle hangs 4px below the table; this padding is its room so the box
     // never grows a scrollable overflow of 3px (the vertical bar measured on the live build).
     expect(rule).toContain("padding-bottom:");
-    expect(rule).toContain("scrollbar-width: thin;");
+    // Chromium 121+ lets a standard `scrollbar-width` override ::-webkit-scrollbar and grow the
+    // bar from 4px to the native 10px thin bar, so the main rule must not set it — only the
+    // Firefox-only fallback does.
+    expect(rule).not.toContain("scrollbar-width");
+    expect(css).toMatch(/@supports not selector\(::-webkit-scrollbar\) \{\s*\.table-scroll \{[^}]*scrollbar-width: thin;/);
     expect(css).toMatch(/\.table-scroll::-webkit-scrollbar \{[^}]*height: 4px;/);
     // The published post's table wrap gets the same quiet bar and the same vertical-off axis.
     const blog = read("../src/lib/public-blog.ts");

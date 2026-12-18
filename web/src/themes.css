@@ -360,9 +360,11 @@
   overflow-y: hidden;
   overscroll-behavior-x: contain;
   padding-bottom: 0.25rem;
-  scrollbar-width: thin; /* Firefox: the narrow native bar */
-  scrollbar-color: color-mix(in srgb, var(--border) 70%, var(--muted)) transparent;
 }
+/* No standard `scrollbar-width` here on purpose: in Chromium 121+ it overrides the
+   ::-webkit-scrollbar rules below and the bar grows from 4px to the native 10px thin bar
+   (measured on the live build, 2026-12-18). Chrome, Edge, Whale and Samsung Internet all
+   take the 4px thumb; Firefox alone gets the standard thin pair. */
 .table-scroll::-webkit-scrollbar {
   width: 0;
   height: 4px;
@@ -379,6 +381,12 @@
 }
 .table-scroll::-webkit-scrollbar-corner {
   background: transparent;
+}
+@supports not selector(::-webkit-scrollbar) {
+  .table-scroll {
+    scrollbar-width: thin;
+    scrollbar-color: color-mix(in srgb, var(--border) 70%, var(--muted)) transparent;
+  }
 }
 
 /* Mermaid diagrams: a wide flowchart stays readable on a 390 px phone by scrolling

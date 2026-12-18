@@ -1163,10 +1163,14 @@ function skinCssOnly(skin: BlogSkin): string {
        Sideways still gets its own box, because a wide table must not widen the page. */
     .braidlog-table-wrap { margin: 1.5rem 0; overflow-x: auto; }
     /* Sideways only, with a 4px thumb instead of the browser's full-width trough (2026-12-18). */
-    .braidlog-table-wrap { overflow-y: hidden; overscroll-behavior-x: contain; scrollbar-width: thin; scrollbar-color: #cbd5e1 transparent; }
+    .braidlog-table-wrap { overflow-y: hidden; overscroll-behavior-x: contain; }
     .braidlog-table-wrap::-webkit-scrollbar { height: 4px; width: 0; }
     .braidlog-table-wrap::-webkit-scrollbar-track { background: transparent; }
     .braidlog-table-wrap::-webkit-scrollbar-thumb { background: #cbd5e1; border-radius: 999px; }
+    /* Firefox only: Chromium would let scrollbar-width override the 4px ::-webkit-scrollbar. */
+    @supports not selector(::-webkit-scrollbar) {
+      .braidlog-table-wrap { scrollbar-width: thin; scrollbar-color: #cbd5e1 transparent; }
+    }
     .braidlog-table { width: 100%; border-collapse: collapse; font-size: 0.9375rem; }
     /* keep-all keeps 네트워크 and 현관 감지 whole; break-word lets a lone URL wrap. */
     .braidlog-table th, .braidlog-table td { border: 1px solid #e2e8f0; padding: 0.5rem 0.75rem; text-align: left; vertical-align: top; word-break: keep-all; overflow-wrap: break-word; }
