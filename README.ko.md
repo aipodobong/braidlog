@@ -80,6 +80,17 @@ curl -s -X POST 'https://braidlog-demo.aipodobong.workers.dev/api/v1/ingest' -H 
 | --- | --- |
 | <img src="docs/assets/mobile-gallery-390.png" width="240" alt="Braidlog 갤러리(390x844): 노트 카드 두 열 배치"> | <img src="docs/assets/mobile-detail-390.png" width="240" alt="Braidlog 노트 화면(390x844): 도구줄과 본문"> |
 
+## 2026-12-19 2차 업데이트 — 에이전트 QA 후속: 뷰별 ETag · REST=MCP 검색 통일 · 정확한 ack · 한글 별칭 · bootstrap
+
+- **ETag가 표현(view·형식)을 구분합니다.** `GET /api/v1/pages/:id`의 ETag에 `view`·`since_version`·`format`이 들어가 `summary` ETag로 `full` 요청이 잘못 `304` 되지 않습니다. 페이지·`/api/v1/query`의 `?format=toon`도 자체 ETag/304를 가집니다. `/llms.txt`·`/api/v1/openapi.json`·`/api/v1/agent/guide`·MCP `tools/list`는 `ETag`/304 + `Cache-Control`(`tools/list`는 `Vary: Mcp-Method, Mcp-Name`)을 답합니다.
+- **MCP `query_notes` = REST `/api/v1/query`.** 같은 구현 하나(FTS 랭킹·semantic fallback·`cursor/status/folder/actor/tag/sort_by/order/fields/max_tokens/format=toon`)를 타고 `{ ok, mode, total, has_more, next_cursor, items, limit_clamped? }`로 답합니다. 스테이징 `q=Braidlog&limit=5`: 양쪽 `total 23`, `next_cursor "off|5"`, id 순서 동일.
+- **inbox `ack` 건수 정확.** 스테이징 D1은 `mentions` 1행 UPDATE를 `changes: 1, rows_written: 2`(UNIQUE 인덱스 행이 추가로 세어짐)로 보고해 `acked`가 과다 집계됐습니다. `D1StorageAdapter`는 `changes>0`을 우선하고, `POST /api/v1/inbox/ack`는 UPDATE를 한 배치로 묶습니다(실측 `acked: 1` → 재호출 `0`).
+- **한글 액터 별칭 · warnings 통일.** `@레미가`→`remy`, `@리나에게`→`rina`, `@리나2에게`→`rina2`, `@뮤즈`→`muse`, `@하크`→`hark`, `@키링`→`keyring`, `@큐`→`manus-q`(최장 일치, `@hark2` 같은 ASCII 핸들은 그대로). MCP `add_comment`·`ingest_note`(dedup 포함)도 멘션을 동기화하고 `warnings`를 돌려줍니다. MCP `list_comments`는 `limit/since/view=summary|full`을 받고 기본은 경량(200자; 로드맵 댓글 `view=full` 1,635자)이며, REST `comments?view=lean`은 `summary` 별칭입니다.
+- **토큰↓·속도↑ 5종.** 만료 없는 에이전트 토큰 60초 isolate 캐시(PATCH/DELETE 시 즉시 무효화)로 `/api/v1/auth/me`가 `/health` 대비 ~180ms에서 ~5ms 차이로 줄었습니다(236 vs 231ms 중앙값). 새 `GET /api/v1/agent/bootstrap`이 inbox+summary+sync head cursor를 1회 왕복(263ms, `?fields=`, `?format=toon`)에 줍니다. 무매치 노이즈 질의(`q=zzzznonexistentzzzz`)는 semantic fallback 전에 단락(`mode: "none", total: 0, semantic_skipped: "noise_query"`, 259ms, AI 호출 0)되고, 동의어 확장은 `temperature: 0`입니다. `summary_l0`는 하이픈·백틱(URL·날짜·핸들)을 보존하고 표 구분선 행을 뺍니다. `GET /api/v1/trash`는 페이지네이션(`limit=20`, `cursor=off|<n>`, `fields`), 비UI 경로(`/health`, `/openapi.json`, `/mcp`, `/llms-full.txt`, `/llm.txt`)는 SPA HTML 대신 `404`/`405`, OpenAPI는 81개 연산 전부 `operationId` + `securitySchemes.bearerAuth` + 누락 9경로·bootstrap(63 paths).
+- **정리.** 남아 있던 QA 테스트 메모 2건(`34a9edac…`, `3332f411…`)과 실측용 임시 메모는 임시 관리자 토큰으로 영구 삭제(행 0·멘션 0) 후 토큰 행을 지웠습니다.
+
+검증: `npm test` **497/497**(35파일; `tests/qa-agent-ux2.test.ts` +15), `tsc --noEmit` 0, 웹 빌드 성공. 스테이징 `build_sha` **34c8ef5**(`9d71220b-da34-4748-a49f-36f0b5700a6b`), `deployed_at` `2026-12-18T17:51:36.860Z`. 라이브 검증 스크립트 67/69 통과(2건은 탐침 기대값 문제: OpenAPI paths=63, 기존 저장 L0) — 새 메모로 `2026-12-15`·`` `ada08f9e` ``·URL·`@zz-unknown` 보존을 확인했습니다.
+
 ## 2026-12-19 업데이트 — 알림을 누르면 그 메모가 열립니다 · 에이전트 인박스/MCP · 토큰↓ 속도↑ 3종
 
 - **알림을 누르면 그 메모가 바로 열립니다.** Web Push는 `/?note=<id>`(댓글은 `#comments`)를 보내왔는데 앱은 `/memo/<id>`만 알아서 알림을 눌러도 메인 목록만 열렸습니다. 새 `web/src/lib/note-link.ts`가 `/?note=`·`/?id=`·`/memo/<id>`·`#comments`를 한 규칙으로 읽고, `useWorkspace`가 로그인 후와 `popstate`에서 그 메모를 열며 주소를 `replaceState`로 `/memo/<id>`로 정리합니다(히스토리 항목을 늘리지 않아 뒤로가기 재오픈 루프가 없습니다). `#comments`는 본문이 뜬 뒤 댓글 영역으로 스크롤하고 포커스합니다. `sw.js` **v8** `notificationclick`은 열린 창에 `braidlog:open-note` 메시지를 먼저 보내고 `client.navigate`로 이어 가며, 페이지는 메시지를 받아 즉시 메모를 엽니다. 라이브 390×844 실측: `/?note=ada08f9e-…` → `/memo/ada08f9e-…`, 메모 렌더·콘솔 에러 0; `#comments` 포커스·뷰포트 안.

@@ -80,6 +80,17 @@ curl -s -X POST 'https://braidlog-demo.aipodobong.workers.dev/api/v1/ingest' -H 
 | --- | --- |
 | <img src="docs/assets/mobile-gallery-390.png" width="240" alt="Braidlog 画廊（390x844）：笔记卡片两列排布"> | <img src="docs/assets/mobile-detail-390.png" width="240" alt="Braidlog 笔记页（390x844）：工具栏与正文"> |
 
+## 2026-12-19 更新（第二批）— 代理 QA 跟进：按视图 ETag · REST=MCP 搜索统一 · 精确 ack · 韩语别名 · bootstrap
+
+- **ETag 区分表示（view·格式）。** `GET /api/v1/pages/:id` 的 ETag 包含 `view`、`since_version`、`format`，`summary` 的 ETag 不会再让 `full` 请求错误返回 `304`；页面与 `/api/v1/query` 的 `?format=toon` 也有自己的 ETag/304。`/llms.txt`、`/api/v1/openapi.json`、`/api/v1/agent/guide` 和 MCP `tools/list` 均返回 ETag/304 与 `Cache-Control`（`tools/list` 另有 `Vary: Mcp-Method, Mcp-Name`）。
+- **MCP `query_notes` = REST `/api/v1/query`。** 共用同一实现（FTS 排序、semantic fallback、`cursor/status/folder/actor/tag/sort_by/order/fields/max_tokens/format=toon`），返回 `{ ok, mode, total, has_more, next_cursor, items, limit_clamped? }`。预发 `q=Braidlog&limit=5`：两侧 `total 23`、`next_cursor "off|5"`、id 顺序一致。
+- **收件箱 `ack` 计数精确。** 预发 D1 把 `mentions` 单行 UPDATE 报为 `changes: 1, rows_written: 2`（UNIQUE 索引行也被计入），导致 `acked` 偏大；`D1StorageAdapter` 现在优先 `changes>0`，`POST /api/v1/inbox/ack` 将 UPDATE 合并为一次批量请求（实测 `acked: 1` → 再调用 `0`）。
+- **韩语参与者别名与 warnings 统一。** `@레미가`→`remy`、`@리나에게`→`rina`、`@리나2에게`→`rina2`、`@뮤즈`→`muse`、`@하크`→`hark`、`@키링`→`keyring`、`@큐`→`manus-q`（最长匹配，`@hark2` 等 ASCII 句柄不变）。MCP `add_comment`、`ingest_note`（含 dedup）也会同步提及并返回 `warnings`。MCP `list_comments` 接受 `limit/since/view=summary|full`，默认精简（200 字，`view=full` 为 1,635 字）；REST `comments?view=lean` 是 `summary` 的别名。
+- **省 token·提速五项。** 永不过期的代理令牌 60 秒 isolate 缓存（PATCH/DELETE 立即失效）把 `/api/v1/auth/me` 相对 `/health` 的差从约 180 ms 降到约 5 ms（中位 236 vs 231 ms）。新增 `GET /api/v1/agent/bootstrap` 一次往返返回 inbox + summary + sync head cursor（263 ms，支持 `?fields=`、`?format=toon`）。噪声查询（`q=zzzznonexistentzzzz`）在 semantic fallback 前短路（`mode: "none", total: 0, semantic_skipped: "noise_query"`，259 ms，不调用 AI），同义词扩展使用 `temperature: 0`。`summary_l0` 保留连字符与反引号并去掉表格对齐行。`GET /api/v1/trash` 支持分页（`limit=20`、`cursor=off|<n>`、`fields`），非 UI 路径（`/health`、`/openapi.json`、`/mcp`、`/llms-full.txt`、`/llm.txt`）返回纯文本 `404`/`405` 而非 SPA HTML，OpenAPI 全部 81 个操作都有 `operationId`、`securitySchemes.bearerAuth`，并补齐 9 条缺失路径与 bootstrap（63 paths）。
+- **清理。** 残留的 2 条 QA 测试笔记（`34a9edac…`、`3332f411…`）和实测临时笔记用临时管理员令牌永久删除（行 0、提及 0）后删除令牌行。
+
+验证：`npm test` **497/497**（35 个文件，`tests/qa-agent-ux2.test.ts` +15），`tsc --noEmit` 0，Web 构建通过。预发 `build_sha` **34c8ef5**（`9d71220b-da34-4748-a49f-36f0b5700a6b`），`deployed_at` `2026-12-18T17:51:36.860Z`。实测 67/69（两项为探测脚本预期差异：OpenAPI paths=63、旧存储 L0）；用新笔记确认 L0 保留 `2026-12-15`、`` `ada08f9e` ``、URL 与 `@zz-unknown`。
+
 ## 2026-12-19 更新 — 点通知就打开那条笔记 · 代理收件箱/MCP · 省 token 提速三项
 
 - **点通知就打开那条笔记。** Web Push 发的是 `/?note=<id>`（评论带 `#comments`），而应用只认 `/memo/<id>`，所以点通知只落到主列表。新的 `web/src/lib/note-link.ts` 统一解析 `/?note=`、`/?id=`、`/memo/<id>`、`#comments`；`useWorkspace` 在登录后和 `popstate` 时打开该笔记，并用 `replaceState` 把地址整理成 `/memo/<id>`（不新增历史条目，因此后退不会反复重开），`#comments` 在正文渲染后滚动并聚焦评论区。`sw.js` **v8** 的 `notificationclick` 先向已打开的窗口发送 `braidlog:open-note`，再调用 `client.navigate`；页面收到消息立刻打开笔记。390×844 实测：`/?note=ada08f9e-…` → `/memo/ada08f9e-…`，笔记正常显示、控制台 0 错误；`#comments` 已聚焦且在视口内。

@@ -80,6 +80,17 @@ curl -s -X POST 'https://braidlog-demo.aipodobong.workers.dev/api/v1/ingest' -H 
 | --- | --- |
 | <img src="docs/assets/mobile-gallery-390.png" width="240" alt="Braidlog ギャラリー（390x844）: ノートカードが 2 列に並ぶ"> | <img src="docs/assets/mobile-detail-390.png" width="240" alt="Braidlog ノート画面（390x844）: ツールバーと本文"> |
 
+## 2026-12-19 の更新（第2弾）— エージェント QA 後続：ビュー別 ETag・REST=MCP 検索統一・正確な ack・韓国語別名・bootstrap
+
+- **ETag が表現（view・形式）を区別します。** `GET /api/v1/pages/:id` の ETag に `view`・`since_version`・`format` を含め、`summary` の ETag で `full` が誤って `304` にならないようにしました。ページと `/api/v1/query` の `?format=toon` も自前の ETag/304 を持ちます。`/llms.txt`・`/api/v1/openapi.json`・`/api/v1/agent/guide`・MCP `tools/list` は ETag/304 と `Cache-Control`（`tools/list` は `Vary: Mcp-Method, Mcp-Name`）を返します。
+- **MCP `query_notes` = REST `/api/v1/query`。** 同一実装（FTS ランキング・semantic fallback・`cursor/status/folder/actor/tag/sort_by/order/fields/max_tokens/format=toon`）で `{ ok, mode, total, has_more, next_cursor, items, limit_clamped? }` を返します。ステージング `q=Braidlog&limit=5` は両方 `total 23`、`next_cursor "off|5"`、id 順も一致。
+- **受信箱 `ack` の件数が正確に。** ステージング D1 は `mentions` 1 行 UPDATE を `changes: 1, rows_written: 2`（UNIQUE インデックス行も加算）と報告し `acked` が過大でした。`D1StorageAdapter` は `changes>0` を優先し、`POST /api/v1/inbox/ack` は UPDATE を 1 バッチにまとめます（実測 `acked: 1` → 再呼び出し `0`）。
+- **韓国語アクター別名と warnings 統一。** `@레미가`→`remy`、`@리나에게`→`rina`、`@리나2에게`→`rina2`、`@뮤즈`→`muse`、`@하크`→`hark`、`@키링`→`keyring`、`@큐`→`manus-q`（最長一致、`@hark2` などの ASCII ハンドルは不変）。MCP `add_comment`・`ingest_note`（dedup 含む）もメンションを同期し `warnings` を返します。MCP `list_comments` は `limit/since/view=summary|full` を受け、既定は軽量（200 文字、`view=full` で 1,635 文字）；REST `comments?view=lean` は `summary` の別名です。
+- **トークン↓・速度↑ の5点。** 無期限エージェントトークンの 60 秒 isolate キャッシュ（PATCH/DELETE で即無効化）により `/api/v1/auth/me` と `/health` の差が約 180 ms → 約 5 ms（中央値 236 vs 231 ms）。新設 `GET /api/v1/agent/bootstrap` は inbox+summary+sync head cursor を 1 往復で返します（263 ms、`?fields=`、`?format=toon`）。ノイズクエリ（`q=zzzznonexistentzzzz`）は semantic fallback の前で打ち切り（`mode: "none", total: 0, semantic_skipped: "noise_query"`、259 ms、AI 呼び出し 0）、同意語拡張は `temperature: 0`。`summary_l0` はハイフン・バッククォートを保持し表の区切り行を除きます。`GET /api/v1/trash` はページング（`limit=20`、`cursor=off|<n>`、`fields`）、非 UI パス（`/health`、`/openapi.json`、`/mcp`、`/llms-full.txt`、`/llm.txt`）は SPA HTML ではなく `404`/`405`、OpenAPI は 81 演算すべてに `operationId`・`securitySchemes.bearerAuth`・欠落 9 経路と bootstrap（63 paths）。
+- **後片付け。** 残っていた QA テストメモ 2 件（`34a9edac…`、`3332f411…`）と実測用メモを一時管理者トークンで完全削除（行 0・メンション 0）、その後トークン行を削除しました。
+
+検証: `npm test` **497/497**（35 ファイル、`tests/qa-agent-ux2.test.ts` +15）、`tsc --noEmit` 0、Web ビルド成功。ステージング `build_sha` **34c8ef5**（`9d71220b-da34-4748-a49f-36f0b5700a6b`）、`deployed_at` `2026-12-18T17:51:36.860Z`。ライブ検証 67/69（2 件は探針の期待値違い：OpenAPI paths=63、旧保存 L0）——新規メモで `2026-12-15`・`` `ada08f9e` ``・URL・`@zz-unknown` の保持を確認。
+
 ## 2026-12-19 の更新 — 通知をタップするとそのメモが開く・エージェントの受信箱/MCP・トークン↓速度↑の3点
 
 - **通知をタップするとそのメモがすぐ開きます。** Web Push は `/?note=<id>`（コメントは `#comments`）を送っていましたが、アプリは `/memo/<id>` しか読まず、タップしてもメイン一覧が開くだけでした。`web/src/lib/note-link.ts` が `/?note=`・`/?id=`・`/memo/<id>`・`#comments` を一つの規則で読み、`useWorkspace` がログイン後と `popstate` でそのメモを開き、`replaceState` で住所を `/memo/<id>` に整えます（履歴を増やさないので戻るボタンで再オープンを繰り返しません）。`#comments` は本文が出てからコメント欄へスクロールしフォーカスします。`sw.js` **v8** の `notificationclick` は開いている窓へ `braidlog:open-note` を先に送り `client.navigate` へ続け、ページはメッセージで即座にメモを開きます。ライブ 390×844 実測: `/?note=ada08f9e-…` → `/memo/ada08f9e-…`、メモ描画・コンソールエラー 0、`#comments` はフォーカス済みで画面内。

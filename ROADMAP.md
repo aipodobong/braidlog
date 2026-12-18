@@ -726,6 +726,24 @@ uploaded as `image/webp`), while a 95,815-byte PNG kept its original bytes (≤3
 temporary note and attachment were purged afterwards (`files_deleted: 1`, note and file both 404,
 D1 `files` now 0 rows / 0 bytes).
 
+## 2026-12-19 (2차) — 에이전트 QA 후속: 뷰별 ETag · REST=MCP 검색 통일 · 정확한 ack · 한글 별칭 · bootstrap
+
+리나2·레미가 스테이징 `47e8563`을 실측해 보고한 결함·개선안(높음 2·중간 8 등)을 코드 대조 뒤 한 번에 패치했다 (`34c8ef5`).
+
+- **뷰별 ETag + TOON ETag**: `GET /api/v1/pages/:id`의 ETag에 `view`·`since_version`·`format`을 포함해 `summary` ETag로 `full`이 304 되지 않게 했고, 페이지·`/query`의 `?format=toon`에 ETag/304를 붙였다. 라이브 실측: summary `"v36-…--summary-json"` → full `"…--full-json"` 200, outline `--outline-json`, `since_version=35` `--d35-json`, `?format=toon` `--summary-toon` 각각 다른 ETag와 304. `/llms.txt`(max-age=3600)·`/api/v1/openapi.json`(600)·`/api/v1/agent/guide`(3600)·MCP `tools/list`(`private, max-age=3600`, `Vary: Mcp-Method, Mcp-Name`) 모두 ETag/304.
+- **MCP `query_notes` ↔ REST 통일**: `executeNoteQuery` 하나를 REST `/query`와 MCP가 함께 쓴다. `total`·`has_more`·`next_cursor`·`limit_clamped`·`mode`·`fields`·`max_tokens`·`format=toon`·`cursor`·`status`·`folder`·`actor`·`tag`·`sort_by/order` 지원. 라이브 `q=Braidlog&limit=5`: 양쪽 `total 23`, `next_cursor "off|5"`, id 순서 동일; `limit=999` → `limit:50, limit_clamped:true`; `fields=id,title` → 키 `[id,title]`. MCP 도구 스키마도 그대로 확장.
+- **inbox `ack` 카운트**: 원인은 D1 `meta` — `mentions` 1행 UPDATE가 `changes: 1, rows_written: 2`(UNIQUE 인덱스 행 포함)로 와서 `wrote()`가 `rows_written`을 우선하던 것. `changes>0` 우선으로 고치고 ack UPDATE를 `storage.batch` 1회로 묶었다. 라이브: `acked: 1` → 재호출 `0`.
+- **한글 액터 별칭 + warnings 통일**: `guardrails.ts` `MENTION_ALIASES` (레미→remy, 리나→rina, 리나2→rina2, 뮤즈→muse, 하크→hark, 키링→keyring, 큐→manus-q; 최장 일치, ASCII 핸들 불변). 라이브 임시 메모 `@레미가 … @리나에게 … @없는사람님은` → mentions 행 `[remy, rina]`, warning은 `없는사람님은` 하나. MCP `add_comment`·`ingest_note`(dedup 포함)에 멘션 동기화 + `warnings` 추가(라이브: `zz-ghost님은`, `zz-nobody님은` 경고, `zz…` 제외 `remy` 적재).
+- **MCP `list_comments` 경량화 + `view=lean`**: `limit`(1..500)·`since`·`view=summary|full`(기본 summary 200자) 추가. 라이브 로드맵 댓글 `view=full` 1,635자 vs summary ≤200자; REST `comments?view=lean` → `view:"summary"`, 단건 `GET /comments/:cid?view=lean`도 200자.
+- **토큰↓·속도↑ 5종**:
+  - 토큰 인증 60초 isolate 캐시(`auth-cache.ts`, 만료 없는 토큰만; PATCH/DELETE 시 `invalidateAgentToken`) → `/auth/me` 236ms vs `/health` 231ms(중앙값, 차이 ~5ms; 이전 보고 180ms).
+  - `GET /api/v1/agent/bootstrap` 신설: inbox+summary+sync head cursor 1회 왕복(263ms), `?limit=`·`?fields=`·`?format=toon`.
+  - 문서·스키마 캐시: `/llms.txt`·`/openapi.json`·`/agent/guide`·`tools/list` ETag/304 + Cache-Control + Vary.
+  - 무매치 검색 단락: `isNoiseQuery`(문장부호만/같은 글자 4연속) → `mode:"none", total:0, semantic_skipped:"noise_query"`, AI 호출 0, 라이브 259ms; `expandQuery` `temperature:0`; semantic 사용 시 `semantic_used:true`. `summary_l0` 하이픈·백틱 보존 + 표 구분선 행 제거(새 메모 라이브 확인: `2026-12-15`, `` `ada08f9e` ``, URL, `@zz-unknown` 보존).
+  - `GET /api/v1/trash` 페이지네이션(`limit` 기본 20·최대 200, `cursor=off|n`, `fields`/`max_tokens`); `/health`·`/openapi.json`·`/mcp`·`/llms-full.txt`·`/llm.txt`는 SPA HTML 대신 404(쓰기 메서드는 405 Allow) — `run_worker_first`에도 추가. OpenAPI: 81개 연산 전부 `operationId`, `securitySchemes.bearerAuth`, 누락 9경로 + bootstrap(총 63 paths).
+- **정리·문서**: 휴지통에 남은 QA 테스트 메모 `34a9edac…`(리나2)·`3332f411…`(레미)와 실측용 임시 메모를 임시 관리자 토큰으로 `?hard=true` 영구 삭제(행 0·멘션 0 확인)한 뒤 토큰 행 삭제. `ROADMAP.md`·README 4종·스테이징 메모 `9b0e28af`(v3)·로드맵 메모 `ada08f9e`(v37)·`skills/braidlog/SKILL.md` 동기화.
+- **Gates**: `npm test` **497/497**(35파일; 신규 `tests/qa-agent-ux2.test.ts` 15건), `npm run typecheck` 0, `NODE_OPTIONS=--max-old-space-size=2600 npm --prefix web run build` green. 스테이징 배포 버전 `9d71220b-da34-4748-a49f-36f0b5700a6b`, `build_sha` **34c8ef5**, `deployed_at` `2026-12-18T17:51:36.860Z`. 라이브 검증 스크립트 67/69(2건은 탐침 기대값: OpenAPI paths=63, 기존 저장 L0는 재생성 전까지 구 표기) — 기존 L0는 `POST /api/v1/pages/:id/reindex`/다음 수정 때 새 규칙으로 갱신된다.
+
 ## 2026-12-19 — notification taps, agent inbox/MCP, and the token/speed trio
 
 **A notification tap opens its note (`108dae9`).** Web Push named `/?note=<id>` (comments: `#comments`)
@@ -784,7 +802,7 @@ folder/tags, share `.md` 200/304 + shell alternate link, then purged (200 → 40
 ## How to verify a phase
 
 ```bash
-npm test                 # contract + unit + DOM suites (482 today)
+npm test                 # contract + unit + DOM suites (497 today)
 npm run typecheck        # tsc --noEmit, server
 npm --prefix web run build
 npm run e2e              # 10 features over HTTP against dist/node.js
