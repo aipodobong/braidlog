@@ -28,6 +28,10 @@ export const FOLDER_TREE_STEP = 14;
 export const FOLDER_TREE_SLOT = 14;
 /** px the folder icon itself takes (`size-3.5`). */
 export const FOLDER_TREE_ICON = 14;
+/** px between the chevron slot (or the leaf spacer) and the label button (`gap-0.5`). */
+export const FOLDER_TREE_ROW_GAP = 2;
+/** px a leaf row reserves before its icon: there is no chevron to wait for, so it hugs the tick. */
+export const FOLDER_TREE_LEAF_SLOT = 4;
 /** The depth of the root row ("전체"); the first real folder level is one deeper. */
 export const FOLDER_TREE_ROOT_DEPTH = 0;
 /** The depth a top-level folder (`a`) is drawn at. */
@@ -54,6 +58,14 @@ export function folderRootIconInset(): number {
 /** How far a child's horizontal tick reaches (from the guide to its own chevron). */
 export function folderTickWidth(): number {
   return FOLDER_TREE_STEP - FOLDER_TREE_SLOT / 2;
+}
+
+/**
+ * Where a row's folder icon starts, measured from the row's left edge: after the chevron slot
+ * for a folder with children, and after the small leaf spacer for a folder without.
+ */
+export function folderIconInset(depth: number, hasChildren: boolean): number {
+  return folderRowInset(depth) + (hasChildren ? FOLDER_TREE_SLOT : FOLDER_TREE_LEAF_SLOT) + FOLDER_TREE_ROW_GAP;
 }
 
 /** One vertical hairline a row draws: the level it belongs to, and whether it is an elbow. */

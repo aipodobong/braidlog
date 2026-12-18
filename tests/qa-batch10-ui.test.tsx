@@ -27,11 +27,14 @@ import {
   folderChildAncestors,
   folderGuideInset,
   folderGuideSegments,
+  folderIconInset,
   folderRootIconInset,
   folderRowInset,
   folderTickWidth,
   FOLDER_TREE_ICON,
+  FOLDER_TREE_LEAF_SLOT,
   FOLDER_TREE_ROOT_DEPTH,
+  FOLDER_TREE_ROW_GAP,
   FOLDER_TREE_SLOT,
   FOLDER_TREE_STEP,
   FOLDER_TREE_TOP_LEVEL_DEPTH,
@@ -285,9 +288,21 @@ describe("2026-12-18 · the folder tree hangs off 전체 and its lines are visib
     }
     const sidebar = read("../web/src/components/Sidebar.tsx");
     expect(sidebar).toContain("h-5 w-3.5 shrink-0 items-center justify-center");
-    // The leaf rows keep the same 14px slot as a spacer so sibling icons stay in one column.
-    expect(sidebar).toContain('className="h-5 w-3.5 shrink-0" aria-hidden="true"');
     expect(sidebar).not.toContain("size-5 shrink-0 items-center justify-center");
+  });
+
+  it("pulls a leaf folder's icon right up to the tick instead of an empty 16px slot", () => {
+    // A folder with children waits for its chevron (14px); a leaf only leaves FOLDER_TREE_LEAF_SLOT
+    // plus the row gap (2px) — 6px between the tick's end and the folder icon.
+    const tickEnd = folderGuideInset(0) + folderTickWidth();
+    expect(tickEnd).toBe(folderRowInset(1));
+    expect(folderIconInset(1, true)).toBe(folderRowInset(1) + FOLDER_TREE_SLOT + FOLDER_TREE_ROW_GAP);
+    expect(folderIconInset(1, false)).toBe(folderRowInset(1) + FOLDER_TREE_LEAF_SLOT + FOLDER_TREE_ROW_GAP);
+    expect(folderIconInset(1, false) - tickEnd).toBeLessThanOrEqual(8);
+    expect(folderIconInset(1, false)).toBeLessThan(folderIconInset(1, true));
+    const sidebar = read("../web/src/components/Sidebar.tsx");
+    expect(sidebar).toContain("style={{ width: FOLDER_TREE_LEAF_SLOT }}");
+    expect(sidebar).not.toContain('className="h-5 w-3.5 shrink-0" aria-hidden="true"');
   });
 
   it("uses one font step up for the folder rows and their count badges", () => {

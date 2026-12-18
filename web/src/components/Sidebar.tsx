@@ -46,6 +46,7 @@ import {
   folderGuideInset,
   folderRootIconInset,
   folderTickWidth,
+  FOLDER_TREE_LEAF_SLOT,
   folderGuideSegments,
   folderChildAncestors,
   FOLDER_TREE_ROOT_DEPTH,
@@ -409,9 +410,9 @@ export function Sidebar({
                 <ChevronRight className={`size-3.5 transition-transform ${collapsed ? "" : "rotate-90"}`} />
               </button>
             ) : (
-              // No chevron to show, so no hidden button in the tab order — but the row keeps the
-              // same slot so a folder with children and its leaf siblings share one icon column.
-              <span className="h-5 w-3.5 shrink-0" aria-hidden="true" />
+              // No chevron and no hidden button in the tab order: a leaf row reserves only a
+              // small gap, so its icon sits right beside the tick instead of 16px away.
+              <span className="h-5 shrink-0" style={{ width: FOLDER_TREE_LEAF_SLOT }} aria-hidden="true" />
             )}
             <button
               type="button"
