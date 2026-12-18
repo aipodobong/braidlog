@@ -394,7 +394,10 @@ export default {
     // reached the app. Serve the built `index.html` here, before the worker-first routes run.
     const isSharePath = /^\/(?:en\/)?p\/shr_[A-Za-z0-9]+\/?$/.test(url.pathname);
     if (isSharePath && env.ASSETS && (request.method === "GET" || request.method === "HEAD")) {
-      const shell = await env.ASSETS.fetch(new Request(new URL("/index.html", url).toString(), request));
+      // `/index.html` answers a 307 redirect to `/` under the assets binding's html handling, so
+      // the shell is read from `/` itself (otherwise `shell.ok` is false and the SPA fallback below
+      // serves the page without the alternate link).
+      const shell = await env.ASSETS.fetch(new Request(new URL("/", url).toString(), request));
       if (shell.ok) {
         // The page announces its Markdown twin (`<share-url>.md`) to readers and crawlers.
         let body: BodyInit | null = shell.body;
