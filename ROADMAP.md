@@ -669,7 +669,18 @@ instead of embedding `data:` URIs.
 checks 31 and 89 updated for the fallback and the new compressor), `npm run typecheck` clean,
 `npm --prefix web run build` green. Migration `0014_file_blobs.sql` applied to the APAC staging D1
 `supernote-v2-staging-apac` (`0a5781da`) together with the previously unapplied additive `0013`.
-Live verification against `braidlog-staging` recorded in the handoff report.
+Deployed to `braidlog-staging` as version `2bd779df-cb95-4d9d-9abb-138bf52c425d`, `build_sha`
+**2bd1e96**, `deployed_at` `2026-12-18T13:30:54.120Z`; `/api/v1/health` answers
+`blob_enabled: true`. Live checks on the deployed worker: a 6,939-byte PNG upload answered **201**
+(`/api/v1/files/b7a48bf6-…-braidlog-test-photo.png`), the URL answered **200** with the same
+SHA-256, `Content-Type: image/png` and `Cache-Control: immutable`; a 1,572,865-byte PNG →
+**413 ERR|payload_too_large**; `text/plain` → **415 ERR|unsupported_media_type**; missing key →
+**404 ERR|file_not_found**. In Chromium at 390×844 the note rendered the photo (`naturalWidth`
+1000, 356×250 px, 0 console errors; `downloads/braidlog-d1-photo-390x844.png`). The composer file
+picker turned a 10,664,719-byte PNG into a 416,694-byte WebP (1600 px cap, q0.82, **96.1 %** smaller,
+uploaded as `image/webp`), while a 95,815-byte PNG kept its original bytes (≤300 KB skip). The
+temporary note and attachment were purged afterwards (`files_deleted: 1`, note and file both 404,
+D1 `files` now 0 rows / 0 bytes).
 
 ---
 
