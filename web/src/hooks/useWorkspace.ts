@@ -30,6 +30,7 @@ import { actorKind } from "../lib/actor";
 import { getDraftText, setDraftText } from "../lib/draft-store";
 import { clearAvatarMap, loadAvatars } from "../lib/avatars";
 import { avatarActorList } from "../lib/avatar-actors";
+import { notePath, noteTargetFromLocation, noteTargetFromUrl, type NoteLinkTarget } from "../lib/note-link";
 import { headingsOf, previewSummary, readInviteToken, stripWikiMarks, tagsOf } from "../lib/note-utils";
 import { useNoteCache } from "./useNoteCache";
 import { listCacheKey, useListCache } from "./useListCache";
@@ -273,6 +274,10 @@ export function useWorkspace() {
   const commentsFadeRef = useRef<HTMLDivElement | null>(null);
   const commentsInstantRef = useRef(true);
   const commentsFadedRef = useRef(false);
+  // A comment notification lands with `#comments`: the section only exists once the note body
+  // is on screen, so the request waits here until then and scrolls/focuses it once.
+  const pendingCommentsScrollRef = useRef(false);
+  const [commentsScrollTick, setCommentsScrollTick] = useState(0);
 
   // Outline resizer on desktop
   const [outlineWidth, setOutlineWidth] = useState<number>(() => Number(localStorage.getItem("sn2.outlineW")) || 240);
@@ -1047,6 +1052,7 @@ export function useWorkspace() {
     cache.clear();
     listCache.clear();
     clearAvatarMap();
+    pendingCommentsScrollRef.current = false;
     openNoteIdRef.current = null;
     detailReqRef.current += 1;
     listReqRef.current += 1;
@@ -1826,6 +1832,24 @@ export function useWorkspace() {
     };
   }, [selectedId, items.length]);
 
+  /**
+   * Open one note named by an outside link (`/?note=<id>`, `/?id=<id>`, `/memo/<id>`).
+   *
+   * A query link is rewritten to the canonical `/memo/<id>` before the note opens (a history
+   * replace, not a push), so Back cannot land on the query address again and re-open the note.
+   */
+  const openNoteTarget = (target: NoteLinkTarget, replaceAddress: boolean) => {
+    const path = `/memo/${encodeURIComponent(target.id)}`;
+    if (replaceAddress && window.location.pathname !== path) {
+      window.history.replaceState(
+        { ...(window.history.state ?? {}), memoId: target.id },
+        "",
+        `${path}${target.comments ? "#comments" : ""}`,
+      );
+    }
+    return openDetail(target.id, { comments: target.comments });
+  };
+
   useEffect(() => {
     const onPopState = async () => {
       // Browser back with a document open closes the document, not the note underneath it.
@@ -1833,12 +1857,13 @@ export function useWorkspace() {
         setDocPreview(null);
         return;
       }
-      const m = window.location.pathname.match(/^\/memo\/([^/]+)$/);
-      if (m) {
-        const id = decodeURIComponent(m[1]);
-        // Back/forward lands on the same 0ms path as a tap: cache and list row first.
-        await openDetail(id);
+      const target = noteTargetFromLocation(window.location);
+      if (target) {
+        // Back/forward lands on the same 0ms path as a tap: cache and list row first. A history
+        // entry that still carries the query form is rewritten to `/memo/<id>` first.
+        await openNoteTarget(target, true);
       } else {
+        pendingCommentsScrollRef.current = false;
         openNoteIdRef.current = null;
         setSelectedId(null);
         setDetail(null);
@@ -1847,11 +1872,55 @@ export function useWorkspace() {
         setDetailError(null);
       }
     };
+    // The service worker's `notificationclick` also posts the target to an already-open window.
+    // A mobile PWA may ignore or delay `client.navigate`, so the note opens straight from here.
+    const onServiceWorkerMessage = (event: MessageEvent) => {
+      if (!token) return;
+      const data = event.data as { type?: unknown; url?: unknown } | null;
+      if (!data || data.type !== "braidlog:open-note" || typeof data.url !== "string") return;
+      const target = noteTargetFromUrl(data.url, window.location.origin, true);
+      if (!target) return;
+      // The window is already open: openDetail adds `/memo/<id>` itself, so Back returns to
+      // whatever was on screen before the notification was tapped.
+      void openNoteTarget(target, false);
+    };
     window.addEventListener("popstate", onPopState);
-    if (token) void onPopState();
-    return () => window.removeEventListener("popstate", onPopState);
+    const sw = typeof navigator !== "undefined" && "serviceWorker" in navigator ? navigator.serviceWorker : null;
+    sw?.addEventListener("message", onServiceWorkerMessage);
+    if (token) {
+      // A link that landed from a notification (or a bookmark) opens its note as soon as the
+      // credential exists, including right after signing in on the same address.
+      const initial = noteTargetFromLocation(window.location);
+      if (initial) void openNoteTarget(initial, true);
+      else void onPopState();
+    }
+    return () => {
+      window.removeEventListener("popstate", onPopState);
+      sw?.removeEventListener("message", onServiceWorkerMessage);
+    };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [token]);
+
+  // A `#comments` link (a comment notification) asks for the discussion under the note. The
+  // section mounts with the note, so the scroll and focus wait until the body is on screen.
+  useEffect(() => {
+    if (!pendingCommentsScrollRef.current) return;
+    if (!selectedId || !detail || detail.id !== selectedId || detailBodyPending) return;
+    const section = typeof document !== "undefined" ? document.getElementById("comments") : null;
+    if (!section) return;
+    pendingCommentsScrollRef.current = false;
+    const reveal = () => {
+      if (typeof section.scrollIntoView === "function") {
+        section.scrollIntoView({ block: "start", behavior: "auto" });
+      }
+      if (typeof section.focus === "function") section.focus({ preventScroll: true });
+    };
+    const raf = typeof requestAnimationFrame === "function" ? requestAnimationFrame(reveal) : null;
+    if (raf === null) reveal();
+    return () => {
+      if (raf !== null) cancelAnimationFrame(raf);
+    };
+  }, [commentsScrollTick, selectedId, detail, detailBodyPending, commentsLoading, comments.length]);
 
   // Editing straight from the list: open the note, then flip the editor on with its content
   // already in the draft (the detail arrives after the click, so this runs on the loaded note).
@@ -1873,12 +1942,20 @@ export function useWorkspace() {
     void openDetail(id);
   };
 
-  const openDetail = async (id: string) => {
+  const openDetail = async (id: string, options: { comments?: boolean } = {}) => {
     if (mainRef.current && !selectedId) {
       sessionStorage.setItem("sn2.scrollTop", String(Math.round(mainRef.current.scrollTop)));
     }
     if (window.location.pathname !== `/memo/${encodeURIComponent(id)}`) {
-      window.history.pushState({ memoId: id }, "", `/memo/${encodeURIComponent(id)}`);
+      window.history.pushState({ memoId: id }, "", notePath(id));
+    }
+    // A `#comments` link wants the discussion. A fresh note without one drops a request left
+    // over from an earlier link, so it can never scroll a note it was not meant for.
+    if (options.comments) {
+      pendingCommentsScrollRef.current = true;
+      setCommentsScrollTick((n) => n + 1);
+    } else if (openNoteIdRef.current !== id) {
+      pendingCommentsScrollRef.current = false;
     }
     // A deep link can land here twice in the same frame (route effect + first list paint). One
     // read within a quarter second is the same read; a deliberate re-open after a save is not.
@@ -2060,6 +2137,7 @@ export function useWorkspace() {
    */
   const clearDetailSurfaces = () => {
     detailReqRef.current++;
+    pendingCommentsScrollRef.current = false;
     openNoteIdRef.current = null;
     setEditorFull(false);
     setEditing(false);

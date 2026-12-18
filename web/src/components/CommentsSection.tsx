@@ -160,7 +160,12 @@ export function CommentsSection({
   };
 
   return (
-                <section className="mt-6 border-t pt-4" style={{ borderColor: "var(--border)" }}>
+                <section
+                  id="comments"
+                  tabIndex={-1}
+                  className="mt-6 border-t pt-4 outline-none"
+                  style={{ borderColor: "var(--border)" }}
+                >
                   <div className="mb-2 flex items-center gap-1.5 text-xs font-bold" style={{ color: "var(--muted)" }}>
                     <MessageSquare className="size-3.5" />
                     {t("comments.title")} · {commentsLoading && comments.length === 0 ? "…" : comments.length}

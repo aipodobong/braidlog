@@ -16,8 +16,12 @@
  * cache-first hit here is the same answer the browser would have used anyway; the version is
  * bumped with the deploy so this worker's caches are replaced in one activation, and the shell
  * now pre-caches `/index.html` too (a link straight to that URL used to need the network).
+ *
+ * v8: `notificationclick` also posts the target note to the open window (`braidlog:open-note`).
+ * `client.navigate` is ignored or slow in some mobile PWAs, so the page opens the note itself and
+ * cleans the address to `/memo/<id>`; the navigate stays as the fallback when the message is lost.
  */
-const VERSION = "v7";
+const VERSION = "v8";
 const SHELL_CACHE = `braidlog-shell-${VERSION}`;
 const RUNTIME_CACHE = `braidlog-runtime-${VERSION}`;
 const SHELL_URLS = ["/", "/index.html", "/manifest.webmanifest"];
@@ -209,8 +213,15 @@ self.addEventListener("notificationclick", (event) => {
         }
         if (!sameOrigin) continue;
         await client.focus();
+        // Tell the open page directly: a mobile PWA may ignore or delay `navigate`, and the page
+        // opens the note in place (then cleans its own address to `/memo/<id>`).
+        try {
+          client.postMessage({ type: "braidlog:open-note", url: target });
+        } catch {
+          // The window went away between matchAll and the message; navigate/openWindow below decide.
+        }
         // `navigate` exists on a WindowClient; a service worker cannot add history, so the app
-        // reads the query it lands with.
+        // reads the query it lands with (and a page that missed the message still opens the note).
         if (typeof client.navigate === "function") await client.navigate(target).catch(() => undefined);
         return;
       }
