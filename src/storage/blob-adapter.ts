@@ -14,6 +14,18 @@ export interface BlobAdapter {
   put(key: string, data: ArrayBuffer, contentType: string): Promise<void>;
   get(key: string): Promise<BlobObject | null>;
   delete(key: string): Promise<void>;
+  /** Per-file ceiling this store enforces (bytes); absent = the global 10 MB upload cap. */
+  readonly maxFileBytes?: number;
+  /** True when this store accepts photos only (the D1 fallback is for images). */
+  readonly imagesOnly?: boolean;
+}
+
+/** A store-side quota refusal the upload route turns into 413 (file) or 507 (total). */
+export class BlobLimitError extends Error {
+  constructor(readonly code: "payload_too_large" | "storage_limit_exceeded") {
+    super(code);
+    this.name = "BlobLimitError";
+  }
 }
 
 /** The slice of the Cloudflare R2Bucket API this adapter needs. */

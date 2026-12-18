@@ -93,7 +93,7 @@ curl -s -X POST 'https://braidlog-demo.aipodobong.workers.dev/api/v1/ingest' -H 
 - **표의 모양은 읽는 사람 것입니다.** 머리행의 모든 열 경계와 행의 아래 경계가 끌기 손잡이입니다 — `PointerEvent` 하나로 마우스·펜·엄지가 똑같이 동작합니다. 끌어서 열을 넓히거나 좁히고, 행 경계를 끌어 행을 키우고, 더블클릭(또는 손잡이에 초점을 두고 ← → / ↑ ↓)으로 그 경계를 되돌립니다. 처음 끌기 전에는 표가 글쓴이가 쓴 그대로입니다.
 - **메모 단위·표 단위로 기억합니다.** 너비와 높이는 `localStorage`(`sn2.tableSizes`, 메모 id와 표 순번이 열쇠)에 남아서, 새로고침하거나 내일 다시 열어도 같은 표가 나옵니다. 되돌린 경계는 항목에서 빠지고, 크기를 만진 적 없는 표는 아무것도 남기지 않습니다.
 - **셀이 이미 약속한 것은 그대로입니다.** `word-break: keep-all`, 첫 열 6.5rem 최소 너비, 셀 안 `<br>` 처리, 가로 상자만 두는 규칙이 그대로이고, 클램프(56px, 첫 열 104px) 덕분에 어떤 끌기도 한글 단어를 못 읽게 만들 수 없습니다.
-- **첨부는 여전히 R2를 기다립니다.** `POST /api/v1/files`가 `501 ERR|blob_not_configured`를 돌려주고 `/api/v1/health`의 `blob_enabled`가 `false`인 이유는 계정에 R2 구독이 없기 때문입니다: `wrangler r2 bucket create`는 `code: 10042`로 실패하고, R2 활성화는 대시보드 체크아웃(약관 동의 + 결제수단 등록, 무료 한도 포함)이라 CLI로는 할 수 없습니다. 그동안 댓글 사진은 `data:` URI로 들어갑니다.
+- **R2가 없어도 첨부는 D1 폴백으로.** R2 활성화는 여전히 대시보드 체크아웃이 필요하지만(`wrangler r2 bucket create` → `code: 10042`), 이제 `BUCKET`이 없으면 `POST /api/v1/files`가 D1 `files` 테이블에 사진을 저장합니다(`blob_enabled: true`): `image/*`만, 파일당 1.5 MiB(`413 ERR|payload_too_large`)·전체 1 GiB(`507 ERR|storage_limit_exceeded`), 그 밖은 `415 ERR|unsupported_media_type`. 나중에 R2를 바인딩하면 자동으로 R2가 우선합니다. 모든 업로드 경로(에디터 드롭/붙여넣기/파일 선택, 리치 클립, 댓글 Ctrl+V)는 올리기 전에 긴 변 1600px로 줄여 WebP 품질 0.82로 다시 인코딩합니다(이미 300KB 이하인 이미지, GIF/SVG/AVIF, 비이미지는 그대로).
 
 게이트: `npm test` **425/425**, `npm run e2e` **10/10**, `npm run perf:gate` **6/6**(조회 p95 2ms, 쓰기 p95 4ms, 첫 JS+CSS 605KB 예산에 573KB), `tsc`와 웹 빌드 깨끗함. 배포된 워커 실측: 1280×800에서 셋째 열 **223 → 293px**, 셋째 행 **33 → 67px**이었고 새로고침 뒤에도 그대로였으며, 더블클릭에 열이 **223px**로 돌아왔습니다. 390×844에서는 실제 터치 끌기로 둘째 열이 **94 → 140px**이 되었습니다. 스테이징 `build_sha` **cc197da**.
 
@@ -102,7 +102,7 @@ curl -s -X POST 'https://braidlog-demo.aipodobong.workers.dev/api/v1/ingest' -H 
 - **표에 자기 스크롤 상자가 없어졌습니다.** 배치9-D는 긴 머리행을 붙여 두려고 상자를 `max-h-[70vh]`로 묶었는데, 한 페이지에 스크롤바가 둘이 되니 함정이었습니다 — 포인터가 표 위에 있으면 페이지가 멈췄습니다. 이제 페이지가 표를 스크롤하고, 가로 상자만 남깁니다. 넓은 표가 놓인 칸을 넓히면 안 되니까요. 발행한 글의 CSS도 같은 규칙입니다.
 - **셀 안에서 단어가 갈라지지 않습니다.** 모든 `th`/`td`에 `word-break: keep-all`을 넣어 네트워/크, 현관 감/지가 사라졌고, 첫 열에는 6.5rem 최소 너비를 두었으며, `overflow-wrap: break-word` 덕분에 긴 URL은 여전히 줄바꿈됩니다. 셀 안의 `<br>`, `<br/>`, `<br />`는 앱과 발행 글 모두에서 진짜 줄바꿈이 되고, 다른 태그는 글자로 남습니다.
 - **호스트가 막아서 깨진 사진.** muse.ai는 `Cross-Origin-Resource-Policy: same-origin`을 보냅니다. 브라우저는 `200 image/jpeg`를 받고도 버려서 사진이 깨진 아이콘으로 보였습니다. 이제 외부 `http(s)` 그림은 클립 흐름이 쓰던 같은 출처 프록시(`GET /api/v1/proxy/image`)로 불러옵니다. 라이트박스도 같은 주소를 쓰고, 그 호스트는 읽는 사람의 주소를 알지 못하며, 발행한 글도 같은 길로 갑니다.
-- **댓글에서 Ctrl+V.** 댓글 입력창에는 붙여넣기 처리가 없었습니다. 이제 붙여넣은 화면 캡처가 사진 버튼과 같은 칩이 됩니다 — 댓글 본문 안의 `data:` URI라서 R2가 없어도 됩니다 — 그리고 보내기 전에 댓글 글자와 사진을 서버의 바이트 한도와 견주어, 두 번째 사진은 `comment_too_large` 오류 대신 화면에서 바로 알려 줍니다.
+- **댓글에서 Ctrl+V.** 댓글 입력창에는 붙여넣기 처리가 없었습니다. 이제 붙여넣은 화면 캡처가 사진 버튼과 같은 칩이 됩니다 — WebP로 압축해 `/api/v1/files`로 업로드합니다 — 그리고 보내기 전에 댓글 글자와 사진을 서버의 바이트 한도와 견주어, 두 번째 사진은 `comment_too_large` 오류 대신 화면에서 바로 알려 줍니다.
 - **폴더 위치가 보이는 트리.** 트리 전체가 한 가지 치수(`web/src/lib/folder-tree.ts`)를 씁니다: 한 단계에 18px, 부모 화살표 중심에 세로 실선, 행으로 들어가는 가로 눈금, 가지가 끝나는 곳에는 ㄴ자 꺾임. `전체`도 폴더들과 같은 들여쓰기·화살표 자리를 써서(예전에는 3px 왼쪽에 있었습니다) 아이콘이 한 줄로 서고, 행을 골라도 1px 밀리지 않습니다.
 
 게이트: `npm test` **409/409**, `npm run e2e` **10/10**, `npm run perf:gate` **6/6**(조회 p95 2ms, 쓰기 p95 4ms, 첫 JS+CSS 605KB 예산에 566KB), `tsc`와 웹 빌드 깨끗함. 배포된 워커를 390×844로 열어 문제를 제보한 그 메모에서 확인했습니다 — 표 상자 5개 모두 세로 스크롤 없음, `word-break: keep-all`, 첫 열 104px, muse.ai 구성도가 프록시를 거쳐 1152×864로 표시됨.
@@ -325,7 +325,7 @@ Braidlog에서는 이 전체가 SQLite 워크스페이스 하나이고, 흐름�
 - **수정 전 스냅샷.** `PUT`과 `PATCH`는 이전 내용을 그 버전과 함께 `memo_snapshots`에 남깁니다. 몇 번 더 고친 뒤에도 잘못된 편집을 되돌릴 수 있습니다.
 - **삭제는 기본이 소프트 삭제.** `DELETE /api/v1/pages/:id`는 휴지통으로 보냅니다. `?hard=true`는 admin만 가능하고, `POST /api/v1/pages/:id/restore`로 복원합니다.
 - **낙관적 잠금과 실제 UI 안내.** 쓰기는 `expected_version`을 보냅니다. 오래된 버전이면 `409 ERR|version_conflict`가 돌아오고, 웹 UI는 저장된 척하지 않고 해당 언어로 충돌 배너를 띄웁니다.
-- **같은 인증 뒤의 첨부.** `POST /api/v1/files`는 파일당 최대 10 MB를 R2(`BUCKET`) 또는 `DATA_DIR/uploads`에 넣습니다. 작성창의 클립 버튼이 업로드하고 마크다운 링크까지 넣어 줍니다. 블롭 백엔드가 없으면 모호하게 실패하지 않고 `501 ERR|blob_not_configured`로 답합니다.
+- **같은 인증 뒤의 첨부.** `POST /api/v1/files`는 파일당 최대 10 MB를 R2(`BUCKET`), Node의 `DATA_DIR/uploads`, 또는 D1 `files` 사진 폴백(image/*만 1.5 MiB, 전체 1 GiB)에 넣습니다. 작성창의 클립 버튼이 업로드하고 마크다운 링크까지 넣어 줍니다.
 - **손으로 관리하지 않는 그래프.** 모든 쓰기에서 `[[위키링크]]`를 다시 추출하고, 중복 엣지를 합치고, 사라진 링크의 엣지를 지웁니다. `GET /api/v1/graph/:id?as_of=`로 그 시점의 그래프를 읽습니다.
 - **사람과 에이전트 초대.** `HUMAN ⌄` 메뉴에서 권한을 골라 토큰을 발급하고, 사람에게는 `/#invite=<토큰>` 링크를, 에이전트에게는 그대로 붙여넣을 온보딩 프롬프트를 건넵니다. 권한 관리 패널에서 목록을 보고 권한을 바꾸고 폐기합니다. 토큰 원문은 한 번만 보이고 서버에는 SHA-256 해시만 남습니다.
 - **휴지통 · 버전 이력 · 댓글.** 지운 메모는 복원하거나 관리자가 완전 삭제할 때까지 휴지통에 남습니다. 노트 도구 모음에서 버전 이력을 열어 미리 보고 한 번에 되돌리며, 댓글로 대화를 남겨 본문을 건드리지 않습니다.
@@ -470,7 +470,7 @@ Braidlog가 일부러 하지 않는 것:
 
 | 엔드포인트 | 인증 | 동작 |
 | --- | --- | --- |
-| `POST /api/v1/files` | `write` 토큰 | `multipart/form-data`의 `file` 필드, 최대 10 MB. `{ ok, key, url, filename, content_type, size }` 반환. 데모에서는 `403 ERR\|demo_read_only`, 블롭 백엔드가 없으면 `501 ERR\|blob_not_configured`. |
+| `POST /api/v1/files` | `write` 토큰 | `multipart/form-data`의 `file` 필드, R2에서 최대 10 MB(D1 폴백은 image/* 1.5 MiB, 전체 1 GiB 초과 시 `507 ERR\|storage_limit_exceeded`, 비이미지는 `415 ERR\|unsupported_media_type`). `{ ok, key, url, filename, content_type, size }` 반환. 데모에서는 `403 ERR\|demo_read_only`. |
 | `GET /api/v1/files/:key` | 공개 | 불변 캐시 헤더와 함께 바이트를 제공. 이미지/PDF는 `inline`, 나머지는 `attachment` + `nosniff`. |
 
 ```bash

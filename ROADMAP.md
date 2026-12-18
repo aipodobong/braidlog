@@ -647,14 +647,29 @@ so the fixed cost is the schema check plus one D1 round trip.
 version `421c4161-ec2e-4aa1-bbb7-9644eda03a07`, `build_sha` **984e56a**,
 `deployed_at` `2026-12-18T02:54:53.981Z`.
 
-**Still open — attachments.** `POST /api/v1/files` answers `501 ERR|blob_not_configured` and
-`/api/v1/health` reports `blob_enabled: false`: the binding is wired (`env.BUCKET` → `R2BlobAdapter`)
-but the Cloudflare account has no R2 subscription. `wrangler r2 bucket list` and
-`wrangler r2 bucket create` both fail with `code: 10042` ("Please enable R2 through the Cloudflare
-Dashboard"), and activation is a dashboard checkout — terms plus a payment method, the free 10 GB
-tier included — that the API cannot perform. The step that follows a human's approval is one line in
-`wrangler.staging.jsonc` (`r2_buckets: [{ binding: "BUCKET", bucket_name: "braidlog-staging-attachments" }]`)
-plus an upload → read → delete run against the deployed worker.
+**Attachments without R2 — D1 photo fallback (2026-12-18).** R2 activation is still a dashboard
+checkout (`code: 10042`), so attachments now fall back to D1 instead of answering 501:
+`D1BlobAdapter` (`src/storage/d1-blob-adapter.ts`) stores one row per file in the `files` table
+(`migrations/0014_file_blobs.sql`, also ensured lazily per isolate) and works over any
+`StorageAdapter`. `createAppContext` constructs it only when no `deps.blob` is supplied, so an R2
+`BUCKET` binding still takes precedence and Node keeps its local `DATA_DIR/uploads` adapter.
+Server guards: `image/*` only (`415 ERR|unsupported_media_type`), 1.5 MiB per file
+(`413 ERR|payload_too_large`) and 1 GiB in total (`507 ERR|storage_limit_exceeded`, usage read from
+`SUM(size)` inside the adapter); `SAFE_KEY` and `INLINE_MIME` serving rules are unchanged.
+`/api/v1/health` now reports `blob_enabled: true` either way.
+
+Client compression (`web/src/lib/image-compress*.ts`): every upload path — editor drop, paste,
+file picker, rich clip and the comment Ctrl+V chip — resizes images to a 1600 px long edge and
+re-encodes as WebP at quality 0.82 (was 2048 px / 0.92), retrying at 1280/0.72 and 1024/0.65 when
+the first pass is still above 900 KB. Images already ≤300 KB, GIF/SVG, AVIF and non-images keep
+their original bytes. Comment photos now upload to `/api/v1/files` and reference the returned URL
+instead of embedding `data:` URIs.
+
+**Gates.** `npm test` **457/457** (32 files; +5 new in `tests/d1-file-fallback.test.ts`; contract
+checks 31 and 89 updated for the fallback and the new compressor), `npm run typecheck` clean,
+`npm --prefix web run build` green. Migration `0014_file_blobs.sql` applied to the APAC staging D1
+`supernote-v2-staging-apac` (`0a5781da`) together with the previously unapplied additive `0013`.
+Live verification against `braidlog-staging` recorded in the handoff report.
 
 ---
 

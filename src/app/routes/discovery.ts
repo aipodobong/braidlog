@@ -20,7 +20,7 @@ export function registerDiscoveryRoutes(app: App): void {
       "- Wikilink graph: [[Title]] mentions auto-sync `wikilink` edges (read GET /api/v1/graph/<id>)",
       "- Ingest: POST /api/v1/ingest (Bearer write token; identity is token-derived)",
       "- Lint: POST /api/v1/lint ({content}) → `warnings` for an unclosed code fence, a table row whose cell count disagrees with its header, and a [[wikilink]] no note answers to (writes nothing; the same `warnings` ride beside a successful `POST /ingest` and `PUT /pages/<id>` and never refuse one)",
-      "- Attachments: POST /api/v1/files (multipart `file`), GET /api/v1/files/<key> — `501 ERR|blob_not_configured` (and `blob_enabled:false` on /health) until an R2 bucket is bound to `BUCKET`; a table's reader-set column/row sizes stay in the browser, the server stores no shape",
+      "- Attachments: POST /api/v1/files (multipart `file`), GET /api/v1/files/<key> — R2 (`BUCKET`) when bound, otherwise a D1 `files` fallback for photos: image/* only, 1.5 MiB per file (413 ERR|payload_too_large) and 1 GiB total (507 ERR|storage_limit_exceeded); `blob_enabled` on /health reports either store", 
       "- Telemetry: GET /api/v1/agent/stats",
       "- Who am I: GET /api/v1/auth/me (agent_id, role)",
       "- Tokens (admin): GET/POST /api/v1/tokens, PATCH/DELETE /api/v1/tokens/<id>; `bl_` token shown once",
@@ -299,8 +299,8 @@ export function registerDiscoveryRoutes(app: App): void {
       "/api/v1/lint": { post: { summary: "Check a Markdown draft without storing it: `{ content }` → `{ warnings, counts }` (read+; stores nothing)", responses: { "200": { description: "Warnings" }, "400": { description: "ERR|empty_content" }, "401": { description: "Unauthorized" } } } },
       "/api/v1/files": {
         post: {
-          summary: "Upload attachment (multipart field `file`, max 10 MB) — write token required",
-          responses: { "201": { description: "Created" }, "403": { description: "Read-only token or read-only demo" }, "501": { description: "Blob storage not configured" } },
+          summary: "Upload attachment (multipart field `file`; max 10 MB on R2, image/* up to 1.5 MiB on the D1 fallback) — write token required",
+          responses: { "201": { description: "Created" }, "403": { description: "Read-only token or read-only demo" }, "413": { description: "Payload too large" }, "415": { description: "D1 fallback accepts image/* only" }, "501": { description: "Blob storage not configured" }, "507": { description: "D1 fallback storage limit exceeded" } },
         },
       },
       "/api/v1/files/{key}": {

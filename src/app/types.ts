@@ -30,6 +30,11 @@ export interface AppDeps {
    */
   ensureHumanSchema?: () => Promise<void>;
   /**
+   * Create the D1 attachment fallback table (`migrations/0014_file_blobs.sql`) once per isolate,
+   * used when no R2 `blob` adapter is supplied.
+   */
+  ensureFilesSchema?: () => Promise<void>;
+  /**
    * Create the public-blog tables once for the deployment (`migrations/0011_public_blog.sql`).
    * The Worker memoises this per isolate; without it every `/blog` request re-ran fifteen
    * `CREATE TABLE IF NOT EXISTS` statements (E1).

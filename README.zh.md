@@ -93,7 +93,7 @@ curl -s -X POST 'https://braidlog-demo.aipodobong.workers.dev/api/v1/ingest' -H 
 - **表格的形状属于读者。** 表头里每条列边界、每行下边界都是拖动手柄 —— 只有一条 `PointerEvent` 路径，鼠标、触控笔和手指表现一致。拖动可以加宽或收窄一列，拖动行边界可以把行拉高，双击（或让手柄获得焦点后按 ← → / ↑ ↓）把那条边界还原。第一次拖动之前，表格就是作者写的样子。
 - **按笔记、按表格记住。** 宽度和高度存在 `localStorage`（`sn2.tableSizes`，以笔记 id 与表格序号为键），所以刷新或明天再打开都是同一张表。还原的边界会从条目里去掉，从未调整过的表格什么也不留。
 - **单元格此前的承诺不变。** `word-break: keep-all`、首列 6.5rem 的下限、单元格内 `<br>` 的处理、只横向滚动的框，规则都没变；夹取范围（56px，首列 104px）保证任何拖动都不会让韩文单词读不出来。
-- **附件仍然在等 R2。** `POST /api/v1/files` 返回 `501 ERR|blob_not_configured`，`/api/v1/health` 的 `blob_enabled` 为 `false`，原因是账号没有 R2 订阅：`wrangler r2 bucket create` 以 `code: 10042` 失败，而 R2 的启用只能在控制台结账（同意条款并登记支付方式，免费额度也一样）完成，CLI 做不到。期间评论照片仍以 `data:` URI 保存。
+- **没有 R2 时附件走 D1 回退。** R2 的启用仍需控制台结账（`wrangler r2 bucket create` → `code: 10042`），但现在未绑定 `BUCKET` 时 `POST /api/v1/files` 会把照片存入 D1 的 `files` 表（`blob_enabled: true`）：仅限 `image/*`，单文件 1.5 MiB（`413 ERR|payload_too_large`）、总计 1 GiB（`507 ERR|storage_limit_exceeded`），其他类型返回 `415 ERR|unsupported_media_type`。之后绑定 R2 会自动优先使用 R2。所有上传路径（编辑器拖放/粘贴/选文件、富文本剪贴、评论 Ctrl+V）都会先缩放到长边 1600px 并以 WebP 质量 0.82 重新编码（300KB 以下的图片、GIF/SVG/AVIF 和非图片保持原样）。
 
 门禁：`npm test` **425/425**，`npm run e2e` **10/10**，`npm run perf:gate` **6/6**（查询 p95 2ms、写入 p95 4ms、首屏 JS+CSS 在 605KB 预算内为 573KB），`tsc` 与 Web 构建干净。在已部署的 Worker 上实测：1280×800 下第三列 **223 → 293px**、第三行 **33 → 67px**，刷新后仍在，双击后该列回到 **223px**；390×844 下用真实触摸拖动，第二列 **94 → 140px**。暂存 `build_sha` **cc197da**。
 
@@ -102,7 +102,7 @@ curl -s -X POST 'https://braidlog-demo.aipodobong.workers.dev/api/v1/ingest' -H 
 - **表格不再拥有自己的滚动框。** 批次 9-D 为了把长表头粘住，把容器限高为 `max-h-[70vh]`；可一个页面出现两条滚动条是个陷阱 —— 鼠标停在表格上时页面就不动了。现在由页面滚动表格，只留下横向的框，因为宽表不能把它所在的那一列撑宽。发布文章的 CSS 也是同一条规则。
 - **单元格里的词不再被切断。** 每个 `th`/`td` 都加了 `word-break: keep-all`，네트워/크、현관 감/지 这类断词消失了；第一列有 6.5rem 的最小宽度，`overflow-wrap: break-word` 让单独的 URL 仍能换行。单元格里的 `<br>`、`<br/>`、`<br />` 在应用和发布文章里都是真正的换行，其他标签仍然是文字。
 - **被对方服务器挡住而显示不出来的图片。** muse.ai 返回 `Cross-Origin-Resource-Policy: same-origin`，浏览器拿到 `200 image/jpeg` 又丢掉，笔记里只剩一个碎图标。现在外部 `http(s)` 图片走剪贴流程已经在用的同源代理（`GET /api/v1/proxy/image`）；大图预览用同一个地址，对方服务器不会知道读者的地址，发布文章也走同一条路。
-- **在评论里按 Ctrl+V。** 评论框原本没有粘贴处理。现在粘贴的截图会变成和相机按钮一样的照片贴片 —— 评论正文里的 `data:` URI，所以没有 R2 也能用 —— 发送前会把评论的文字和照片与服务器的字节上限比对，第二张照片会当场提示，而不是返回 `comment_too_large`。
+- **在评论里按 Ctrl+V。** 评论框原本没有粘贴处理。现在粘贴的截图会变成和相机按钮一样的照片贴片 —— 压缩为 WebP 并上传到 `/api/v1/files` —— 发送前会把评论的文字和照片与服务器的字节上限比对，第二张照片会当场提示，而不是返回 `comment_too_large`。
 - **能看出文件夹位置的树。** 整棵树共用一套尺寸（`web/src/lib/folder-tree.ts`）：每层 18px、父级箭头中心一条细竖线、进入该行的横线、分支结束处的折角。`전체` 与文件夹使用同样的缩进和箭头位置（以前偏左 3px），选中某一行也不会再偏 1px。
 
 门禁：`npm test` **409/409**、`npm run e2e` **10/10**、`npm run perf:gate` **6/6**（查询 p95 2ms、写入 p95 4ms、首屏 JS+CSS 566KB，预算 605KB），`tsc` 与网页构建均通过。在部署的 worker 上以 390×844 打开报出问题的那条笔记：五个表格框都没有纵向滚动，`word-break: keep-all`，第一列 104px，muse.ai 的图经代理以 1152×864 显示。
@@ -325,7 +325,7 @@ Braidlog 不依赖外部 AI 厂商也能用。在 `wrangler.toml` 里加两行 �
 - **每次编辑前保存快照。** `PUT` 与 `PATCH` 会把旧内容连同所属版本写入 `memo_snapshots`，即使之后又改了几版，也能找回误改。
 - **删除默认是软删除。** `DELETE /api/v1/pages/:id` 把笔记移入回收站；`?hard=true` 仅限 admin，`POST /api/v1/pages/:id/restore` 可恢复。
 - **乐观锁和真实的界面提示。** 写入需带 `expected_version`；版本过旧会返回 `409 ERR|version_conflict`，网页界面不会假装保存成功，而是显示本地化的冲突提示条。
-- **同一套鉴权下的附件。** `POST /api/v1/files` 单文件最大 10 MB，存入 R2（`BUCKET`）或 `DATA_DIR/uploads`；编辑器的回形针按钮会上传并插入 Markdown 链接。没有 blob 后端时返回 `501 ERR|blob_not_configured`，而不是含糊失败。
+- **同一套鉴权下的附件。** `POST /api/v1/files` 单文件最大 10 MB，存入 R2（`BUCKET`）、Node 的 `DATA_DIR/uploads`，或 D1 `files` 照片回退（仅 `image/*`，单文件 1.5 MiB，总计 1 GiB）；编辑器的回形针按钮会上传并插入 Markdown 链接。
 - **不用手工维护的图谱。** 每次写入都重新抽取 `[[双向链接]]`、合并重复边、删除失效链接的边。`GET /api/v1/graph/:id?as_of=` 可读取某一时刻的图谱。
 - **邀请人与智能体。** 在 `HUMAN ⌄` 菜单选择权限并签发令牌：给人 `/#invite=<令牌>` 链接，给智能体可直接粘贴的接入提示词。访问管理页可查看、改权限、吊销；令牌只显示一次，服务器只保存 SHA-256 哈希。
 - **废纸篓 · 版本历史 · 评论。** 删除的笔记留在废纸篓，直到恢复或由管理员彻底删除。笔记工具栏可打开版本历史、预览并一键恢复；评论留在笔记下方，不改动正文。
@@ -461,7 +461,7 @@ Braidlog 有意不做的事：
 
 | 端点 | 鉴权 | 行为 |
 | --- | --- | --- |
-| `POST /api/v1/files` | `write` 令牌 | `multipart/form-data` 的 `file` 字段，最大 10 MB。返回 `{ ok, key, url, filename, content_type, size }`。演示环境返回 `403 ERR\|demo_read_only`，没有 blob 后端时返回 `501 ERR\|blob_not_configured`。 |
+| `POST /api/v1/files` | `write` 令牌 | `multipart/form-data` 的 `file` 字段，R2 最大 10 MB（D1 回退为 `image/*` 1.5 MiB，总计超过 1 GiB 返回 `507 ERR\|storage_limit_exceeded`，非图片返回 `415 ERR\|unsupported_media_type`）。返回 `{ ok, key, url, filename, content_type, size }`。演示环境返回 `403 ERR\|demo_read_only`。 |
 | `GET /api/v1/files/:key` | 公开 | 以不可变缓存头返回字节。图片/PDF 为 `inline`，其他类型为 `attachment` + `nosniff`。 |
 
 ```bash

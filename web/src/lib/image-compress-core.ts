@@ -3,19 +3,25 @@
  * tests can import them under Node). `image-compress.ts` adds the canvas work.
  */
 
-export const MAX_EDGE = 2048;
-export const QUALITY = 0.92;
-/** Below this size a canvas round trip costs more quality than it saves bytes. */
-export const SKIP_UNDER_BYTES = 100 * 1024;
-const SKIP_TYPES = new Set(["image/gif", "image/svg+xml", "image/webp", "image/avif"]);
+/** Longest edge after resizing — a phone photo lands around 100–400 KB as WebP. */
+export const MAX_EDGE = 1600;
+export const QUALITY = 0.82;
+/** At or under this size a WebP/PNG/JPEG is already small enough to keep as-is. */
+export const SKIP_UNDER_BYTES = 300 * 1024;
+/** Animations and vectors do not survive a canvas round trip. */
+const NEVER_COMPRESS = new Set(["image/gif", "image/svg+xml"]);
+/** Already an efficient still format; a canvas re-encode only costs quality. */
+const ALREADY_EFFICIENT = new Set(["image/avif"]);
 
-/** Only photos/screenshots that are big enough, and never the already-efficient formats. */
+/** Only photos/screenshots over the skip threshold, never animations/vectors or non-images. */
 export function shouldCompressImage(file: { type?: string; size?: number }, keepOriginal = false): boolean {
   if (keepOriginal) return false;
   const type = (file.type ?? "").toLowerCase();
   if (!type.startsWith("image/")) return false;
-  if (SKIP_TYPES.has(type)) return false;
-  return Number(file.size ?? 0) >= SKIP_UNDER_BYTES;
+  if (NEVER_COMPRESS.has(type) || ALREADY_EFFICIENT.has(type)) return false;
+  const size = Number(file.size ?? 0);
+  if (!Number.isFinite(size) || size <= SKIP_UNDER_BYTES) return false;
+  return true;
 }
 
 /** Scale `width × height` so the longest edge is at most `maxEdge` (never upscales). */

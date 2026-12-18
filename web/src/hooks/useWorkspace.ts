@@ -30,7 +30,7 @@ import { actorKind } from "../lib/actor";
 import { getDraftText, setDraftText } from "../lib/draft-store";
 import { clearAvatarMap, loadAvatars } from "../lib/avatars";
 import { avatarActorList } from "../lib/avatar-actors";
-import { blobToDataUrl, headingsOf, previewSummary, readInviteToken, stripWikiMarks, tagsOf } from "../lib/note-utils";
+import { headingsOf, previewSummary, readInviteToken, stripWikiMarks, tagsOf } from "../lib/note-utils";
 import { useNoteCache } from "./useNoteCache";
 import { listCacheKey, useListCache } from "./useListCache";
 import {
@@ -1495,7 +1495,7 @@ export function useWorkspace() {
 
   const shareUrl = shareInfo?.path ? `${window.location.origin}${shareInfo.path}` : "";
 
-  // --- Comment photos: compress on the device, then keep the small WebP inline ----------------
+  // --- Comment photos: compress to WebP on the device, then upload to /api/v1/files --------
   const attachCommentFiles = async (files: FileList | File[] | null | undefined) => {
     const list = Array.from(files ?? []);
     const image = list.find((file) => file.type.startsWith("image/"));
@@ -1503,33 +1503,36 @@ export function useWorkspace() {
       if (list.length > 0) showToast(t("comments.imageOnly"));
       return;
     }
-    // Compression is slow enough that the reader can move on; the photo belongs in the draft of
-    // the note it was attached to, not in whatever comment box is open when it finishes.
+    // Compression and upload are slow enough that the reader can move on; the photo belongs in
+    // the draft of the note it was attached to, not in whatever comment box is open when it ends.
     const targetNoteId = openNoteIdRef.current;
     setCommentAttachBusy(true);
     try {
-      let compressed = await compressImage(image, { maxEdge: 2048, quality: 0.9 });
-      if (compressed.bytes > 280_000) {
-        compressed = await compressImage(image, { maxEdge: 1400, quality: 0.8 });
-      }
-      if (compressed.bytes > 280_000) {
-        showToast(t("comments.imageTooLarge"));
-        return;
-      }
-      const dataUrl = await blobToDataUrl(compressed.blob);
-      if (!/^data:image\//.test(dataUrl)) {
+      const compressed = await compressImage(image);
+      const upload = new File([compressed.blob], compressed.name || image.name, {
+        type: compressed.type || image.type || "image/png",
+      });
+      const form = new FormData();
+      form.set("file", upload);
+      const res = await fetch("/api/v1/files", {
+        method: "POST",
+        headers: token ? { Authorization: `Bearer ${token}` } : {},
+        body: form,
+      });
+      if (!res.ok) throw new Error(await res.text());
+      const uploaded = (await res.json()) as { url: string; content_type: string };
+      if (!/^image\//.test(uploaded.content_type)) {
         showToast(t("comments.imageOnly"));
         return;
       }
       if (openNoteIdRef.current !== targetNoteId) return;
-      // The photo is a chip beside the text: the textarea never holds a 200 KB data URI. A second
-      // photo can push the comment past what the server accepts, so the chip is refused here
-      // rather than at send time.
-      if (!fitsCommentContent(commentDraft, [...commentImages, dataUrl])) {
+      // The photo is a chip beside the text: the textarea never holds a data URI, and the URL
+      // still has to fit the comment's byte cap before it is added.
+      if (!fitsCommentContent(commentDraft, [...commentImages, uploaded.url])) {
         showToast(t("comments.imageTooLarge"));
         return;
       }
-      setCommentImages((images) => [...images, dataUrl]);
+      setCommentImages((images) => [...images, uploaded.url]);
     } catch {
       showToast(t("comments.imageFailed"));
     } finally {
@@ -2496,8 +2499,18 @@ export function useWorkspace() {
 
   // --- Rich clipboard: a web page or document paste becomes Markdown, not a wall of HTML ---
   const uploadClipBlob = async (blob: Blob, filename: string): Promise<{ url: string; content_type: string }> => {
+    // A clipped image gets the same resize + WebP pass as a dropped or pasted photo.
+    let uploadBlob: Blob = blob;
+    let uploadName = filename;
+    if ((blob.type || "").toLowerCase().startsWith("image/")) {
+      const compressed = await compressImage(new File([blob], filename, { type: blob.type || "image/png" }), { keepOriginal });
+      if (compressed.compressed) {
+        uploadBlob = compressed.blob;
+        uploadName = compressed.name || filename;
+      }
+    }
     const form = new FormData();
-    form.set("file", new File([blob], filename, { type: blob.type || "image/png" }));
+    form.set("file", new File([uploadBlob], uploadName, { type: uploadBlob.type || blob.type || "image/png" }));
     const res = await fetch("/api/v1/files", {
       method: "POST",
       headers: token ? { Authorization: `Bearer ${token}` } : {},

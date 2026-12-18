@@ -7,6 +7,7 @@ import { CloudflareVectorAdapter, D1StorageAdapter } from "./storage/d1-adapter.
 import {
   AVATAR_DDL,
   BLOG_DDL,
+  FILES_DDL,
   GUARDRAIL_COLUMNS,
   FOLDER_DDL,
   HUMAN_AUTH_DDL,
@@ -231,6 +232,25 @@ function ensureHumanSchema(db: D1Database): Promise<void> {
 }
 
 /**
+ * The D1 attachment fallback table from `migrations/0014_file_blobs.sql`, ensured once per
+ * isolate. Only touched when the first attachment operation hits the fallback adapter.
+ */
+let filesSchemaReady: Promise<void> | null = null;
+export async function ensureFilesSchemaD1(db: D1Database): Promise<void> {
+  await db.batch(FILES_DDL.map((sql) => db.prepare(sql)));
+}
+function ensureFilesSchema(db: D1Database): Promise<void> {
+  if (!filesSchemaReady) {
+    filesSchemaReady = ensureFilesSchemaD1(db).catch((err) => {
+      filesSchemaReady = null;
+      console.error("files_schema_failed", err instanceof Error ? err.message : String(err));
+      throw err;
+    });
+  }
+  return filesSchemaReady;
+}
+
+/**
  * The guardrail columns and the mentions table from `0008_agent_guardrails.sql`.
  *
  * A deploy-only API token cannot run `wrangler d1 migrations apply`, so the same shape is
@@ -441,7 +461,9 @@ export default {
           : undefined,
       vector,
       ai: createWorkerAi(env),
+      // R2 when bound; otherwise the app context builds the D1 `files` table fallback.
       blob: env.BUCKET ? new R2BlobAdapter(env.BUCKET) : undefined,
+      ensureFilesSchema: env.BUCKET ? undefined : () => ensureFilesSchema(env.DB),
       buildSha: env.BUILD_SHA && env.BUILD_SHA !== "v2.0.0-staging" ? env.BUILD_SHA : GENERATED_BUILD_SHA,
       deployedAt: env.DEPLOYED_AT ?? GENERATED_DEPLOYED_AT,
       readOnlyDemo: env.READ_ONLY_DEMO === "true",

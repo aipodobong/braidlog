@@ -894,22 +894,40 @@ describe("Braidlog Contract Suite (48 checks)", () => {
     expect(demoDenied.status).toBe(403);
     expect(await demoDenied.text()).toBe("ERR|demo_read_only");
 
+    // No blob adapter at all: the D1 `files` table fallback takes over (photos only).
     const noBlobApp = createBraidlogApp({
-      storage,
+      storage: new NodeSqliteAdapter(":memory:", initSql),
       bootstrapTokens: { "tok-write": { agentId: "rina-main", role: "write" } },
     });
+    const d1Form = new FormData();
+    d1Form.set("file", new File([new Uint8Array([1, 2, 3, 4])], "photo.png", { type: "image/png" }));
+    const d1Created = await noBlobApp.request("/api/v1/files", {
+      method: "POST",
+      headers: { Authorization: "Bearer tok-write" },
+      body: d1Form,
+    });
+    expect(d1Created.status).toBe(201);
+    const d1Meta = (await d1Created.json()) as { key: string; url: string };
+    expect(d1Meta.url).toBe(`/api/v1/files/${d1Meta.key}`);
+    const d1Served = await noBlobApp.request(d1Meta.url);
+    expect(d1Served.status).toBe(200);
+    expect(d1Served.headers.get("content-type")).toBe("image/png");
+    expect(new Uint8Array(await d1Served.arrayBuffer())).toEqual(new Uint8Array([1, 2, 3, 4]));
+
     const noBlobForm = new FormData();
     noBlobForm.set("file", new File([new Uint8Array([1])], "x.bin"));
-    const notConfigured = await noBlobApp.request("/api/v1/files", {
+    const notImage = await noBlobApp.request("/api/v1/files", {
       method: "POST",
       headers: { Authorization: "Bearer tok-write" },
       body: noBlobForm,
     });
-    expect(notConfigured.status).toBe(501);
-    expect(await notConfigured.text()).toBe("ERR|blob_not_configured");
+    expect(notImage.status).toBe(415);
+    expect(await notImage.text()).toBe("ERR|unsupported_media_type");
 
     const health = (await (await app.request("/api/v1/health")).json()) as { blob_enabled: boolean };
     expect(health.blob_enabled).toBe(true);
+    const fallbackHealth = (await (await noBlobApp.request("/api/v1/health")).json()) as { blob_enabled: boolean };
+    expect(fallbackHealth.blob_enabled).toBe(true);
   });
 
   it("32. Conditional GET: weak ETag (W/ from gzip proxies) returns 304", async () => {
@@ -2764,17 +2782,22 @@ describe("Batch 2 organisation, activity and audit fixes", () => {
     expect(normalizeFolder("x".repeat(201))).toBeNull();
     expect(normalizeFolder("a/".repeat(120) + "b")).toBeNull();
 
-    expect(fitDimensions(4000, 3000)).toEqual({ width: 2048, height: 1536 });
+    // 2026-12-18: 1600px long edge + WebP 0.82 (was 2048px / 0.92).
+    expect(fitDimensions(4000, 3000)).toEqual({ width: 1600, height: 1200 });
     expect(fitDimensions(800, 600)).toEqual({ width: 800, height: 600 });
     expect(fitDimensions(0, 0)).toEqual({ width: 0, height: 0 });
-    expect(fitDimensions(3000, 4000)).toEqual({ width: 1536, height: 2048 });
+    expect(fitDimensions(3000, 4000)).toEqual({ width: 1200, height: 1600 });
 
     expect(shouldCompressImage({ type: "image/jpeg", size: 2_400_000 })).toBe(true);
     expect(shouldCompressImage({ type: "image/png", size: 2_400_000 })).toBe(true);
+    expect(shouldCompressImage({ type: "image/webp", size: 2_400_000 })).toBe(true);
+    // At or under 300 KB a WebP/PNG/JPEG keeps its original bytes.
     expect(shouldCompressImage({ type: "image/jpeg", size: 40_000 })).toBe(false);
+    expect(shouldCompressImage({ type: "image/png", size: 300 * 1024 })).toBe(false);
+    expect(shouldCompressImage({ type: "image/webp", size: 200_000 })).toBe(false);
+    expect(shouldCompressImage({ type: "image/png", size: 300 * 1024 + 1 })).toBe(true);
     expect(shouldCompressImage({ type: "image/gif", size: 2_400_000 })).toBe(false);
     expect(shouldCompressImage({ type: "image/svg+xml", size: 2_400_000 })).toBe(false);
-    expect(shouldCompressImage({ type: "image/webp", size: 2_400_000 })).toBe(false);
     expect(shouldCompressImage({ type: "image/avif", size: 2_400_000 })).toBe(false);
     expect(shouldCompressImage({ type: "application/pdf", size: 2_400_000 })).toBe(false);
     expect(shouldCompressImage({ type: "image/jpeg", size: 2_400_000 }, true)).toBe(false);

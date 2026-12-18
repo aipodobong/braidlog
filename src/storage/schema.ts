@@ -28,6 +28,17 @@ export const HUMAN_AUTH_DDL: string[] = [
 export const HUMAN_AUTH_SQL = HUMAN_AUTH_DDL.join(";\n") + ";";
 
 /**
+ * The D1 attachment fallback table (`migrations/0014_file_blobs.sql`). Used when no R2
+ * bucket is bound: photos live in a BLOB column, capped by the adapter at 1.5 MiB each
+ * and 1 GiB in total. `IF NOT EXISTS` so an existing database pays nothing.
+ */
+export const FILES_DDL: string[] = [
+  `CREATE TABLE IF NOT EXISTS files (
+     key TEXT PRIMARY KEY, content_type TEXT NOT NULL, size INTEGER NOT NULL,
+     data BLOB NOT NULL, created_at TEXT NOT NULL)`,
+];
+
+/**
  * The public-share table from `migrations/0006_public_share.sql`, created the same on-demand way
  * as the human tables above (the D1 migration is the normal path).
  */

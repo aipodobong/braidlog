@@ -83,6 +83,13 @@ const MAX_TAG_LEN = 200;
 
 /** Attachment upload limits & safe-key rules. */
 const MAX_UPLOAD_BYTES = 10 * 1024 * 1024;
+/**
+ * D1 fallback attachment store (`files` table) limits. D1 rows carry a ~2 MB BLOB ceiling
+ * and the free plan only has 5 GB, so photos are capped at 1.5 MiB each and the table at
+ * 1 GiB; a larger upload answers 413, a full store 507. R2 keeps the 10 MB ceiling.
+ */
+const D1_BLOB_MAX_FILE_BYTES = 1_572_864;
+const D1_BLOB_MAX_TOTAL_BYTES = 1_073_741_824;
 /** Single-note body cap for `POST /ingest` (K3): 1 MiB of Markdown is plenty for a note. */
 const MAX_INGEST_BYTES = 1_048_576;
 /** `/api/files/<key>` references inside note markdown (used when purging attachments). */
@@ -137,6 +144,8 @@ export {
   MAX_TAGS,
   MAX_TAG_LEN,
   MAX_UPLOAD_BYTES,
+  D1_BLOB_MAX_FILE_BYTES,
+  D1_BLOB_MAX_TOTAL_BYTES,
   MAX_INGEST_BYTES,
   FILE_REF_RE,
   SAFE_KEY,

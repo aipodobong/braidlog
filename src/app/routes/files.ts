@@ -2,6 +2,7 @@
 import { MAX_UPLOAD_BYTES, SAFE_KEY, INLINE_MIME, MULTIPART_OVERHEAD_BYTES } from "../constants.js";
 import { readFormDataCapped } from "../http/body.js";
 import { embedsFileKey, safeFilename, mimeFromKey } from "../http/keys.js";
+import { BlobLimitError } from "../../storage/blob-adapter.js";
 import type { AppContext } from "../context.js";
 import type { ApiPrefix, App } from "../types.js";
 
@@ -12,16 +13,19 @@ export function registerFileRoutes(app: App, prefix: ApiPrefix, ctx: AppContext)
     app.post(`${prefix}/files`, async (c) => {
       const authErr = await authenticate(c, true);
       if (authErr) return authErr;
-      if (!deps.blob) return c.text("ERR|blob_not_configured", 501);
+      const blob = deps.blob;
+      if (!blob) return c.text("ERR|blob_not_configured", 501);
+      // R2 keeps the 10 MB ceiling; the D1 photo fallback sets its own (1.5 MiB) ceiling.
+      const maxFileBytes = blob.maxFileBytes ?? MAX_UPLOAD_BYTES;
       const declaredRaw = c.req.header("content-length");
       const declared = Number(declaredRaw ?? "0");
-      if (Number.isFinite(declared) && declared > MAX_UPLOAD_BYTES + MULTIPART_OVERHEAD_BYTES) {
+      if (Number.isFinite(declared) && declared > maxFileBytes + MULTIPART_OVERHEAD_BYTES) {
         return c.text("ERR|payload_too_large", 413);
       }
       let form: FormData;
       if (declaredRaw === undefined) {
         // Chunked upload: no declared size, so count the stream instead of buffering it all.
-        const read = await readFormDataCapped(c, MAX_UPLOAD_BYTES);
+        const read = await readFormDataCapped(c, maxFileBytes);
         if (read.tooLarge) return c.text("ERR|payload_too_large", 413);
         if (!read.form) return c.text("ERR|invalid_multipart", 400);
         form = read.form;
@@ -35,7 +39,7 @@ export function registerFileRoutes(app: App, prefix: ApiPrefix, ctx: AppContext)
       const file = form.get("file") as unknown as File | string | null;
       if (!file || typeof file === "string") return c.text("ERR|missing_file", 400);
       if (file.size === 0) return c.text("ERR|empty_file", 400);
-      if (file.size > MAX_UPLOAD_BYTES) return c.text("ERR|payload_too_large", 413);
+      if (file.size > maxFileBytes) return c.text("ERR|payload_too_large", 413);
       const filename = safeFilename(file.name || "file");
       const key = `${crypto.randomUUID()}-${filename}`;
       // A multipart part often arrives as `application/octet-stream` even for a `.pdf`;
@@ -44,7 +48,20 @@ export function registerFileRoutes(app: App, prefix: ApiPrefix, ctx: AppContext)
       const declaredType =
         file.type && file.type.length < 200 && file.type !== "application/octet-stream" ? file.type : "";
       const contentType = declaredType || guessed;
-      await deps.blob.put(key, await file.arrayBuffer(), contentType);
+      // The D1 fallback stores photos only (the 5 GB database is not a general file host).
+      if (blob.imagesOnly && !/^image\//i.test(contentType)) {
+        return c.text("ERR|unsupported_media_type", 415);
+      }
+      try {
+        await blob.put(key, await file.arrayBuffer(), contentType);
+      } catch (err) {
+        if (err instanceof BlobLimitError) {
+          return err.code === "storage_limit_exceeded"
+            ? c.text("ERR|storage_limit_exceeded", 507)
+            : c.text("ERR|payload_too_large", 413);
+        }
+        throw err;
+      }
       return c.json(
         {
           ok: true,

@@ -1,4 +1,5 @@
-export type SqlParam = string | number | null;
+/** Bound SQL value. `Uint8Array` is what the D1 attachment fallback stores a BLOB as. */
+export type SqlParam = string | number | null | Uint8Array;
 
 export interface StatementSpec {
   sql: string;

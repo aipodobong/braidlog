@@ -9,6 +9,7 @@ import { createAppState } from "./state.js";
 import { createTelemetry } from "./telemetry.js";
 import { WriteBudget, writeBudgetUpsertSql } from "../lib/write-budget.js";
 import { CountingStorage } from "../storage/write-counter.js";
+import { D1BlobAdapter } from "../storage/d1-blob-adapter.js";
 import type { AppDeps } from "./types.js";
 
 export function createAppContext(rawDeps: AppDeps) {
@@ -24,7 +25,10 @@ export function createAppContext(rawDeps: AppDeps) {
     });
   const storage =
     rawDeps.storage instanceof CountingStorage ? rawDeps.storage : new CountingStorage(rawDeps.storage, budget);
-  const deps: AppDeps = { ...rawDeps, storage, writeBudget: budget };
+  // R2 (`rawDeps.blob`) wins when bound; otherwise attachments fall back to the D1 `files`
+  // table so photos work on a deployment that has no R2 subscription.
+  const blob = rawDeps.blob ?? new D1BlobAdapter(storage, rawDeps.ensureFilesSchema);
+  const deps: AppDeps = { ...rawDeps, storage, writeBudget: budget, blob };
 
   const state = createAppState(deps);
   const wikilinks = createWikilinkSync(deps);
