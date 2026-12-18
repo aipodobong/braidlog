@@ -1269,8 +1269,12 @@ export function Sidebar({
         {/* Actor filter */}
         {actorOptions.length > 0 && (
           <div className="mt-3 flex shrink-0 flex-col md:mt-2">
-            <div className="mb-1 px-1 text-xs font-semibold uppercase tracking-wider" style={{ color: "var(--muted)" }}>
-              {t("sidebar.actors")}
+            <div className="mb-1 flex items-center justify-between px-1 text-xs font-semibold uppercase tracking-wider" style={{ color: "var(--muted)" }}>
+              <span>{t("sidebar.actors")}</span>
+              {/* The number the chips below add up to (people + agents). The stats grid counts
+                  people and agents separately; this heading is the whole cast, so its count is
+                  the same 6 the reader can count under it. */}
+              <span className="stitch-tabular text-[12px]">{actorOptions.length}</span>
             </div>
             <div className="flex flex-wrap gap-1">
               <button

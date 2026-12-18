@@ -246,12 +246,16 @@ function ensureGuardrailSchema(db: D1Database): Promise<void> {
         return (res.results ?? []).map((row) => String(row.name ?? "")).filter(Boolean);
       };
       const statements: D1PreparedStatement[] = [];
-      for (const table of new Set(GUARDRAIL_COLUMNS.map((c) => c.table))) {
-        const existing = await columns(table);
+      const tables = [...new Set(GUARDRAIL_COLUMNS.map((c) => c.table))];
+      // The three PRAGMAs travel together (one round trip) instead of one after another: on a cold
+      // isolate this runs before every request, and each awaited D1 call is a network hop.
+      const existingByTable = await Promise.all(tables.map((table) => columns(table)));
+      tables.forEach((table, index) => {
+        const existing = existingByTable[index] ?? [];
         for (const row of GUARDRAIL_COLUMNS.filter((c) => c.table === table)) {
           if (!existing.includes(row.column)) statements.push(db.prepare(row.ddl));
         }
-      }
+      });
       statements.push(...MENTIONS_DDL.map((sql) => db.prepare(sql)));
       if (statements.length > 0) await db.batch(statements);
     })().catch((err) => {
@@ -282,7 +286,13 @@ function ensureGuardrailSchema(db: D1Database): Promise<void> {
 let blogSchemaReady: Promise<void> | null = null;
 function ensureBlogSchema(db: D1Database): Promise<void> {
   if (!blogSchemaReady) {
-    blogSchemaReady = ensureBlogSchemaD1(db).catch((err) => {
+    blogSchemaReady = (async () => {
+      await ensureBlogSchemaD1(db);
+      // The extra columns ride in the same memoised promise. The route layer used to ask for
+      // them (`PRAGMA table_info`) from a flag inside the per-request app instance, so every
+      // request repeated the two reads even though the tables were already warm.
+      await ensureBlogColumnsSafe(db);
+    })().catch((err) => {
       // Let the next request try again instead of caching a failure forever.
       blogSchemaReady = null;
       console.error("public_blog_schema_failed", err instanceof Error ? err.message : String(err));
@@ -294,9 +304,9 @@ function ensureBlogSchema(db: D1Database): Promise<void> {
 
 /** The same ensure, written for D1's own statement API (exported so the `workerd` suite can call it). */
 export async function ensureBlogSchemaD1(db: D1Database): Promise<void> {
-  for (const sql of BLOG_DDL) {
-    await db.prepare(sql).run();
-  }
+  // `db.batch` sends all nine IF NOT EXISTS statements in one round trip; awaiting them one by
+  // one cost nine D1 trips on every fresh isolate — the bulk of the ~1.2 s `/blog` cold answer.
+  await db.batch(BLOG_DDL.map((sql) => db.prepare(sql)));
 }
 
 /**
@@ -406,7 +416,6 @@ export default {
     // exist before the app runs a query; this is a memoised no-op after the first request.
     await ensureGuardrailSchema(env.DB);
     await ensureBlogSchema(env.DB);
-    ctx.waitUntil(ensureBlogColumnsSafe(env.DB));
     ctx.waitUntil(ensureCursorIndex(env.DB));
     // Phase 3 (9-A): the app wraps this adapter in a write counter, which feeds the day's budget.
     const storage = new D1StorageAdapter(env.DB);

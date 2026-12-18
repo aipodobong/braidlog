@@ -120,8 +120,11 @@ export function registerPublicBlogRoutes(app: App, prefix: ApiPrefix, ctx: AppCo
   async function ensureBlogTables(): Promise<Response | null> {
     try {
       if (typeof deps.ensureBlogSchema === "function") {
+        // The Worker hands in one module-level memoised promise that covers both the tables and
+        // the extra columns. Calling the per-app `ensureBlogColumnsOnce` here put two
+        // `PRAGMA table_info` round trips on every request, because the route is registered per
+        // request and that flag started cold each time.
         await deps.ensureBlogSchema();
-        await ensureBlogColumnsOnce();
         return null;
       }
       if (typeof (deps.storage as any)?.prepare === "function") {
@@ -177,6 +180,40 @@ export function registerPublicBlogRoutes(app: App, prefix: ApiPrefix, ctx: AppCo
     // Even a storage that lost both writes answers with the defaults instead of throwing at the
     // first `settings.skin` read.
     return row ?? { id: 1, ...DEFAULT_BLOG_SETTINGS, updated_at: new Date().toISOString() };
+  }
+
+  /**
+   * The index page's data in one D1 round trip: the settings row, the live page and the count.
+   * `/blog` used to read the settings first and only then ask for the posts and the count, so a
+   * reader waited for two database round trips before the first byte. On D1 (`batch`) the three
+   * SELECTs travel together; a storage without `batch` (unit doubles) falls back to parallel reads.
+   */
+  async function readBlogIndex(
+    page: number,
+    limit: number,
+  ): Promise<{ settings: BlogSettingsRow; posts: PublicPostRow[]; totalPosts: number }> {
+    const nowIso = new Date().toISOString();
+    const offset = (page - 1) * limit;
+    const postsSql = `SELECT * FROM public_posts WHERE ${LIVE_SQL} ORDER BY published_at DESC LIMIT ? OFFSET ?`;
+    const postsParams = [nowIso, nowIso, limit, offset];
+    const countSql = `SELECT COUNT(*) AS c FROM public_posts WHERE ${LIVE_SQL}`;
+    const countParams = [nowIso, nowIso];
+    if (typeof deps.storage.batch === "function") {
+      const [settingsRows, posts, countRows] = (await deps.storage.batch([
+        { sql: "SELECT * FROM blog_settings WHERE id = 1", params: [] },
+        { sql: postsSql, params: postsParams },
+        { sql: countSql, params: countParams },
+      ])) as [BlogSettingsRow[], PublicPostRow[], Array<{ c?: number }>];
+      // No row yet: the normal creator inserts the default settings (and reads it back).
+      const settings = settingsRows?.[0] ?? (await getBlogSettings());
+      return { settings, posts: posts ?? [], totalPosts: Number(countRows?.[0]?.c ?? 0) };
+    }
+    const [settings, posts, totalResult] = await Promise.all([
+      getBlogSettings(),
+      deps.storage.query<PublicPostRow>(postsSql, postsParams),
+      deps.storage.first<{ c: number }>(countSql, countParams),
+    ]);
+    return { settings, posts, totalPosts: Number(totalResult?.c ?? 0) };
   }
 
   /** Get base URL for canonical links (ignore untrusted X-Forwarded-Host). */
@@ -985,23 +1022,10 @@ export function registerPublicBlogRoutes(app: App, prefix: ApiPrefix, ctx: AppCo
     const readyErr = await ensureBlogTables();
     if (readyErr) return readyErr;
 
-    const settings = await getBlogSettings();
-    const baseUrl = getBaseUrl(c, settings);
-    const nowIso = new Date().toISOString();
-
     const page = intParam(c.req.query("page"), 1, 1, 100000);
     const limit = 10;
-    const offset = (page - 1) * limit;
-
-    const [posts, totalResult] = await Promise.all([
-      deps.storage.query<PublicPostRow>(
-        `SELECT * FROM public_posts WHERE ${LIVE_SQL} ORDER BY published_at DESC LIMIT ? OFFSET ?`,
-        [nowIso, nowIso, limit, offset],
-      ),
-      deps.storage.first<{ c: number }>(`SELECT COUNT(*) AS c FROM public_posts WHERE ${LIVE_SQL}`, [nowIso, nowIso]),
-    ]);
-
-    const totalPosts = totalResult?.c ?? 0;
+    const { settings, posts, totalPosts } = await readBlogIndex(page, limit);
+    const baseUrl = getBaseUrl(c, settings);
     const totalPages = Math.ceil(totalPosts / limit);
 
     const html = renderBlogIndexHtml(posts, settings, baseUrl, { lang: "ko", page, totalPages, totalPosts });
@@ -1013,23 +1037,10 @@ export function registerPublicBlogRoutes(app: App, prefix: ApiPrefix, ctx: AppCo
     const readyErr = await ensureBlogTables();
     if (readyErr) return readyErr;
 
-    const settings = await getBlogSettings();
-    const baseUrl = getBaseUrl(c, settings);
-    const nowIso = new Date().toISOString();
-
     const page = intParam(c.req.query("page"), 1, 1, 100000);
     const limit = 10;
-    const offset = (page - 1) * limit;
-
-    const [posts, totalResult] = await Promise.all([
-      deps.storage.query<PublicPostRow>(
-        `SELECT * FROM public_posts WHERE ${LIVE_SQL} ORDER BY published_at DESC LIMIT ? OFFSET ?`,
-        [nowIso, nowIso, limit, offset],
-      ),
-      deps.storage.first<{ c: number }>(`SELECT COUNT(*) AS c FROM public_posts WHERE ${LIVE_SQL}`, [nowIso, nowIso]),
-    ]);
-
-    const totalPosts = totalResult?.c ?? 0;
+    const { settings, posts, totalPosts } = await readBlogIndex(page, limit);
+    const baseUrl = getBaseUrl(c, settings);
     const totalPages = Math.ceil(totalPosts / limit);
 
     const html = renderBlogIndexHtml(posts, settings, baseUrl, { lang: "en", page, totalPages, totalPosts });

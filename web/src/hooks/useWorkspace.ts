@@ -205,6 +205,12 @@ export function useWorkspace() {
   // request; the older one may still be on the wire, and its rows must not overwrite the newer
   // answer (the classic "click All notes, see the tag's page arrive last" bug).
   const listReqRef = useRef(0);
+  // The view whose rows are on screen right now (the boot snapshot is the untouched feed).
+  // When a background revalidation of this same view fails, the rows stay instead of being
+  // replaced by the error card (`— / N` + `다시 시도`): only a view with nothing to show errors.
+  const listShownKeyRef = useRef<string | null>(
+    boot.feed ? JSON.stringify(["", "all", null, null, null, boot.sort]) : null,
+  );
   // The search box's timer and the list's own request. Typing schedules one request; pressing
   // Enter used to fire a second one for the same words (the debounce kept running after the
   // press), so one search cost two `/query` calls — the report measured them back to back
@@ -647,6 +653,10 @@ export function useWorkspace() {
     // pass `{ tag: null }` and be sure the request does not carry the old tag.
     const wantedTag = opts?.tag !== undefined ? opts.tag : tagFilter;
     const wantedSort = opts?.sort ?? sortOrder;
+    // What the reader is asking to see: a failure may keep the rows already shown only when
+    // this is the same view they belong to (a filter change has nothing to show yet).
+    const viewKey = JSON.stringify([q.trim(), wantedScope, wantedFolder, wantedActor, wantedTag, wantedSort]);
+    const sameViewShown = listShownKeyRef.current === viewKey;
     // Which `/query` answer owns the list. A filter, a search or a scope change issues a new
     // request; the older one may still be on the wire, and its rows must not overwrite the newer
     // answer (the classic "click All notes, see the tag's page arrive last" bug).
@@ -673,6 +683,7 @@ export function useWorkspace() {
       }
       setListError(null);
       setListLoading(false);
+      listShownKeyRef.current = viewKey;
     } else {
       setListLoading(true);
     }
@@ -710,6 +721,7 @@ export function useWorkspace() {
         // — a reload used to answer 304 for the list and stop here, so `/folders` was never even
         // asked and the sidebar sat empty (the live "폴더 없음" report).
         setListError(null);
+        listShownKeyRef.current = viewKey;
         if (!q.trim()) {
           void loadFolders();
           void loadTags({ scope: wantedScope, folder: wantedFolder, actor: wantedActor });
@@ -730,7 +742,11 @@ export function useWorkspace() {
         return;
       }
       if (!res.ok) {
-        setListError("error");
+        // A background revalidation can fail (5xx, 429, a proxy hiccup) while the last good page
+        // is already on screen — the boot snapshot, or this session's own rows for this view.
+        // Do not cover the list with the error card: keep what the reader is looking at, and
+        // only a view that has nothing to show falls back to the retry card.
+        if (!snapshot && !sameViewShown) setListError("error");
         return;
       }
       const data = (await res.json()) as ListPageBody;
@@ -751,6 +767,7 @@ export function useWorkspace() {
       const nextCursor = data.next_cursor ?? null;
       setNextCursor(nextCursor);
       setListError(null);
+      listShownKeyRef.current = viewKey;
       // `allItems` feeds the sidebar's tag/actor counts and must stay the whole workspace: a
       // filtered page (search, tag, folder, actor) no longer overwrites it, or clearing a filter
       // would leave the chrome describing the filtered set. The archive and pinned scopes are
@@ -782,7 +799,7 @@ export function useWorkspace() {
       // A cancelled request is not a failure: the request that replaced it owns the screen.
       if (controller?.signal.aborted) return;
       // Offline with a snapshot on screen: the list the reader last saw beats an empty one.
-      if (reqId === listReqRef.current && !snapshot) setListError("error");
+      if (reqId === listReqRef.current && !snapshot && !sameViewShown) setListError("error");
     } finally {
       if (reqId === listReqRef.current) setListLoading(false);
     }
@@ -810,7 +827,9 @@ export function useWorkspace() {
         return;
       }
       if (!res.ok) {
-        setActivityError(true);
+        // Like the note list: a background revalidation that fails keeps the timeline already
+        // painted from its snapshot instead of replacing it with the error card.
+        if (!snapshot) setActivityError(true);
         return;
       }
       const data = (await res.json()) as ActivityListBody;
@@ -987,7 +1006,8 @@ export function useWorkspace() {
       });
       if (reqId !== listReqRef.current) return;
       if (!res.ok) {
-        setListError("error");
+        // A page-2 failure must not throw away page 1 that is already on screen.
+        showToast(t("error.loadFailed"));
         return;
       }
       const data = await res.json();
@@ -1013,7 +1033,7 @@ export function useWorkspace() {
       setNextCursor((data.next_cursor as string | null | undefined) ?? null);
       setListError(null);
     } catch {
-      if (reqId === listReqRef.current) setListError("error");
+      if (reqId === listReqRef.current) showToast(t("error.loadFailed"));
     } finally {
       setLoadingMore(false);
     }
@@ -1044,6 +1064,7 @@ export function useWorkspace() {
     setEditError(null);
     setEditConflict(null);
     setEditorFull(false);
+    listShownKeyRef.current = null;
     setItems([]);
     setAllItems([]);
     setWorkspaceTotal(null);

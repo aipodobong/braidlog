@@ -517,9 +517,13 @@ export function renderBlogIndexHtml(
   const skinClass = `skin-${settings.skin}`;
   const bodyClass = `braidlog-index ${skinClass} ${isEn ? "lang-en" : "lang-ko"}`;
 
-  const postsHtml = posts.map(post => {
+  // Read each post's media once: the card and the page's og:image both need it, and a long note
+  // was scanned twice for the same first picture on every index render.
+  const ogMediaOf = posts.map((post) => extractOgMedia(post.content_md));
+
+  const postsHtml = posts.map((post, index) => {
     const excerpt = post.excerpt_md ?? extractSummaryL0(post.content_md, 200);
-    const ogMedia = extractOgMedia(post.content_md);
+    const ogMedia = ogMediaOf[index];
     const postUrl = `${baseUrl}/${isEn ? "en/p/" : "p/"}${encodeURIComponent(post.slug)}`;
     const publishedDate = formatDate(post.published_at, isEn);
 
@@ -547,8 +551,7 @@ export function renderBlogIndexHtml(
 
   // The index page had no og:image at all, so a shared link rendered as a bare text card. The
   // newest post's first picture is the honest stand-in for the blog's own cover.
-  const indexImage = posts
-    .map((post) => extractOgMedia(post.content_md))
+  const indexImage = ogMediaOf
     .map((media) => media.imageUrl ?? media.videoPosterUrl)
     .find((url): url is string => Boolean(url)) ?? null;
 

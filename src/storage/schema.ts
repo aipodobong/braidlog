@@ -465,8 +465,12 @@ export async function ensureBlogColumns(storage: StorageAdapter): Promise<void> 
       return [];
     }
   };
-  for (const table of new Set(BLOG_EXTRA_COLUMNS.map((c) => c.table))) {
-    const existing = await columnsOf(table);
+  const tables = [...new Set(BLOG_EXTRA_COLUMNS.map((c) => c.table))];
+  // Read both table shapes together: two awaited PRAGMAs were two D1 round trips per entry.
+  const shapes = await Promise.all(tables.map((table) => columnsOf(table)));
+  for (let index = 0; index < tables.length; index += 1) {
+    const table = tables[index];
+    const existing = shapes[index] ?? [];
     if (existing.length === 0) continue; // the table itself is missing; BLOG_DDL creates it
     for (const extra of BLOG_EXTRA_COLUMNS.filter((c) => c.table === table)) {
       if (existing.includes(extra.column)) continue;
