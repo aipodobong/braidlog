@@ -54,7 +54,21 @@ export function extractTitle(md: string): string {
 }
 
 export function extractSummaryL0(md: string, maxChars = 200): string {
-  const clean = stripFrontmatter(md)
+  // The title already comes from the first line; repeating a leading H1 that equals the title
+  // spent the start of every 200-character summary on the same words twice.
+  const source = stripFrontmatter(md);
+  const title = extractTitle(source);
+  const lines = source.split(/\r?\n/);
+  let dropIndex = -1;
+  for (let i = 0; i < lines.length; i += 1) {
+    const trimmed = lines[i].trim();
+    if (!trimmed) continue;
+    const heading = /^#\s+(.+)$/.exec(trimmed);
+    if (heading && heading[1].trim() === title) dropIndex = i;
+    break;
+  }
+  const body = dropIndex >= 0 ? [...lines.slice(0, dropIndex), ...lines.slice(dropIndex + 1)].join("\n") : source;
+  const clean = body
     .replace(/!\[[^\]]*\]\([^)]*\)/g, " ")
     .replace(/\[([^\]]*)\]\([^)]*\)/g, "$1")
     .replace(/\[\[([^\]|]*)(?:\|([^\]]*))?\]\]/g, (_m, a: string, b?: string) => b || a)

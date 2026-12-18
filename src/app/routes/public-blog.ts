@@ -1010,8 +1010,63 @@ export function registerPublicBlogRoutes(app: App, prefix: ApiPrefix, ctx: AppCo
 
   // Share links: `/p/shr_<token>` (and its English, trailing-slash forms) belong to the SPA. They
   // are registered before `/p/:slug` so the SPA shell wins for every share path a browser sends.
-  const shareShell = (c: { html: (body: string, status: 200, headers: Record<string, string>) => Response | Promise<Response> }) =>
-    c.html(SHARE_SHELL_HTML, 200, { "Cache-Control": "no-store", "X-Robots-Tag": "noindex" });
+  // Markdown twin: any public post or share link answers its raw Markdown at `<url>.md` with
+  // `Content-Type: text/markdown; charset=utf-8`, an ETag and 304 on If-None-Match.
+  const mdEtag = (body: string): string => {
+    let h = 0x811c9dc5;
+    for (let i = 0; i < body.length; i += 1) {
+      h ^= body.charCodeAt(i);
+      h = Math.imul(h, 0x01000193);
+    }
+    return `W/"md-${body.length.toString(16)}-${(h >>> 0).toString(16).padStart(8, "0")}"`;
+  };
+  const sendMarkdown = (
+    c: { req: { header: (name: string) => string | undefined }; body: (data: string | null, status: number, headers: Record<string, string>) => Response },
+    body: string,
+  ): Response => {
+    const etag = mdEtag(body);
+    const inm = (c.req.header("if-none-match") ?? "").trim();
+    const bare = (value: string) => value.trim().replace(/^W\//i, "");
+    if (inm && inm.split(",").some((part) => part.trim() === "*" || bare(part) === bare(etag))) {
+      return c.body(null, 304, { ETag: etag, "Cache-Control": "public, max-age=60" });
+    }
+    return c.body(body, 200, {
+      "Content-Type": "text/markdown; charset=utf-8",
+      ETag: etag,
+      "Cache-Control": "public, max-age=60",
+    });
+  };
+  const shareMarkdown = async (token: string): Promise<string | null> => {
+    const row = await deps.storage
+      .first<{ content: string }>(
+        `SELECT m.content FROM public_shares s JOIN memos m ON m.id = s.memo_id
+          WHERE s.token = ? AND m.status != 'trashed'`,
+        [token],
+      )
+      .catch(() => null);
+    return row?.content ?? null;
+  };
+  const altTag = (pathname: string): string => {
+    const href = `${pathname.replace(/\/$/, "")}.md`.replace(/[&<>"']/g, (ch) => `&#${ch.charCodeAt(0)};`);
+    return `<link rel="alternate" type="text/markdown" href="${href}">`;
+  };
+  const shareShell = async (c: {
+    req: { path: string; header: (name: string) => string | undefined };
+    html: (body: string, status: 200, headers: Record<string, string>) => Response | Promise<Response>;
+    body: (data: string | null, status: number, headers: Record<string, string>) => Response;
+    text: (body: string, status: 404) => Response;
+  }) => {
+    const pathname = c.req.path;
+    if (pathname.endsWith(".md")) {
+      const match = pathname.match(/\/p\/(shr_[A-Za-z0-9]+)\.md$/);
+      if (!match) return c.text("Not Found", 404);
+      const content = await shareMarkdown(match[1]);
+      if (content === null) return c.text("Not Found", 404);
+      return sendMarkdown(c, content);
+    }
+    const html = SHARE_SHELL_HTML.replace("</head>", `${altTag(pathname)}\n</head>`);
+    return c.html(html, 200, { "Cache-Control": "no-store", "X-Robots-Tag": "noindex" });
+  };
   app.get("/p/shr_:token", shareShell);
   app.get("/p/shr_:token/", shareShell);
   app.get("/en/p/shr_:token", shareShell);
@@ -1047,7 +1102,37 @@ export function registerPublicBlogRoutes(app: App, prefix: ApiPrefix, ctx: AppCo
     return c.html(html, 200, { "Cache-Control": "public, max-age=60" });
   });
 
-  // GET /p/:slug — single post (Korean)
+  // GET /blog/:slug — `.md` is the Markdown twin of `/p/:slug` (`/blog/<slug>.md`).
+  app.get("/blog/:slug", async (c) => {
+    const decoded = decodeSlug(c.req.param("slug"));
+    if (decoded === null || !decoded.endsWith(".md")) return c.text("Not Found", 404);
+    const slug = decoded.slice(0, -3);
+    const readyErr = await ensureBlogTables();
+    if (readyErr) return readyErr;
+    const nowIso = new Date().toISOString();
+    const post = await deps.storage.first<PublicPostRow>(
+      `SELECT * FROM public_posts WHERE slug = ? AND ${LIVE_SQL}`,
+      [slug, nowIso, nowIso],
+    );
+    if (!post) return c.text("Not Found", 404);
+    return sendMarkdown(c, post.content_md);
+  });
+  app.get("/en/blog/:slug", async (c) => {
+    const decoded = decodeSlug(c.req.param("slug"));
+    if (decoded === null || !decoded.endsWith(".md")) return c.text("Not Found", 404);
+    const slug = decoded.slice(0, -3);
+    const readyErr = await ensureBlogTables();
+    if (readyErr) return readyErr;
+    const nowIso = new Date().toISOString();
+    const post = await deps.storage.first<PublicPostRow>(
+      `SELECT * FROM public_posts WHERE slug = ? AND ${LIVE_SQL}`,
+      [slug, nowIso, nowIso],
+    );
+    if (!post) return c.text("Not Found", 404);
+    return sendMarkdown(c, post.content_md);
+  });
+
+  // GET /p/:slug — single post (Korean); `:slug.md` answers the raw Markdown.
   app.get("/p/:slug", async (c) => {
     const slug = decodeSlug(c.req.param("slug"));
     // A malformed percent escape is a bad link, not a server fault: it used to throw URIError
@@ -1056,12 +1141,19 @@ export function registerPublicBlogRoutes(app: App, prefix: ApiPrefix, ctx: AppCo
     // `/p/shr_<token>` belongs to the SPA (share view). The route answered plain 404 text here,
     // so a reader who followed a share link never reached the app.
     if (slug.startsWith("shr_")) {
-      return c.html(SHARE_SHELL_HTML, 200, {
+      if (slug.endsWith(".md")) {
+        const content = await shareMarkdown(slug.slice(0, -3));
+        return content !== null ? sendMarkdown(c, content) : c.text("Not Found", 404);
+      }
+      const shell = SHARE_SHELL_HTML.replace("</head>", `${altTag(c.req.path)}\n</head>`);
+      return c.html(shell, 200, {
         "Cache-Control": "no-store",
         "X-Robots-Tag": "noindex",
       });
     }
 
+    const isMarkdown = slug.endsWith(".md");
+    const postSlug = isMarkdown ? slug.slice(0, -3) : slug;
     const readyErr = await ensureBlogTables();
     if (readyErr) return readyErr;
 
@@ -1071,12 +1163,13 @@ export function registerPublicBlogRoutes(app: App, prefix: ApiPrefix, ctx: AppCo
 
     const post = await deps.storage.first<PublicPostRow>(
       `SELECT * FROM public_posts WHERE slug = ? AND ${LIVE_SQL}`,
-      [slug, nowIso, nowIso],
+      [postSlug, nowIso, nowIso],
     );
 
     if (!post) {
       return c.text("Not Found", 404);
     }
+    if (isMarkdown) return sendMarkdown(c, post.content_md);
 
     // Increment view counter (fire-and-forget). Phase 3: a view is bookkeeping, so at 85% of the
     // day's write budget it is the first thing to stop — the page still renders.
@@ -1111,17 +1204,24 @@ export function registerPublicBlogRoutes(app: App, prefix: ApiPrefix, ctx: AppCo
     return c.html(html, 200, { "Cache-Control": "public, max-age=60" });
   });
 
-  // GET /en/p/:slug — single post (English)
+  // GET /en/p/:slug — single post (English); `:slug.md` answers the raw Markdown.
   app.get("/en/p/:slug", async (c) => {
     const slug = decodeSlug(c.req.param("slug"));
     if (slug === null) return c.text("Not Found", 404);
     if (slug.startsWith("shr_")) {
-      return c.html(SHARE_SHELL_HTML, 200, {
+      if (slug.endsWith(".md")) {
+        const content = await shareMarkdown(slug.slice(0, -3));
+        return content !== null ? sendMarkdown(c, content) : c.text("Not Found", 404);
+      }
+      const shell = SHARE_SHELL_HTML.replace("</head>", `${altTag(c.req.path)}\n</head>`);
+      return c.html(shell, 200, {
         "Cache-Control": "no-store",
         "X-Robots-Tag": "noindex",
       });
     }
 
+    const isMarkdown = slug.endsWith(".md");
+    const postSlug = isMarkdown ? slug.slice(0, -3) : slug;
     const readyErr = await ensureBlogTables();
     if (readyErr) return readyErr;
 
@@ -1131,12 +1231,13 @@ export function registerPublicBlogRoutes(app: App, prefix: ApiPrefix, ctx: AppCo
 
     const post = await deps.storage.first<PublicPostRow>(
       `SELECT * FROM public_posts WHERE slug = ? AND ${LIVE_SQL}`,
-      [slug, nowIso, nowIso],
+      [postSlug, nowIso, nowIso],
     );
 
     if (!post) {
       return c.text("Not Found", 404);
     }
+    if (isMarkdown) return sendMarkdown(c, post.content_md);
 
     const today = new Date().toISOString().slice(0, 10);
     // Bookkeeping write: skipped at 85% of the day's budget (Phase 3), the page still renders.

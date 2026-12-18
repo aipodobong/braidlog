@@ -681,7 +681,17 @@ describe("9-B · MCP collaboration tools", () => {
     });
     const body = (await res.json()) as { result: { tools: Array<{ name: string; annotations: Record<string, boolean> }> } };
     const names = body.result.tools.map((tool) => tool.name).sort();
-    expect(names).toEqual(["add_comment", "get_summary", "ingest_note", "query_notes", "read_note", "update_note"]);
+    expect(names).toEqual([
+      "ack_inbox",
+      "add_comment",
+      "get_inbox",
+      "get_summary",
+      "ingest_note",
+      "list_comments",
+      "query_notes",
+      "read_note",
+      "update_note",
+    ]);
     for (const tool of body.result.tools) {
       expect(typeof tool.annotations.readOnlyHint).toBe("boolean");
       expect(typeof tool.annotations.destructiveHint).toBe("boolean");

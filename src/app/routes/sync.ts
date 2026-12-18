@@ -9,7 +9,7 @@
 // The cursor is the `(updated_at, id)` pair, not the timestamp: a bulk import writes many rows in
 // one millisecond, and `updated_at > cursor` would drop the rest of that millisecond.
 import { errText } from "../errors.js";
-import { intParam } from "../../lib/params.js";
+import { intParamClamped } from "../../lib/params.js";
 import { matchesEtag, withStorageRetry } from "./events.js";
 import type { AppContext } from "../context.js";
 import type { ApiPrefix, App } from "../types.js";
@@ -59,9 +59,18 @@ export function registerSyncRoute(app: App, prefix: ApiPrefix, ctx: AppContext):
     if (authErr instanceof Response) return authErr;
     if (authErr) return authErr;
 
-    const limit = intParam(c.req.query("limit"), DEFAULT_SYNC_LIMIT, 1, 500);
+    const limitInfo = intParamClamped(c.req.query("limit"), DEFAULT_SYNC_LIMIT, 1, 500);
+    const limit = limitInfo.value;
+    const limitClamped = limitInfo.clamped ? { limit_clamped: true } : {};
+    const rawCursor = (c.req.query("cursor") ?? "").trim();
+    const cursorParam = parseSyncCursor(rawCursor);
+    // An explicit cursor that is not `<timestamp>|<id>` is a caller bug: 400 ERR|invalid_cursor,
+    // never a silent restart from the head (which looks like "nothing changed").
+    if (rawCursor && !cursorParam && !(c.req.query("since") ?? "").trim()) {
+      return c.text(errText("invalid_cursor", 400).body, 400);
+    }
     const fromCursor =
-      parseSyncCursor(c.req.query("cursor")) ??
+      cursorParam ??
       (() => {
         const since = (c.req.query("since") ?? "").trim();
         const sinceId = (c.req.query("since_id") ?? "").trim();
@@ -175,6 +184,7 @@ export function registerSyncRoute(app: App, prefix: ApiPrefix, ctx: AppContext):
         items,
         deleted,
         has_more: hasMore,
+        ...limitClamped,
         now: new Date().toISOString(),
       },
       200,

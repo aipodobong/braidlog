@@ -410,6 +410,7 @@ export function renderBlogPostHtml(
   <title>${escapeHtml(post.title)} · ${escapeHtml(settings.site_title)}</title>
   <meta name="description" content="${escapeHtml(excerpt)}">
   <link rel="canonical" href="${escapeHtml(canonicalUrl)}">
+  <link rel="alternate" type="text/markdown" href="${escapeHtml(canonicalUrl)}.md">
   <link rel="alternate" hreflang="ko" href="${escapeHtml(hreflangKo)}">
   <link rel="alternate" hreflang="en" href="${escapeHtml(hreflangEn)}">
   <link rel="alternate" hreflang="x-default" href="${escapeHtml(hreflangKo)}">

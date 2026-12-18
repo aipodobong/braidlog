@@ -5,10 +5,11 @@
 // failure inside it can only remove warnings, never fail the write.
 import { findMissingWikilinks, lintMarkdown } from "../../lib/markdown-lint.js";
 import { wikilinkKey } from "../../lib/note-utils.js";
+import { knownMentionActors, unknownMentionWarnings } from "./guardrails.js";
 import type { AppDeps } from "../types.js";
 
 /** Titles this workspace knows, normalised to the key a wikilink resolves on. */
-export function createMarkdownLint(deps: AppDeps) {
+export function createMarkdownLint(deps: AppDeps, actorSet?: () => Promise<Iterable<string>>) {
   /** One indexed query per save, capped by the caller's link count (60). */
   async function knownTitles(keys: string[]): Promise<Set<string>> {
     if (keys.length === 0) return new Set();
@@ -36,7 +37,17 @@ export function createMarkdownLint(deps: AppDeps) {
     } catch {
       // A lint pass that cannot read the titles reports the text checks only.
     }
-    const warnings = [...base.warnings, ...missing].sort((a, b) => a.line - b.line);
+    // A handle like `@hark에게` resolves to `hark`; one that matches no actor is a warning.
+    let unknownMentions: Awaited<ReturnType<typeof unknownMentionWarnings>> = [];
+    if (actorSet) {
+      try {
+        const directory = await knownMentionActors(deps, await actorSet());
+        unknownMentions = unknownMentionWarnings(markdown, directory);
+      } catch {
+        // Cannot read the actor list: report the text and link checks only.
+      }
+    }
+    const warnings = [...base.warnings, ...missing, ...unknownMentions].sort((a, b) => a.line - b.line);
     return { warnings, counts: { ...base.counts, wikilinks: missing.length } };
   }
 

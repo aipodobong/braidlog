@@ -1,7 +1,7 @@
 // Realtime: the change feed, the SSE stream and admin webhooks.
 import { TOKEN_PREFIX } from "../constants.js";
 import { errText } from "../errors.js";
-import { intParam, isoSinceParam } from "../../lib/params.js";
+import { intParam, intParamClamped, isoSinceParam } from "../../lib/params.js";
 import { randomHex } from "../http/keys.js";
 import { classifyActor, sha256Hex } from "../../lib/note-utils.js";
 import { CHANGE_EVENT_TYPES, changeFeed, isAllowedWebhookUrl, SubscriberLimitError, webhookSignature } from "../../lib/change-feed.js";
@@ -144,7 +144,9 @@ export function registerChangesRoute(app: App, prefix: ApiPrefix, ctx: AppContex
     app.get(`${prefix}/changes`, async (c) => {
       const since = (c.req.query("since") ?? "").trim();
       const sinceId = (c.req.query("since_id") ?? "").trim();
-      const limit = intParam(c.req.query("limit"), DEFAULT_CHANGE_LIMIT, 1, 500);
+      const limitInfo = intParamClamped(c.req.query("limit"), DEFAULT_CHANGE_LIMIT, 1, 500);
+      const limit = limitInfo.value;
+      const limitClamped = limitInfo.clamped ? { limit_clamped: true } : {};
       const fields = (c.req.query("fields") ?? "").trim().toLowerCase() === "full" ? "full" : "lean";
       // Epoch milliseconds are accepted and compared as ISO, because that is what the rows store.
       // A value outside Date's range is dropped, not thrown: `since=9e30` was a 500.
@@ -281,7 +283,9 @@ export function registerChangesRoute(app: App, prefix: ApiPrefix, ctx: AppContex
           next_since_id: nextSinceId,
           now: new Date().toISOString(),
           fields,
+          limit,
           has_more: hasMore,
+          ...limitClamped,
           items,
           deleted,
         },

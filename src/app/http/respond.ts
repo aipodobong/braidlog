@@ -66,4 +66,15 @@ import { intParam } from "../../lib/params.js";
    * column that already exists raises and is ignored.
    */
 
-export { weakEtagOf, respondJsonWithEtag, shapePage };
+/**
+ * Does this caller want JSON error details? `?format=json` (the existing opt-in) or an
+ * `Accept: application/json` header (what most agent HTTP clients send by default).
+ */
+function wantsJson(c: {
+  req: { header: (name: string) => string | undefined; query: (name: string) => string | undefined };
+}): boolean {
+  if ((c.req.query("format") ?? "").trim().toLowerCase() === "json") return true;
+  return /application\/json/i.test(c.req.header("accept") ?? "");
+}
+
+export { weakEtagOf, respondJsonWithEtag, shapePage, wantsJson };

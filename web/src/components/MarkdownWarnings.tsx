@@ -81,6 +81,10 @@ function describe(warning: MarkdownWarning, t: T): string {
       return t("mdWarn.missingWikilink")
         .replace("{line}", line)
         .replace("{target}", String(warning.detail?.target ?? ""));
+    case "unknown_mention":
+      return t("mdWarn.unknownMention")
+        .replace("{line}", line)
+        .replace("{handle}", String(warning.detail?.handle ?? ""));
     default:
       return warning.message;
   }

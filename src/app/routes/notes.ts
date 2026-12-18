@@ -2,6 +2,7 @@
 import { MAX_TAGS, MAX_INGEST_BYTES, FILE_REF_RE } from "../constants.js";
 import { errText, batchChanges } from "../errors.js";
 import { readJsonBody } from "../http/body.js";
+import { wantsJson } from "../http/respond.js";
 import { embedsFileKey } from "../http/keys.js";
 import { parseExplicitTags, tagsTooLong, mergeTags, parseMemoMeta } from "../notes/meta.js";
 import { blocksToMarkdown, classifyActor, diffBlocks, extractHeadingsL1, extractSummaryL0, extractTitle, markdownToBlocks, publicBlocks, replaceCodeBlockText, stripFrontmatter } from "../../lib/note-utils.js";
@@ -45,18 +46,24 @@ async function syncNoteMentions(
  * agent needs to merge instead of guessing, capped so one 409 cannot burn thousands of tokens
  * on a rewritten 25KB note.
  */
+type ConflictContext = {
+  req: { header: (name: string) => string | undefined; query: (k: string) => string | undefined };
+  json: (body: Record<string, unknown>, status: 409, headers?: Record<string, string>) => Response;
+  text: (body: string, status: 409, headers?: Record<string, string>) => Response;
+};
+
 async function versionConflictResponse(
-  c: {
-    req: { query: (k: string) => string | undefined };
-    json: (body: Record<string, unknown>, status: 409) => Response;
-    text: (body: string, status: 409) => Response;
-  },
+  c: ConflictContext,
   deps: AppContext["deps"],
   row: MemoRow,
   expectedVersion: number,
   humans: ReadonlySet<string>,
 ): Promise<Response> {
-  if (c.req.query("format") !== "json") return c.text(errText("version_conflict", 409).body, 409);
+  // Every 409 names the version that is actually current, in a header a caller can read without
+  // parsing the body (`X-Current-Version`). `?format=json` or `Accept: application/json` adds
+  // the block-level detail to merge from.
+  const conflictHeaders = { "X-Current-Version": String(row.version) };
+  if (!wantsJson(c)) return c.text(errText("version_conflict", 409).body, 409, conflictHeaders);
   const [snapshot, lastEdit] = await Promise.all([
     deps.storage.first<{ content: string }>(
       "SELECT content FROM memo_snapshots WHERE memo_id = ? AND version = ? ORDER BY created_at DESC LIMIT 1",
@@ -100,6 +107,28 @@ async function versionConflictResponse(
         : `Merge changed_blocks into your draft and retry PUT /api/v1/pages/${row.id} with expected_version=${row.version}.`,
     },
     409,
+    conflictHeaders,
+  );
+}
+
+/**
+ * A write whose guarded UPDATE lost a race answers the same 409 as a stale `expected_version`:
+ * the latest row is read once so `X-Current-Version`, `current_version` and the block diff are the
+ * state the caller must merge against, not the row they read before the race.
+ */
+async function raceConflictResponse(
+  c: ConflictContext,
+  deps: AppContext["deps"],
+  actorSet: () => Promise<ReadonlySet<string>>,
+  id: string,
+  expectedVersion: number,
+): Promise<Response> {
+  const latest = await deps.storage.first<MemoRow>("SELECT * FROM memos WHERE id = ?", [id]);
+  if (latest) return versionConflictResponse(c, deps, latest, expectedVersion, await actorSet());
+  return c.json(
+    { ok: false, error: "ERR|version_conflict", current_version: expectedVersion + 1 },
+    409,
+    { "X-Current-Version": String(expectedVersion + 1) },
   );
 }
 
@@ -158,6 +187,40 @@ export async function resolveMemoId(
   );
   if (rows.length === 1) return { id: String(rows[0].id), ambiguous: false };
   return { id, ambiguous: rows.length > 1 };
+}
+
+/**
+ * The stored outline with each heading's block id (`b0`, `b1`, …), so a reader that picked a
+ * heading can immediately PATCH that block with `PATCH /pages/:id/blocks` instead of re-reading
+ * the body to count blocks. Headings past level 3 have no block unit and carry `block_id: null`.
+ */
+export function outlineHeadings(
+  row: Pick<MemoRow, "content" | "headings_json">,
+): Array<{ level: number; text: string; block_id: string | null }> {
+  let stored: Array<{ level?: unknown; text?: unknown }> = [];
+  try {
+    const parsed = JSON.parse(row.headings_json || "[]") as unknown;
+    if (Array.isArray(parsed)) stored = parsed as Array<{ level?: unknown; text?: unknown }>;
+  } catch {
+    stored = [];
+  }
+  const headingBlocks = markdownToBlocks(row.content).filter(
+    (block) => block.type === "h1" || block.type === "h2" || block.type === "h3",
+  );
+  let cursor = 0;
+  return stored.map((heading) => {
+    const level = Number(heading.level) || 1;
+    const text = String(heading.text ?? "");
+    let blockId: string | null = null;
+    for (let i = cursor; i < headingBlocks.length; i += 1) {
+      const block = headingBlocks[i];
+      if (block.type !== `h${level}` || block.text.trim() !== text.trim()) continue;
+      blockId = block.id;
+      cursor = i + 1;
+      break;
+    }
+    return { level, text, block_id: blockId };
+  });
 }
 
 export function registerNoteReadRoute(app: App, prefix: ApiPrefix, ctx: AppContext): void {
@@ -254,7 +317,7 @@ export function registerNoteReadRoute(app: App, prefix: ApiPrefix, ctx: AppConte
         return c.json({ id: row.id, title: row.title, summary_l0: row.summary_l0, version: row.version, last_actor: row.last_actor });
       }
       if (view === "outline") {
-        return c.json({ id: row.id, title: row.title, headings: JSON.parse(row.headings_json || "[]"), version: row.version });
+        return c.json({ id: row.id, title: row.title, headings: outlineHeadings(row), version: row.version });
       }
 
       const include = c.req.query("include") ?? "content_md";
@@ -450,7 +513,7 @@ export function registerNoteBlockRoutes(app: App, prefix: ApiPrefix, ctx: AppCon
       ]));
       // D-2: the snapshot commits only when this request's guarded UPDATE actually applied.
       if (batchChanges(patchRes[0]) !== 1 && !(await memoWriteApplied(id, nextVersion, nextContent))) {
-        return c.text(errText("version_conflict", 409).body, 409);
+        return raceConflictResponse(c, deps, actorSet, id, Number(body.expected_version));
       }
       // The note is committed here. Everything below is derived state (graph edges, the mention
       // inbox, the vector index): it runs after the response on Workers, and a lost pass is
@@ -598,7 +661,7 @@ export function registerNoteWriteRoutes(app: App, prefix: ApiPrefix, ctx: AppCon
       // row is at `nextVersion` with exactly `nextContent`), so a lost lock never leaves a second,
       // duplicate history entry behind.
       if (batchChanges(putRes[0]) !== 1 && !(await memoWriteApplied(id, nextVersion, nextContent))) {
-        return c.text(errText("version_conflict", 409).body, 409);
+        return raceConflictResponse(c, deps, actorSet, id, Number(parsedBody.expected_version));
       }
       // Derived state after the commit — see PATCH above. On Workers the response leaves at
       // once and this lands behind `ctx.waitUntil`.
@@ -787,7 +850,7 @@ export function registerNoteWriteRoutes(app: App, prefix: ApiPrefix, ctx: AppCon
           Number(after.pinned) !== pinned ||
           after.status !== status
         ) {
-          return c.text(errText("version_conflict", 409).body, 409);
+          return raceConflictResponse(c, deps, actorSet, id, typeof body.expected_version === "number" ? body.expected_version : row.version);
         }
       }
       await emitChange(c, "note.organized", { id, title: row.title, version: nextVersion }, c.get("auth").agentId, {
@@ -825,7 +888,7 @@ export function registerNoteWriteRoutes(app: App, prefix: ApiPrefix, ctx: AppCon
         const guarded = guardResponse(c, checkNoteWrite(c.get("auth"), row));
         if (guarded) return guarded;
         const out = await applyMemoFlags(id, c.get("auth"), row, route.patch);
-        if (!out.ok) return c.text(errText("version_conflict", 409).body, 409);
+        if (!out.ok) return raceConflictResponse(c, deps, actorSet, id, row.version);
         await emitChange(c, "note.organized", { id, title: row.title, version: out.version }, c.get("auth").agentId, {
           via: route.suffix.replace(":id/", ""),
           pinned: out.pinned,
@@ -920,7 +983,7 @@ export function registerNoteDeleteRoutes(app: App, prefix: ApiPrefix, ctx: AppCo
         },
       ]);
       if (batchChanges(delRes[0]) !== 1 && !(await memoStatusApplied(id, "trashed", nextVersion))) {
-        return c.text(errText("version_conflict", 409).body, 409);
+        return raceConflictResponse(c, deps, actorSet, id, row.version);
       }
       await deps.storage.execute("UPDATE public_posts SET status = 'deleted' WHERE memo_id = ?", [id]).catch(() => {});
       await emitChange(c, "note.deleted", { id, title: row.title, version: nextVersion }, auth.agentId, { soft: true });
@@ -948,7 +1011,7 @@ export function registerNoteDeleteRoutes(app: App, prefix: ApiPrefix, ctx: AppCo
         [auth.agentId, now, nextVersion, id, row.version],
       );
       if (restored.changes !== 1 && !(await memoStatusApplied(id, "normal", nextVersion))) {
-        return c.text(errText("version_conflict", 409).body, 409);
+        return raceConflictResponse(c, deps, actorSet, id, row.version);
       }
       // Trashing a published note marks its public post `deleted`; restoring it puts the post
       // back, so the author does not find a dead link and a republish that answers 409

@@ -377,6 +377,18 @@ export default {
   async fetch(request: Request, env: Env, ctx: ExecutionContext) {
     const url = new URL(request.url);
 
+    // `/.well-known/*` is discovery metadata, not a page: the SPA fallback used to answer it
+    // with index.html and a 200, which told a probe that a well-known document existed when it
+    // did not. A plain 404 is the honest answer until a real well-known route is added.
+    if (url.pathname.startsWith("/.well-known/")) {
+      return withSecurityHeaders(
+        new Response("404 Not Found", {
+          status: 404,
+          headers: { "content-type": "text/plain; charset=utf-8", "cache-control": "no-store" },
+        }),
+      );
+    }
+
     // `/p/shr_<token>` is a private share link and belongs to the SPA: the route layer only
     // knows public posts, so it answered such a path with plain 404 text and the reader never
     // reached the app. Serve the built `index.html` here, before the worker-first routes run.
@@ -384,8 +396,18 @@ export default {
     if (isSharePath && env.ASSETS && (request.method === "GET" || request.method === "HEAD")) {
       const shell = await env.ASSETS.fetch(new Request(new URL("/index.html", url).toString(), request));
       if (shell.ok) {
+        // The page announces its Markdown twin (`<share-url>.md`) to readers and crawlers.
+        let body: BodyInit | null = shell.body;
+        if (request.method !== "HEAD") {
+          const html = await shell.text();
+          const href = `${url.pathname.replace(/\/$/, "")}.md`;
+          body = html.replace(
+            "</head>",
+            `<link rel="alternate" type="text/markdown" href="${href.replace(/[&<>"']/g, (ch) => `&#${ch.charCodeAt(0)};`)}">\n</head>`,
+          );
+        }
         return withSecurityHeaders(
-          new Response(request.method === "HEAD" ? null : shell.body, {
+          new Response(body, {
             status: 200,
             headers: {
               "content-type": "text/html; charset=utf-8",
@@ -401,8 +423,8 @@ export default {
       url.pathname.startsWith("/blog/") ||
       url.pathname === "/en/blog" ||
       url.pathname.startsWith("/en/blog/") ||
-      (url.pathname.startsWith("/p/") && !url.pathname.startsWith("/p/shr_")) ||
-      url.pathname.startsWith("/en/p/") ||
+      (url.pathname.startsWith("/p/") && (!url.pathname.startsWith("/p/shr_") || url.pathname.endsWith(".md"))) ||
+      (url.pathname.startsWith("/en/p/") && (!url.pathname.startsWith("/en/p/shr_") || url.pathname.endsWith(".md"))) ||
       url.pathname === "/sitemap.xml" ||
       url.pathname === "/robots.txt" ||
       url.pathname === "/rss.xml" ||

@@ -62,7 +62,7 @@ if (existsSync(webIndexPath)) {
   app.use("*", serveStatic({ root: webRoot }));
   app.get("*", (c) => {
     const path = c.req.path;
-    if (path.startsWith("/api/") || path === "/llms.txt") return c.notFound();
+    if (path.startsWith("/api/") || path === "/llms.txt" || path.startsWith("/.well-known/")) return c.notFound();
     return c.html(indexHtml);
   });
 }

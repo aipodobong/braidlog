@@ -40,6 +40,10 @@ export type BudgetState = "ok" | "warn" | "blocked";
 
 export interface WriteBudgetSnapshot {
   day: string;
+  /** The budget day is always a UTC date (`day` is `YYYY-MM-DD` in UTC). */
+  day_timezone: "UTC";
+  /** ISO instant when the daily counter resets (00:00 UTC of the next day). */
+  resets_at: string;
   used: number;
   budget: number;
   pct: number;
@@ -125,8 +129,12 @@ export class WriteBudget {
     this.rollDay();
     const used = this.used;
     const pct = this.budget > 0 ? Math.min(999, Math.round((used / this.budget) * 1000) / 10) : 0;
+    const dayStart = Date.parse(`${this.day}T00:00:00.000Z`);
+    const resetsAt = Number.isFinite(dayStart) ? new Date(dayStart + 86_400_000).toISOString() : new Date(this.clock()).toISOString();
     return {
       day: this.day,
+      day_timezone: "UTC",
+      resets_at: resetsAt,
       used,
       budget: this.budget,
       pct,

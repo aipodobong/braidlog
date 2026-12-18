@@ -24,7 +24,7 @@ import { wikilinkKey } from "./note-utils.js";
 
 /** One non-blocking remark about a body. `code` is what a UI translates; `message` is for APIs. */
 export type MarkdownWarning = {
-  code: "unclosed_code_fence" | "table_column_mismatch" | "missing_wikilink";
+  code: "unclosed_code_fence" | "table_column_mismatch" | "missing_wikilink" | "unknown_mention";
   /** Human-readable English text, for an agent reading the JSON. */
   message: string;
   /** 1-based line in the body that was linted. */

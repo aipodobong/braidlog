@@ -1,7 +1,7 @@
 // Search or list notes (`GET /{prefix}/query`).
 import { errText } from "../errors.js";
 import { escapeLike, parseCursor } from "../http/keys.js";
-import { intParam } from "../../lib/params.js";
+import { intParam, intParamClamped } from "../../lib/params.js";
 import { MAX_TAG_LEN } from "../constants.js";
 import { respondJsonWithEtag, shapePage } from "../http/respond.js";
 import { classifyActor, normalizeFolder, normalizeTags } from "../../lib/note-utils.js";
@@ -18,12 +18,18 @@ export function registerQueryRoute(app: App, prefix: ApiPrefix, ctx: AppContext)
       if (authErr) return authErr;
 
       const q = (c.req.query("q") ?? "").trim();
-      const limit = intParam(c.req.query("limit"), 10, 1, 50);
+      const limitInfo = intParamClamped(c.req.query("limit"), 10, 1, 50);
+      const limit = limitInfo.value;
+      const limitClamped = limitInfo.clamped ? { limit_clamped: true } : {};
       const offset = intParam(c.req.query("offset"), 0, 0, 1_000_000);
       const format = (c.req.query("format") ?? "json").toLowerCase();
       // One cursor parameter, two shapes: a keyset cursor pages the timestamp-ordered list,
       // an `off|<n>` cursor pages search results (relevance order has no stable key).
-      const cursor = parseCursor((c.req.query("cursor") ?? "").trim());
+      // A cursor that is neither shape is a caller bug: answer 400 ERR|invalid_cursor instead of
+      // silently starting over at page 1 (which made a typo look like "no more rows").
+      const rawCursor = (c.req.query("cursor") ?? "").trim();
+      const cursor = rawCursor ? parseCursor(rawCursor) : null;
+      if (rawCursor && !cursor) return c.text(errText("invalid_cursor", 400).body, 400);
       const listKeyset = cursor?.kind === "keyset" ? cursor : null;
       const pageOffset = cursor?.kind === "offset" ? cursor.offset : offset;
 
@@ -173,6 +179,7 @@ export function registerQueryRoute(app: App, prefix: ApiPrefix, ctx: AppContext)
           next_cursor,
           items: shaped.items,
           estimated_tokens: shaped.estimated_tokens,
+          ...limitClamped,
           ...(shaped.truncated ? { truncated: true } : {}),
         });
       }
@@ -373,6 +380,7 @@ export function registerQueryRoute(app: App, prefix: ApiPrefix, ctx: AppContext)
         ...(expansionInfo ? { ai_expansion: expansionInfo } : {}),
         items: shaped.items,
         estimated_tokens: shaped.estimated_tokens,
+        ...limitClamped,
         ...(shaped.truncated ? { truncated: true } : {}),
       });
     });

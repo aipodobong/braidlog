@@ -29,6 +29,8 @@ export function registerHealthRoute(app: App, prefix: ApiPrefix, ctx: AppContext
                 push_enabled: z.boolean(),
                 write_budget: z.object({
                   day: z.string(),
+                  day_timezone: z.literal("UTC"),
+                  resets_at: z.string(),
                   used: z.number(),
                   budget: z.number(),
                   pct: z.number(),
@@ -52,6 +54,8 @@ export function registerHealthRoute(app: App, prefix: ApiPrefix, ctx: AppContext
         push_enabled: Boolean(deps.webPush),
         write_budget: {
           day: budget.day,
+          day_timezone: budget.day_timezone,
+          resets_at: budget.resets_at,
           used: budget.used,
           budget: budget.budget,
           pct: budget.pct,

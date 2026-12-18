@@ -4,9 +4,9 @@
 // for me?" without listing the workspace. Mentions are stored (not re-parsed per request) so an
 // acknowledgement survives later edits to the same note.
 import { errText } from "../errors.js";
-import { intParam } from "../../lib/params.js";
+import { intParamClamped } from "../../lib/params.js";
 import type { AppContext } from "../context.js";
-import type { ApiPrefix, App } from "../types.js";
+import type { ApiPrefix, App, AppDeps } from "../types.js";
 
 interface MentionRow {
   id: string;
@@ -27,7 +27,7 @@ interface CommentRow {
   title: string;
 }
 
-interface InboxItem {
+export interface InboxItem {
   kind: "mention" | "comment";
   item_id: string;
   memo_id: string;
@@ -35,6 +35,98 @@ interface InboxItem {
   from_actor: string;
   snippet: string;
   created_at: string;
+}
+
+/**
+ * The inbox for one actor: unread @mentions plus comments other people wrote on notes this actor
+ * last edited. Shared by `GET /api/v1/inbox` and the MCP `get_inbox` tool.
+ */
+export async function readAgentInbox(
+  storage: AppDeps["storage"],
+  agentId: string,
+  limit: number,
+): Promise<InboxItem[]> {
+  let mentions: MentionRow[] = [];
+  let comments: CommentRow[] = [];
+  try {
+    [mentions, comments] = await Promise.all([
+      storage.query<MentionRow>(
+        `SELECT mn.id, mn.memo_id, mn.target_actor, mn.mentioned_by, mn.snippet, mn.created_at, m.title
+           FROM mentions mn JOIN memos m ON m.id = mn.memo_id
+          WHERE mn.target_actor = ? AND mn.read_at IS NULL AND m.status != 'trashed'
+          ORDER BY mn.created_at DESC LIMIT ?`,
+        [agentId, limit],
+      ),
+      // "My note" means I wrote its last version: that is the note a reply is aimed at.
+      storage.query<CommentRow>(
+        `SELECT c.id, c.memo_id, c.author, c.content, c.created_at, m.title
+           FROM comments c JOIN memos m ON m.id = c.memo_id
+          WHERE m.last_actor = ? AND c.author <> ? AND m.status != 'trashed'
+          ORDER BY c.created_at DESC LIMIT ?`,
+        [agentId, agentId, limit],
+      ),
+    ]);
+  } catch {
+    // A database that has not run migration 0008 has no mentions table; the inbox then
+    // still answers, just without that half, instead of failing the whole call.
+    mentions = [];
+    comments = [];
+  }
+  return [
+    ...mentions.map((row) => ({
+      kind: "mention" as const,
+      item_id: row.id,
+      memo_id: row.memo_id,
+      title: row.title,
+      from_actor: row.mentioned_by,
+      snippet: row.snippet,
+      created_at: row.created_at,
+    })),
+    ...comments.map((row) => ({
+      kind: "comment" as const,
+      item_id: row.id,
+      memo_id: row.memo_id,
+      title: row.title,
+      from_actor: row.author,
+      snippet: row.content.replace(/\s+/g, " ").trim().slice(0, 140),
+      created_at: row.created_at,
+    })),
+  ]
+    .sort((a, b) => (a.created_at < b.created_at ? 1 : -1))
+    .slice(0, limit);
+}
+
+/**
+ * Mark the caller's own mentions read. A mention that belongs to another actor is never touched
+ * even when its id is guessed (`AND target_actor = ?`). Returns the database error flag so the
+ * REST route can answer 503 while MCP turns it into a JSON-RPC error.
+ */
+export async function ackAgentInbox(
+  storage: AppDeps["storage"],
+  agentId: string,
+  input: { mentionIds: string[]; memoId: string },
+): Promise<{ ok: true; acked: number; read_at: string } | { ok: false }> {
+  const now = new Date().toISOString();
+  let acked = 0;
+  try {
+    if (input.memoId) {
+      const res = await storage.execute(
+        "UPDATE mentions SET read_at = ? WHERE target_actor = ? AND memo_id = ? AND read_at IS NULL",
+        [now, agentId, input.memoId],
+      );
+      acked += res.changes ?? 0;
+    }
+    for (const id of input.mentionIds) {
+      const res = await storage.execute(
+        "UPDATE mentions SET read_at = ? WHERE id = ? AND target_actor = ? AND read_at IS NULL",
+        [now, id, agentId],
+      );
+      acked += res.changes ?? 0;
+    }
+  } catch {
+    return { ok: false };
+  }
+  return { ok: true, acked, read_at: now };
 }
 
 /** One TOON line: pipe-joined, so a pipe inside a title or snippet must not split the record. */
@@ -51,56 +143,11 @@ export function registerInboxRoutes(app: App, prefix: ApiPrefix, ctx: AppContext
       const authErr = await authenticate(c, false);
       if (authErr) return authErr;
       const auth = c.get("auth");
-      const limit = intParam(c.req.query("limit"), 20, 1, 50);
+      const limitInfo = intParamClamped(c.req.query("limit"), 20, 1, 50);
+      const limit = limitInfo.value;
+      const limitClamped = limitInfo.clamped ? { limit_clamped: true } : {};
       const format = c.req.query("format") === "toon" ? "toon" : "json";
-      let mentions: MentionRow[] = [];
-      let comments: CommentRow[] = [];
-      try {
-        [mentions, comments] = await Promise.all([
-          deps.storage.query<MentionRow>(
-            `SELECT mn.id, mn.memo_id, mn.target_actor, mn.mentioned_by, mn.snippet, mn.created_at, m.title
-               FROM mentions mn JOIN memos m ON m.id = mn.memo_id
-              WHERE mn.target_actor = ? AND mn.read_at IS NULL AND m.status != 'trashed'
-              ORDER BY mn.created_at DESC LIMIT ?`,
-            [auth.agentId, limit],
-          ),
-          // "My note" means I wrote its last version: that is the note a reply is aimed at.
-          deps.storage.query<CommentRow>(
-            `SELECT c.id, c.memo_id, c.author, c.content, c.created_at, m.title
-               FROM comments c JOIN memos m ON m.id = c.memo_id
-              WHERE m.last_actor = ? AND c.author <> ? AND m.status != 'trashed'
-              ORDER BY c.created_at DESC LIMIT ?`,
-            [auth.agentId, auth.agentId, limit],
-          ),
-        ]);
-      } catch {
-        // A database that has not run migration 0008 has no mentions table; the inbox then
-        // still answers, just without that half, instead of failing the whole call.
-        mentions = [];
-        comments = [];
-      }
-      const items: InboxItem[] = [
-        ...mentions.map((row) => ({
-          kind: "mention" as const,
-          item_id: row.id,
-          memo_id: row.memo_id,
-          title: row.title,
-          from_actor: row.mentioned_by,
-          snippet: row.snippet,
-          created_at: row.created_at,
-        })),
-        ...comments.map((row) => ({
-          kind: "comment" as const,
-          item_id: row.id,
-          memo_id: row.memo_id,
-          title: row.title,
-          from_actor: row.author,
-          snippet: row.content.replace(/\s+/g, " ").trim().slice(0, 140),
-          created_at: row.created_at,
-        })),
-      ]
-        .sort((a, b) => (a.created_at < b.created_at ? 1 : -1))
-        .slice(0, limit);
+      const items = await readAgentInbox(deps.storage, auth.agentId, limit);
       if (format === "toon") {
         const lines = [`OK|mode=inbox|actor=${toonField(auth.agentId, 64)}|total=${items.length}`];
         for (const item of items) {
@@ -111,7 +158,7 @@ export function registerInboxRoutes(app: App, prefix: ApiPrefix, ctx: AppContext
         }
         return c.text(lines.join("\n"));
       }
-      return c.json({ ok: true, actor: auth.agentId, total: items.length, items });
+      return c.json({ ok: true, actor: auth.agentId, total: items.length, ...limitClamped, items });
     });
 
     // 2f.1 Acknowledge — write+. Marks the caller's own mentions read; a mention that belongs to
@@ -126,27 +173,11 @@ export function registerInboxRoutes(app: App, prefix: ApiPrefix, ctx: AppContext
         : [];
       const memoId = typeof body?.memo_id === "string" ? body.memo_id : "";
       if (ids.length === 0 && !memoId) return c.text(errText("invalid_payload", 400).body, 400);
-      const now = new Date().toISOString();
-      let acked = 0;
-      try {
-        if (memoId) {
-          const res = await deps.storage.execute(
-            "UPDATE mentions SET read_at = ? WHERE target_actor = ? AND memo_id = ? AND read_at IS NULL",
-            [now, auth.agentId, memoId],
-          );
-          acked += res.changes ?? 0;
-        }
-        for (const id of ids) {
-          const res = await deps.storage.execute(
-            "UPDATE mentions SET read_at = ? WHERE id = ? AND target_actor = ? AND read_at IS NULL",
-            [now, id, auth.agentId],
-          );
-          acked += res.changes ?? 0;
-        }
-      } catch {
+      const result = await ackAgentInbox(deps.storage, auth.agentId, { mentionIds: ids, memoId });
+      if (!result.ok) {
         return c.text(errText("mentions_unavailable", 503).body, 503);
       }
-      return c.json({ ok: true, acked, read_at: now });
+      return c.json({ ok: true, acked: result.acked, read_at: result.read_at });
     });
 
 }

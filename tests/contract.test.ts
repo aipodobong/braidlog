@@ -88,8 +88,10 @@ describe("Braidlog Contract Suite (48 checks)", () => {
     expect(guide.status).toBe(200);
     const guideText = await guide.text();
     expect(guideText).toContain("Braidlog");
-    // Phase 4 added lines 36–41; 23b is the update-a-note line the guide used to lack.
-    expect(guideText.split("\n").length).toBe(43);
+    // Phase 4 added lines 36–41; 23b is the update-a-note line the guide used to lack; 42–49 add
+    // the inbox, catch-up paths, mention particles, JSON errors, comment incremental, outline and
+    // Markdown twin, and the stateless MCP tools.
+    expect(guideText.split("\n").length).toBe(51);
     expect(guideText).toContain("GET /api/v1/sync");
     expect(guideText).toContain("write_budget");
     expect(guideText).toContain("/api/v1/tokens");
@@ -112,7 +114,7 @@ describe("Braidlog Contract Suite (48 checks)", () => {
     // line followed (the complaint that started it: llms.txt never said how to edit). llms.txt
     // stays a one-screen file, so the ceiling moves with the features and not to "however long
     // it gets".
-    expect(llmsText.split("\n").length).toBeLessThanOrEqual(41);
+    expect(llmsText.split("\n").length).toBeLessThanOrEqual(50);
     expect(llmsText).toContain("/api/v1/sync");
     expect(llmsText).toContain("/api/v1/push/settings");
   });
@@ -189,10 +191,17 @@ describe("Braidlog Contract Suite (48 checks)", () => {
     const { id } = await asJson(res);
 
     const l0 = await app.request(`/api/v1/pages/${id}?view=summary`, { headers: H_READ });
-    expect((await asJson(l0)).summary_l0).toContain("Main Title");
+    // A leading H1 equal to the title is not repeated in the 200-character L0 summary.
+    const summaryL0 = ((await asJson(l0)) as { summary_l0: string }).summary_l0;
+    expect(summaryL0).not.toContain("Main Title");
+    expect(summaryL0).toContain("Body text here.");
 
     const l1 = await app.request(`/api/v1/pages/${id}?view=outline`, { headers: H_READ });
-    expect((await asJson(l1)).headings.length).toBe(2);
+    const outline = (await asJson(l1)) as { headings: Array<{ text: string; block_id: string | null }> };
+    expect(outline.headings.length).toBe(2);
+    expect(outline.headings[0].text).toBe("Main Title");
+    expect(outline.headings[0].block_id).toBe("b0");
+    expect(outline.headings[1].block_id).toBe("b1");
 
     const full = await app.request(`/api/v1/pages/${id}`, { headers: H_READ });
     const etag = full.headers.get("ETag")!;
@@ -346,6 +355,9 @@ describe("Braidlog Contract Suite (48 checks)", () => {
       get_summary: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
       update_note: { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: false },
       add_comment: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
+      get_inbox: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+      ack_inbox: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+      list_comments: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
     };
     expect(list.result.tools.map((t) => t.name).sort()).toEqual(Object.keys(expected).sort());
     for (const tool of list.result.tools) {
@@ -1283,10 +1295,16 @@ describe("Braidlog Contract Suite (48 checks)", () => {
     expect(offsetPage.items.length).toBe(1);
     expect(offsetPage.items[0].id).toBe(second.items[0].id);
 
-    // A malformed cursor degrades to offset mode instead of erroring.
+    // A malformed cursor is a caller bug: 400 ERR|invalid_cursor (it used to restart at page 1).
     const bogus = await app.request("/api/v1/query?limit=2&cursor=not-a-cursor", { headers: H_READ });
-    expect(bogus.status).toBe(200);
-    expect(((await asJson(bogus)) as ListPage).items.length).toBe(2);
+    expect(bogus.status).toBe(400);
+    expect(await bogus.text()).toBe("ERR|invalid_cursor");
+    // A limit over the ceiling is clamped and says so.
+    const clamped = await app.request("/api/v1/query?limit=500", { headers: H_READ });
+    expect(clamped.status).toBe(200);
+    const clampedBody = (await asJson(clamped)) as ListPage & { limit: number; limit_clamped?: boolean };
+    expect(clampedBody.limit).toBe(50);
+    expect(clampedBody.limit_clamped).toBe(true);
 
     // 409 from a stale edit version — the editor surfaces note.editConflict for it.
     const created = (await asJson(

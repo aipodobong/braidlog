@@ -1,9 +1,11 @@
 // Agent-facing surfaces: the guide, byte telemetry, insights and the MCP endpoint.
-import { AGENT_GUIDE, MAX_COMMENT_BYTES } from "../constants.js";
+import { AGENT_GUIDE, MAX_COMMENT_BYTES, MAX_TAGS, MAX_TAG_LEN } from "../constants.js";
 import { errText } from "../errors.js";
 import { readTextWithLimit } from "../http/body.js";
-import { buildLocalInsight, extractHeadingsL1, extractSummaryL0, extractTags, extractTitle, sha256Hex, stripFrontmatter } from "../../lib/note-utils.js";
-import { carriesScope, checkNoteWrite } from "../notes/guardrails.js";
+import { buildLocalInsight, diffBlocks, extractHeadingsL1, extractSummaryL0, extractTags, extractTitle, markdownToBlocks, normalizeFolder, normalizeTags, publicBlocks, sha256Hex, stripFrontmatter } from "../../lib/note-utils.js";
+import { carriesScope, checkNoteWrite, checkTokenWrite } from "../notes/guardrails.js";
+import { ackAgentInbox, readAgentInbox } from "./inbox.js";
+import { outlineHeadings, resolveMemoId } from "./notes.js";
 import { mergeAgentTotals } from "../../lib/agent-stats.js";
 import type { AgentTotal } from "../../lib/agent-stats.js";
 import type { AppContext } from "../context.js";
@@ -21,6 +23,24 @@ import type { ApiPrefix, App, MemoRow } from "../types.js";
  */
 const MCP_TOOLS = [
   {
+    name: "get_inbox",
+    description: "What is waiting for me: unread @mentions and comments on notes I last edited (optional limit 1..50)",
+    inputSchema: { type: "object", properties: { limit: { type: "integer", minimum: 1, maximum: 50 } } },
+    annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+  },
+  {
+    name: "ack_inbox",
+    description: "Mark my mentions read ({ mention_ids: [...] } or { memo_id })",
+    inputSchema: {
+      type: "object",
+      properties: {
+        mention_ids: { type: "array", items: { type: "string" } },
+        memo_id: { type: "string" },
+      },
+    },
+    annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+  },
+  {
     name: "query_notes",
     description: "Search notes with L0 summaries (q is required; optional limit 1..50)",
     inputSchema: { type: "object", properties: { q: { type: "string" }, limit: { type: "integer", minimum: 1, maximum: 50 } }, required: ["q"] },
@@ -28,14 +48,36 @@ const MCP_TOOLS = [
   },
   {
     name: "read_note",
-    description: "Read note by ID",
+    description: "Read a note by id (a full UUID or a unique 4-36 character prefix). view=summary|outline|full; since_version returns only changed blocks",
+    inputSchema: {
+      type: "object",
+      properties: {
+        id: { type: "string" },
+        view: { type: "string", enum: ["summary", "outline", "full"] },
+        since_version: { type: "integer", minimum: 1 },
+      },
+      required: ["id"],
+    },
+    annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+  },
+  {
+    name: "list_comments",
+    description: "List the comments on a note (id accepts a short prefix)",
     inputSchema: { type: "object", properties: { id: { type: "string" } }, required: ["id"] },
     annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
   },
   {
     name: "ingest_note",
-    description: "Create note",
-    inputSchema: { type: "object", properties: { content: { type: "string" } }, required: ["content"] },
+    description: "Create note (optional folder and tags; a scoped token is bound to its folders)",
+    inputSchema: {
+      type: "object",
+      properties: {
+        content: { type: "string" },
+        folder: { type: "string" },
+        tags: { type: "array", items: { type: "string" } },
+      },
+      required: ["content"],
+    },
     annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
   },
   {
@@ -69,6 +111,11 @@ const MCP_TOOLS = [
     annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
   },
 ] as const;
+
+/** The MCP protocol revisions this stateless endpoint speaks (newest first). */
+const MCP_PROTOCOL_VERSIONS = ["2026-07-28", "2025-03-26"] as const;
+/** `tools/list` cache hint: the tool list is workspace-wide and changes only with a deploy. */
+const MCP_TOOLS_TTL_MS = 3_600_000;
 
 export function registerAgentGuideRoute(app: App, prefix: ApiPrefix, ctx: AppContext): void {
 
@@ -269,10 +316,15 @@ export function registerInsightRoute(app: App, prefix: ApiPrefix, ctx: AppContex
 export function registerMcpRoute(app: App, prefix: ApiPrefix, ctx: AppContext): void {
   const { deps, safeSyncWikilinkEdges, syncInboundWikilinks, authenticate, emitChange, writeBudget } = ctx;
 
-    // 14. MCP JSON-RPC 2.0
+    // 14. MCP JSON-RPC 2.0 — stateless (2026-07-28): a client may skip `initialize` and call
+    // `tools/list` / `tools/call` directly. The optional `Mcp-Method` and `Mcp-Name` request
+    // headers are recognised: they can supply the method and the tool name when the JSON body omits
+    // them (or carries no method at all), and `initialize` keeps answering for older clients.
     app.post(`${prefix}/mcp`, async (c) => {
       const authErr = await authenticate(c, false);
       if (authErr) return authErr;
+      const headerMethod = (c.req.header("mcp-method") ?? "").trim();
+      const headerName = (c.req.header("mcp-name") ?? "").trim();
       // Audit #1: the same capped reader ingest/import use. A declared Content-Length was the
       // only size check here, so a `Transfer-Encoding: chunked` body was buffered whole by
       // `c.req.text()` before the 1 MiB check ever ran. The stream is now counted as it arrives.
@@ -285,10 +337,15 @@ export function registerMcpRoute(app: App, prefix: ApiPrefix, ctx: AppContext): 
       try {
         parsed = JSON.parse(rawMcp);
       } catch {
-        // K4: an unparseable body is a JSON-RPC Parse error (-32700), distinct from Invalid Request.
-        // JSON-RPC over HTTP: the transport succeeded, so the status stays 200 and the
-        // error lives in the body (MCP clients read `error.code`, not the HTTP status).
-        return c.json({ jsonrpc: "2.0", id: null, error: { code: -32700, message: "Parse error" } }, 200);
+        if (headerMethod) {
+          // A stateless header-only call (`Mcp-Method: tools/list`, empty body) is not a parse error.
+          parsed = {};
+        } else {
+          // K4: an unparseable body is a JSON-RPC Parse error (-32700), distinct from Invalid Request.
+          // JSON-RPC over HTTP: the transport succeeded, so the status stays 200 and the
+          // error lives in the body (MCP clients read `error.code`, not the HTTP status).
+          return c.json({ jsonrpc: "2.0", id: null, error: { code: -32700, message: "Parse error" } }, 200);
+        }
       }
       if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
         return c.json({ jsonrpc: "2.0", id: null, error: { code: -32600, message: "Invalid Request" } }, 200);
@@ -303,22 +360,30 @@ export function registerMcpRoute(app: App, prefix: ApiPrefix, ctx: AppContext): 
       }
       const rpcId: string | number | null = typeof rawId === "string" || typeof rawId === "number" ? rawId : null;
       // #8: `jsonrpc` is not optional in JSON-RPC 2.0. A request without it (or announcing "1.0")
-      // is an Invalid Request — and, like every protocol error, it still answers HTTP 200.
-      if (rpc.jsonrpc !== "2.0") {
+      // is an Invalid Request unless the stateless `Mcp-Method` header named the method.
+      if (rpc.jsonrpc !== undefined && rpc.jsonrpc !== "2.0") {
         return c.json(
           { jsonrpc: "2.0", id: rpcId, error: { code: -32600, message: 'Invalid Request: jsonrpc must be "2.0"' } },
           200,
         );
       }
-      if (typeof rpc.method !== "string" || rpc.method.trim() === "") {
+      if (rpc.jsonrpc === undefined && !headerMethod) {
+        return c.json(
+          { jsonrpc: "2.0", id: rpcId, error: { code: -32600, message: 'Invalid Request: jsonrpc must be "2.0"' } },
+          200,
+        );
+      }
+      const bodyMethod = typeof rpc.method === "string" ? rpc.method.trim() : "";
+      const method = bodyMethod || headerMethod;
+      if (method === "") {
         return c.json(
           { jsonrpc: "2.0", id: rpcId, error: { code: -32600, message: "Invalid Request: method must be a non-empty string" } },
           200,
         );
       }
-      const method = rpc.method;
       // A request with no id, or a notifications/* method, is a notification: 202 with no body.
-      if (rawId === undefined || method.startsWith("notifications/")) {
+      // A header-driven stateless call is the exception: it expects its result even with no id.
+      if ((rawId === undefined && !headerMethod) || method.startsWith("notifications/")) {
         return c.body(null, 202);
       }
       // Every JSON-RPC error is delivered with HTTP 200: the call was accepted and the
@@ -347,22 +412,30 @@ export function registerMcpRoute(app: App, prefix: ApiPrefix, ctx: AppContext): 
               return rpcError(-32602, "Invalid params: clientInfo must be an object with a name");
             }
           }
+          const requestedVersion = typeof params.protocolVersion === "string" ? params.protocolVersion : "";
+          const protocolVersion = (MCP_PROTOCOL_VERSIONS as readonly string[]).includes(requestedVersion)
+            ? requestedVersion
+            : "2025-03-26";
           return c.json({
             jsonrpc: "2.0",
             id: rpcId,
             result: {
-              protocolVersion: "2025-03-26",
+              protocolVersion,
               serverInfo: { name: "braidlog", version: "2.0.0" },
-              capabilities: { tools: {} },
+              capabilities: { tools: { listChanged: false } },
               // Phase 4: collaboration without polling. A client that can hold a connection reads
               // the SSE stream; one that cannot registers a webhook. Both carry the same event
               // shape, so a tool call and an event describe the same note the same way.
+              // Stateless (2026-07-28): no session is required — tools/list and tools/call answer
+              // directly, and `Mcp-Method` / `Mcp-Name` headers are accepted as an alternative to
+              // naming the method and tool in the JSON body.
               instructions: [
-                "Braidlog MCP: query_notes, read_note, ingest_note, get_summary, update_note, add_comment.",
-                "update_note requires expected_version; a 409 answer carries the current version.",
+                "Braidlog MCP is stateless: call tools/list or tools/call directly, no initialize needed.",
+                "Tools: get_inbox, ack_inbox, query_notes, read_note, list_comments, ingest_note, get_summary, update_note, add_comment.",
+                "Start each turn with get_inbox; ack what you handled with ack_inbox. read_note accepts view=summary|outline|full, since_version, and a short id prefix.",
+                "update_note requires expected_version; a 409 answer carries current_version and X-Current-Version.",
                 "Live events: GET /api/v1/events/stream (SSE, text/event-stream, `Last-Event-ID` replays).",
-                "No long connection: POST /api/v1/webhooks registers a signed POST per matching event.",
-                "Cheap catch-up after a disconnect: GET /api/v1/sync?cursor=<cursor> (weak ETag, 304).",
+                "Cheap catch-up: GET /api/v1/sync?cursor=<cursor> (weak ETag, 304) or GET /api/v1/changes?since=<iso>&since_id=<id>.",
               ].join(" "),
             },
           });
@@ -371,24 +444,74 @@ export function registerMcpRoute(app: App, prefix: ApiPrefix, ctx: AppContext): 
           return c.json({
             jsonrpc: "2.0",
             id: rpcId,
-            result: { tools: MCP_TOOLS },
+            // Cache hint: the tool list only changes with a deploy, so a client may hold it for
+            // an hour across calls (and across a stateless reconnect).
+            result: { tools: MCP_TOOLS, ttlMs: MCP_TOOLS_TTL_MS, cacheScope: "workspace" },
           });
         }
         if (method === "tools/call") {
           // #10: arguments are validated by type, not by `String(...)` coercion. An object sent as
           // `content` used to become "[object Object]" and create a nonsense note.
+          if ((rpc.params === undefined || rpc.params === null) && headerName) {
+            rpc.params = { name: headerName, arguments: {} };
+          }
           if (rpc.params === undefined || rpc.params === null || typeof rpc.params !== "object" || Array.isArray(rpc.params)) {
             return rpcError(-32602, "Invalid params: tools/call requires an object with name and arguments");
           }
           const params = rpc.params as Record<string, unknown>;
-          if (typeof params.name !== "string" || params.name.trim() === "") {
+          // `Mcp-Name` header may name the tool when the JSON body does not.
+          const toolName = typeof params.name === "string" && params.name.trim() !== "" ? params.name : headerName;
+          if (toolName === "") {
             return rpcError(-32602, "Invalid params: tool name must be a non-empty string");
           }
-          const name = params.name;
+          const name = toolName;
           if (params.arguments !== undefined && (params.arguments === null || typeof params.arguments !== "object" || Array.isArray(params.arguments))) {
             return rpcError(-32602, "Invalid params: arguments must be an object");
           }
           const args = (params.arguments ?? {}) as Record<string, unknown>;
+          const textResult = (body: unknown) =>
+            c.json({ jsonrpc: "2.0", id: rpcId, result: { content: [{ type: "text", text: JSON.stringify(body) }] } });
+          if (name === "get_inbox") {
+            const auth = c.get("auth");
+            if (args.limit !== undefined && typeof args.limit !== "number") {
+              return rpcError(-32602, "Invalid params: limit must be a number", "invalid_limit");
+            }
+            const requested = Number(args.limit ?? 20);
+            const limit = Number.isFinite(requested) ? Math.min(Math.max(Math.trunc(requested), 1), 50) : 20;
+            const items = await readAgentInbox(deps.storage, auth.agentId, limit);
+            return textResult({ ok: true, actor: auth.agentId, total: items.length, items });
+          }
+          if (name === "ack_inbox") {
+            const auth = c.get("auth");
+            if (deps.readOnlyDemo) return rpcError(-32003, "Read-only demo: writes are disabled", "demo_read_only");
+            if (auth.role === "read") return rpcError(-32003, "Read-only token cannot acknowledge mentions", "forbidden_read_only_token");
+            if (args.mention_ids !== undefined && (!Array.isArray(args.mention_ids) || !args.mention_ids.every((id) => typeof id === "string"))) {
+              return rpcError(-32602, "Invalid params: mention_ids must be an array of strings", "invalid_payload");
+            }
+            if (args.memo_id !== undefined && typeof args.memo_id !== "string") {
+              return rpcError(-32602, "Invalid params: memo_id must be a string", "invalid_payload");
+            }
+            const ids = Array.isArray(args.mention_ids) ? (args.mention_ids as string[]).slice(0, 50) : [];
+            const memoId = typeof args.memo_id === "string" ? args.memo_id : "";
+            if (ids.length === 0 && !memoId) return rpcError(-32602, "Invalid params: mention_ids or memo_id is required", "invalid_payload");
+            const result = await ackAgentInbox(deps.storage, auth.agentId, { mentionIds: ids, memoId });
+            if (!result.ok) return rpcError(-32603, "Inbox is unavailable", "mentions_unavailable");
+            return textResult({ ok: true, acked: result.acked, read_at: result.read_at });
+          }
+          if (name === "list_comments") {
+            if (typeof args.id !== "string" || !args.id.trim()) {
+              return rpcError(-32602, "Invalid params: id must be a non-empty string", "invalid_id");
+            }
+            const resolved = await resolveMemoId(deps.storage, args.id.trim());
+            const memo = await deps.storage.first<{ id: string; status: string }>("SELECT id, status FROM memos WHERE id = ?", [resolved.id]);
+            if (!memo) return rpcError(-32004, "Note not found");
+            if (memo.status === "trashed") return textResult({ ok: true, id: memo.id, total: 0, items: [], trashed: true });
+            const rows = await deps.storage.query<Record<string, unknown>>(
+              "SELECT id, content, author, created_at, updated_at FROM comments WHERE memo_id = ? ORDER BY created_at ASC, id ASC",
+              [memo.id],
+            );
+            return textResult({ ok: true, id: memo.id, total: rows.length, items: rows });
+          }
           if (name === "query_notes") {
             if (typeof args.q !== "string") return rpcError(-32602, "Invalid params: q must be a string", "invalid_query");
             // An empty query used to match everything (`instr(content, '') > 0`), which made a
@@ -415,42 +538,134 @@ export function registerMcpRoute(app: App, prefix: ApiPrefix, ctx: AppContext): 
             if (typeof args.id !== "string" || !args.id.trim()) {
               return rpcError(-32602, "Invalid params: id must be a non-empty string", "invalid_id");
             }
+            // A short id prefix (`a897fccc`, `a897fccc-487f`, `a897fccc487f`) resolves exactly as
+            // `GET /pages/:id` resolves it.
+            const resolved = await resolveMemoId(deps.storage, args.id.trim());
             // R5: archived notes are readable over REST (`GET /pages/:id`), so MCP reads them too;
             // only trash stays out of reach.
-            const row = await deps.storage.first(
-              "SELECT id, title, content, version, status FROM memos WHERE id = ? AND status IN ('normal', 'archived')",
-              [args.id.trim()],
+            const row = await deps.storage.first<{
+              id: string;
+              title: string;
+              content: string;
+              summary_l0: string;
+              headings_json: string;
+              version: number;
+              status: string;
+            }>(
+              "SELECT id, title, content, summary_l0, headings_json, version, status FROM memos WHERE id = ? AND status IN ('normal', 'archived')",
+              [resolved.id],
             );
             if (!row) return rpcError(-32004, "Note not found");
-            return c.json({ jsonrpc: "2.0", id: rpcId, result: { content: [{ type: "text", text: JSON.stringify(row) }] } });
+            const view = typeof args.view === "string" ? args.view.trim().toLowerCase() : "full";
+            if (view !== "summary" && view !== "outline" && view !== "full") {
+              return rpcError(-32602, "Invalid params: view must be summary, outline or full", "invalid_view");
+            }
+            if (args.since_version !== undefined && (typeof args.since_version !== "number" || !Number.isInteger(args.since_version) || args.since_version < 1)) {
+              return rpcError(-32602, "Invalid params: since_version must be a positive integer", "invalid_since_version");
+            }
+            if (view === "summary") {
+              return textResult({ id: row.id, title: row.title, summary_l0: row.summary_l0, version: row.version });
+            }
+            if (view === "outline") {
+              return textResult({ id: row.id, title: row.title, headings: outlineHeadings(row), version: row.version });
+            }
+            if (typeof args.since_version === "number") {
+              const sinceVersion = args.since_version;
+              if (sinceVersion >= row.version) {
+                return textResult({
+                  id: row.id,
+                  version: row.version,
+                  since_version: sinceVersion,
+                  mode: "diff",
+                  changed_blocks: [],
+                  removed_block_ids: [],
+                  unchanged_count: markdownToBlocks(row.content).length,
+                });
+              }
+              const snapshot = await deps.storage.first<{ content: string }>(
+                "SELECT content FROM memo_snapshots WHERE memo_id = ? AND version = ? ORDER BY created_at DESC LIMIT 1",
+                [row.id, sinceVersion],
+              );
+              if (snapshot) {
+                const diff = diffBlocks(snapshot.content, row.content);
+                return textResult({
+                  id: row.id,
+                  version: row.version,
+                  since_version: sinceVersion,
+                  mode: "diff",
+                  changed_blocks: publicBlocks(diff.changed_blocks),
+                  removed_block_ids: diff.removed_block_ids,
+                  unchanged_count: diff.unchanged_count,
+                });
+              }
+              return textResult({
+                id: row.id,
+                title: row.title,
+                content: row.content,
+                version: row.version,
+                status: row.status,
+                diff_fallback: "snapshot_not_found",
+              });
+            }
+            return textResult({ id: row.id, title: row.title, content: row.content, version: row.version, status: row.status });
           }
           if (name === "ingest_note") {
             const auth = c.get("auth");
             if (deps.readOnlyDemo) return rpcError(-32003, "Read-only demo: writes are disabled", "demo_read_only");
             if (auth.role === "read") return rpcError(-32003, "Read-only token cannot create notes", "forbidden_read_only_token");
-            // MCP is a write surface too: the REST ingest refuses a comment-only token and a
-            // token whose folders are scoped, and this tool had no such check, so it was the way
-            // around both (QA keyring P1). `ingest_note` takes no folder, so a scoped token could
-            // only land outside its scope — it is refused outright.
-            if (auth.commentOnly) {
-              return rpcError(-32003, "Comment-only token cannot create notes", "comment_only_token");
-            }
-            if (carriesScope(auth)) {
-              return rpcError(-32003, "A scoped token cannot create notes over MCP; use POST /api/v1/ingest with a folder", "folder_scope_denied");
-            }
             if (typeof args.content !== "string") {
               return rpcError(-32602, "Invalid params: content must be a string", "invalid_content");
             }
+            // Optional folder and tags, validated exactly like REST ingest.
+            let folder = "";
+            if (args.folder !== undefined) {
+              if (typeof args.folder !== "string") return rpcError(-32602, "Invalid params: folder must be a string", "invalid_folder");
+              const normalized = normalizeFolder(args.folder);
+              if (normalized === null) return rpcError(-32602, "Invalid params: invalid folder", "invalid_folder");
+              folder = normalized;
+            }
+            let explicitTags: string[] = [];
+            if (args.tags !== undefined) {
+              if (!Array.isArray(args.tags) || !args.tags.every((tag) => typeof tag === "string")) {
+                return rpcError(-32602, "Invalid params: tags must be an array of strings", "invalid_tags");
+              }
+              explicitTags = normalizeTags(args.tags);
+            }
+            // The same guard as REST ingest: a comment-only token creates nothing, and a scoped
+            // token may only create inside its folders (the folder it asked for, or the root for
+            // an unscoped token).
+            const guard = checkTokenWrite(auth, { targetFolder: folder, bodyWrite: true });
+            if (guard) return rpcError(-32003, guard.body, guard.body.replace(/^ERR\|/, ""));
             const content = stripFrontmatter(args.content);
             if (!content.trim()) return rpcError(-32602, "Empty content", "empty_content");
+            const tags = [...new Set([...normalizeTags(explicitTags), ...extractTags(content)])];
+            if (tags.some((tag) => tag.length > MAX_TAG_LEN)) return rpcError(-32602, "Tag is too long", "tag_too_long");
+            if (tags.length > MAX_TAGS) return rpcError(-32602, "Too many tags", "too_many_tags");
             const hash = await sha256Hex(content);
-            const existing = await deps.storage.first<{ id: string; version: number; status: string }>(
-              "SELECT id, version, status FROM memos WHERE ingest_hash = ?",
+            const existing = await deps.storage.first<{ id: string; version: number; status: string; folder: string | null; tags_json: string }>(
+              "SELECT id, version, status, folder, tags_json FROM memos WHERE ingest_hash = ?",
               [hash],
             );
             if (existing) {
-              const text = async (body: Record<string, unknown>) =>
-                c.json({ jsonrpc: "2.0", id: rpcId, result: { content: [{ type: "text", text: JSON.stringify(body) }] } });
+              const dedupGuard = checkTokenWrite(auth, { targetFolder: existing.folder ?? "", bodyWrite: false });
+              if (dedupGuard) return rpcError(-32003, dedupGuard.body, dedupGuard.body.replace(/^ERR\|/, ""));
+              let tagsApplied = 0;
+              if (explicitTags.length > 0) {
+                let prevTags: string[] = [];
+                try {
+                  const parsed = JSON.parse(existing.tags_json || "[]") as unknown;
+                  if (Array.isArray(parsed)) prevTags = parsed.filter((tag): tag is string => typeof tag === "string");
+                } catch {
+                  prevTags = [];
+                }
+                const merged = [...new Set([...prevTags, ...normalizeTags(explicitTags)])];
+                if (merged.length > MAX_TAGS) return rpcError(-32602, "Too many tags", "too_many_tags");
+                if (merged.length !== prevTags.length) {
+                  await deps.storage.execute("UPDATE memos SET tags_json = ? WHERE id = ?", [JSON.stringify(merged), existing.id]);
+                  tagsApplied = 1;
+                }
+              }
+              const tagPatch = tagsApplied ? { tags_applied: 1 } : {};
               if (existing.status === "trashed") {
                 // M2: dedup must restore a trashed note exactly like REST POST /ingest.
                 await deps.storage.execute(
@@ -462,23 +677,23 @@ export function registerMcpRoute(app: App, prefix: ApiPrefix, ctx: AppContext): 
                 await emitChange(c, "note.restored", { id: existing.id, title: extractTitle(content), version: existing.version }, auth.agentId, {
                   via: "mcp_dedup_restore",
                 });
-                return text({ ok: true, id: existing.id, version: existing.version, dedup: 1, restored: 1 });
+                return textResult({ ok: true, id: existing.id, version: existing.version, dedup: 1, restored: 1, ...tagPatch });
               }
               await safeSyncWikilinkEdges(existing.id, content);
-              return text({ ok: true, id: existing.id, version: existing.version, dedup: 1 });
+              return textResult({ ok: true, id: existing.id, version: existing.version, dedup: 1, ...tagPatch });
             }
             const id = crypto.randomUUID();
             const now = new Date().toISOString();
             const title = extractTitle(content);
             try {
               await deps.storage.execute(
-                "INSERT INTO memos (id, content, title, summary_l0, headings_json, tags_json, version, last_actor, status, ingest_hash, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, 1, ?, 'normal', ?, ?, ?)",
-                [id, content, title, extractSummaryL0(content), JSON.stringify(extractHeadingsL1(content)), JSON.stringify(extractTags(content)), auth.agentId, hash, now, now],
+                "INSERT INTO memos (id, content, title, summary_l0, headings_json, tags_json, version, last_actor, status, ingest_hash, created_at, updated_at, folder, pinned) VALUES (?, ?, ?, ?, ?, ?, 1, ?, 'normal', ?, ?, ?, ?, 0)",
+                [id, content, title, extractSummaryL0(content), JSON.stringify(extractHeadingsL1(content)), JSON.stringify(tags), auth.agentId, hash, now, now, folder],
               );
             } catch {
               const race = await deps.storage.first<{ id: string; version: number }>("SELECT id, version FROM memos WHERE ingest_hash = ?", [hash]);
               if (race) {
-                return c.json({ jsonrpc: "2.0", id: rpcId, result: { content: [{ type: "text", text: JSON.stringify({ ok: true, id: race.id, version: race.version, dedup: 1 }) }] } });
+                return textResult({ ok: true, id: race.id, version: race.version, dedup: 1 });
               }
               return rpcError(-32603, "Could not create the note", "ingest_failed");
             }
@@ -488,8 +703,8 @@ export function registerMcpRoute(app: App, prefix: ApiPrefix, ctx: AppContext): 
             }
             await safeSyncWikilinkEdges(id, content);
             await syncInboundWikilinks(title, id).catch(() => 0);
-            await emitChange(c, "note.created", { id, title, version: 1 }, auth.agentId, { via: "mcp" });
-            return c.json({ jsonrpc: "2.0", id: rpcId, result: { content: [{ type: "text", text: JSON.stringify({ ok: true, id, version: 1, dedup: 0, actor: auth.agentId }) }] } });
+            await emitChange(c, "note.created", { id, title, version: 1 }, auth.agentId, { via: "mcp", folder, tags });
+            return textResult({ ok: true, id, version: 1, dedup: 0, actor: auth.agentId, folder, tags });
           }
           if (name === "get_summary") {
             const auth = c.get("auth");
@@ -521,7 +736,14 @@ export function registerMcpRoute(app: App, prefix: ApiPrefix, ctx: AppContext): 
                       archived: Number(noteRow[0]?.archived ?? 0),
                       tags: Number(tagRow?.tags ?? 0),
                       actors: actors.map((row) => row.last_actor),
-                      write_budget: { day: budget.day, used: budget.used, budget: budget.budget, state: budget.state },
+                      write_budget: {
+                        day: budget.day,
+                        day_timezone: budget.day_timezone,
+                        resets_at: budget.resets_at,
+                        used: budget.used,
+                        budget: budget.budget,
+                        state: budget.state,
+                      },
                       caller: auth.agentId,
                     }),
                   },

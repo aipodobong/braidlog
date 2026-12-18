@@ -32,7 +32,7 @@ export function createAppContext(rawDeps: AppDeps) {
 
   const state = createAppState(deps);
   const wikilinks = createWikilinkSync(deps);
-  const markdownLint = createMarkdownLint(deps);
+  const markdownLint = createMarkdownLint(deps, () => state.actorSet());
   const noteWrite = createNoteWriteHelpers(deps);
   const auth = createAuthHelpers(deps, { forgetHumanActorCache: state.forgetHumanActorCache });
   const realtime = createRealtime(deps);

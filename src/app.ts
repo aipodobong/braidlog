@@ -28,6 +28,27 @@ export function createBraidlogApp(deps: AppDeps) {
     c.res = withSecurityHeaders(c.res);
   });
 
+  // JSON error negotiation: a caller asking for JSON (`Accept: application/json` or
+  // `?format=json`) receives `{ ok: false, error: "ERR|..." }` for every error answer, while
+  // the plain `ERR|<code>` text stays the default all existing clients read. Responses that are
+  // already JSON (the richer 409, guard refusals) are left exactly as they are.
+  app.use("/api/*", async (c, next) => {
+    await next();
+    if (c.res.status < 400) return;
+    const format = (c.req.query("format") ?? "").trim().toLowerCase();
+    const accept = c.req.header("accept") ?? "";
+    if (format !== "json" && !/application\/json/i.test(accept)) return;
+    const contentType = c.res.headers.get("content-type") ?? "";
+    if (contentType.includes("application/json")) return;
+    const text = (await c.res.clone().text().catch(() => "")).trim();
+    const firstLine = text.split(/\r?\n/)[0]?.trim() ?? "";
+    if (!firstLine.startsWith("ERR|")) return;
+    const headers = new Headers(c.res.headers);
+    headers.set("content-type", "application/json; charset=utf-8");
+    headers.delete("content-length");
+    c.res = new Response(JSON.stringify({ ok: false, error: firstLine }), { status: c.res.status, headers });
+  });
+
   // A thrown storage/internal exception must still answer in the documented wire format
   // instead of Hono's plain-text "Internal Server Error" (audit N2).
   app.onError((err, c) => {

@@ -4,7 +4,7 @@ import { escapeLike } from "../http/keys.js";
 import { respondJsonWithEtag } from "../http/respond.js";
 import { classifyActor, normalizeFolder } from "../../lib/note-utils.js";
 import { carriesScope } from "../notes/guardrails.js";
-import { intParam } from "../../lib/params.js";
+import { intParam, intParamClamped } from "../../lib/params.js";
 import type { AppContext } from "../context.js";
 import type { ApiPrefix, App, MemoRow } from "../types.js";
 
@@ -362,7 +362,9 @@ export function registerLibraryRoutes(app: App, prefix: ApiPrefix, ctx: AppConte
     app.get(`${prefix}/activity`, async (c) => {
       const authErr = await authenticate(c, false);
       if (authErr) return authErr;
-      const limit = intParam(c.req.query("limit"), 50, 1, 200);
+      const limitInfo = intParamClamped(c.req.query("limit"), 50, 1, 200);
+      const limit = limitInfo.value;
+      const limitClamped = limitInfo.clamped ? { limit_clamped: true } : {};
       const memoFilter = (c.req.query("memo_id") ?? "").trim();
       const actorFilter = (c.req.query("actor") ?? "").trim();
       const memoClause = memoFilter ? " AND s.memo_id = ?" : "";
@@ -425,7 +427,7 @@ export function registerLibraryRoutes(app: App, prefix: ApiPrefix, ctx: AppConte
       ]
         .sort((a, b) => (a.created_at === b.created_at ? (a.id < b.id ? 1 : -1) : a.created_at < b.created_at ? 1 : -1))
         .slice(0, limit);
-      return respondJsonWithEtag(c, { ok: true, limit, total: timeline.length, items: timeline });
+      return respondJsonWithEtag(c, { ok: true, limit, total: timeline.length, ...limitClamped, items: timeline });
     });
 
     // 2d. Version history — read+ (public in READ_ONLY_DEMO for a live note).

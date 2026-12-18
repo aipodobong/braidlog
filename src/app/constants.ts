@@ -44,6 +44,14 @@ const AGENT_GUIDE = [
   "39. Phone alerts: POST /api/v1/push/subscribe {endpoint, keys:{p256dh,auth}, filter: all|agents|comments}; a write you made yourself is never pushed to you.",
   "40. Restore a whole workspace: GET /api/v1/export (streamed JSON, `?blobs=1` inlines attachments; the same document re-imports as-is), POST /api/v1/import (gzip accepted, 48 MiB / 5000 files), POST /api/v1/export/verify checks counts, references, hashes and blobs without writing.",
   "41. Blog: a person publishes with POST /api/v1/public-posts/publish ({memo_id, html?, slug?}); `html` is sanitised and served as-is. Bake, schedule and flip: PUT /public-posts/:id/draft-html, POST /public-posts/:id/schedule {at}, POST /public-posts/run-due. The prompt is editable at GET/PUT /api/v1/blog/publish-prompt ({{title}}, {{body}}).",
+  "42. Inbox first: GET /api/v1/inbox returns unread @mentions and comments on notes you last edited (?limit= 1..50, ?format=toon); acknowledge with POST /api/v1/inbox/ack {mention_ids:[...]} or {memo_id}.",
+  "43. Catch-up — pick by need: /inbox (is anything waiting for me? call this first) · /events/stream (live SSE while you hold a connection; Last-Event-ID replays) · /sync?cursor=<cursor> (cheapest interval poll, weak ETag/304) · /changes?since=<iso>&since_id=<id> (delta with tombstones, same-millisecond safe).",
+  "44. Korean particles in mentions: @hark에게, @hark님, @rina2에게 resolve to the longest known actor prefix (hark, rina2); an @handle matching no actor rides back as a non-blocking `unknown_mention` warning on /lint, /ingest and comment responses.",
+  "45. Errors as JSON: send Accept: application/json or ?format=json and every error is {ok:false,error:'ERR|...'} (plain ERR|<code> stays the default). 409 version_conflict always carries X-Current-Version and, in JSON mode, current_version/last_actor/changed_block_ids. Invalid cursor -> 400 ERR|invalid_cursor; a clamped limit adds limit_clamped:true.",
+  "46. Comments incremental: GET /api/v1/pages/:id/comments?limit=&since=<iso|created_at|id>&view=summary (200-char content); GET /api/v1/comments/:cid reads one comment.",
+  "47. Layered read additions: view=outline headings carry block_id; summary_l0 no longer repeats a leading H1 that equals the title; GET /api/v1/health write_budget carries day_timezone:'UTC' and resets_at.",
+  "48. MCP is stateless (2026-07-28): tools/list (with ttlMs:3600000, cacheScope:'workspace') and tools/call answer directly without initialize; Mcp-Method/Mcp-Name headers are accepted. Tools: get_inbox, ack_inbox, query_notes, read_note (view, since_version, short id prefix), list_comments, ingest_note (folder, tags), get_summary, update_note, add_comment.",
+  "49. Public Markdown twin: /p/<slug>.md and /blog/<slug>.md (and share /p/shr_<token>.md) return text/markdown; charset=utf-8 with ETag/304; the HTML pages link them with rel=alternate type=text/markdown. /.well-known/* answers 404.",
 ].join("\n");
 
 /**

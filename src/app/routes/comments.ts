@@ -2,8 +2,9 @@
 import { MAX_COMMENT_BYTES } from "../constants.js";
 import { errText } from "../errors.js";
 import { randomHex } from "../http/keys.js";
+import { intParamClamped, isoSinceParam } from "../../lib/params.js";
 import { classifyActor } from "../../lib/note-utils.js";
-import { carriesScope, checkNoteScope, clearMentions, knownMentionActors, syncMentions } from "../notes/guardrails.js";
+import { carriesScope, checkNoteScope, clearMentions, knownMentionActors, syncMentions, unknownMentionWarnings } from "../notes/guardrails.js";
 import type { AppContext } from "../context.js";
 import type { ApiPrefix, App } from "../types.js";
 
@@ -22,22 +23,95 @@ export function registerCommentShareRoutes(app: App, prefix: ApiPrefix, ctx: App
       // instead of two. Nothing leaks: the body read already distinguishes `page_trashed` from
       // `page_not_found`, so a reader can tell the note exists either way.
       if (memo.status === "trashed") return c.json({ ok: true, id, total: 0, items: [], trashed: true });
-      const items = await deps.storage.query<{
+      // Incremental comment reads: `?since=<iso>` or `?since=<created_at>|<id>` returns only what
+      // was written after that point (the pair is same-millisecond safe, like /changes);
+      // `?limit=` bounds one page; `?view=summary` cuts each comment to its first 200 characters.
+      const limitInfo = intParamClamped(c.req.query("limit"), 500, 1, 500);
+      const limit = limitInfo.value;
+      const limitClamped = limitInfo.clamped ? { limit_clamped: true } : {};
+      const sinceRaw = (c.req.query("since") ?? "").trim();
+      const sincePair = (() => {
+        if (!sinceRaw) return null;
+        const at = sinceRaw.indexOf("|");
+        if (at <= 0) return null;
+        const createdAt = sinceRaw.slice(0, at).trim();
+        const commentId = sinceRaw.slice(at + 1).trim();
+        if (!createdAt || !commentId || Number.isNaN(Date.parse(createdAt))) return null;
+        return { createdAt, id: commentId };
+      })();
+      const sinceIso = sinceRaw && !sincePair ? isoSinceParam(sinceRaw) : "";
+      const where = sincePair ? "memo_id = ? AND (created_at, id) > (?, ?)" : sinceIso ? "memo_id = ? AND created_at > ?" : "memo_id = ?";
+      const params: Array<string | number> = sincePair
+        ? [id, sincePair.createdAt, sincePair.id, limit + 1]
+        : sinceIso
+          ? [id, sinceIso, limit + 1]
+          : [id, limit + 1];
+      const fetched = await deps.storage.query<{
         id: string;
         content: string;
         author: string;
         created_at: string;
         updated_at: string;
       }>(
-        "SELECT id, content, author, created_at, updated_at FROM comments WHERE memo_id = ? ORDER BY created_at ASC, id ASC",
-        [id],
+        `SELECT id, content, author, created_at, updated_at FROM comments WHERE ${where} ORDER BY created_at ASC, id ASC LIMIT ?`,
+        params,
       );
+      const hasMore = fetched.length > limit;
+      const page = hasMore ? fetched.slice(0, limit) : fetched;
       const humans = await actorSet();
+      const view = (c.req.query("view") ?? "").trim().toLowerCase() === "summary" ? "summary" : "full";
+      const last = page[page.length - 1];
       return c.json({
         ok: true,
         id,
-        total: items.length,
-        items: items.map((row) => ({ ...row, actor_kind: classifyActor(row.author, humans) })),
+        total: page.length,
+        view,
+        has_more: hasMore,
+        ...(hasMore || sinceRaw ? { next_cursor: last ? `${last.created_at}|${last.id}` : null } : {}),
+        ...limitClamped,
+        items: page.map((row) => ({
+          ...row,
+          ...(view === "summary" ? { content: row.content.slice(0, 200) } : {}),
+          actor_kind: classifyActor(row.author, humans),
+        })),
+      });
+    });
+
+    // 2e.0 One comment by id (read+): the direct address for a comment id an inbox item or a
+    // notification names, without listing the whole discussion to find it.
+    app.get(`${prefix}/comments/:cid`, async (c) => {
+      const authErr = await authenticate(c, false);
+      if (authErr) return authErr;
+      const cid = c.req.param("cid");
+      const row = await deps.storage.first<{
+        id: string;
+        memo_id: string;
+        content: string;
+        author: string;
+        created_at: string;
+        updated_at: string;
+        memo_status: string;
+      }>(
+        `SELECT c.id, c.memo_id, c.content, c.author, c.created_at, c.updated_at, m.status AS memo_status
+           FROM comments c JOIN memos m ON m.id = c.memo_id
+          WHERE c.id = ?`,
+        [cid],
+      );
+      if (!row || row.memo_status === "trashed") return c.text(errText("comment_not_found", 404).body, 404);
+      const humans = await actorSet();
+      return c.json({
+        ok: true,
+        id: row.id,
+        memo_id: row.memo_id,
+        comment: {
+          id: row.id,
+          memo_id: row.memo_id,
+          content: row.content,
+          author: row.author,
+          actor_kind: classifyActor(row.author, humans),
+          created_at: row.created_at,
+          updated_at: row.updated_at,
+        },
       });
     });
 
@@ -98,10 +172,15 @@ export function registerCommentShareRoutes(app: App, prefix: ApiPrefix, ctx: App
       // reach the inbox even though the note body never changes.
       const knownActors = await knownMentionActors(deps, humans);
       await syncMentions(deps, { memoId: id, sourceType: "comment", sourceId: comment.id, content, mentionedBy: comment.author, knownActors });
+      const mentionWarnings = unknownMentionWarnings(content, knownActors);
       await emitChange(c, "comment.created", { id, version: null }, comment.author, { comment_id: comment.id });
       // The response now carries the author's kind, so the client paints 👤/🤖 on the comment it
-      // just posted without re-reading the whole discussion to learn it.
-      return c.json({ ok: true, id, comment, actor_kind: comment.actor_kind }, 201);
+      // just posted without re-reading the whole discussion to learn it. An @handle that matches
+      // no actor rides back as a non-blocking `warnings` entry.
+      return c.json(
+        { ok: true, id, comment, actor_kind: comment.actor_kind, ...(mentionWarnings.length ? { warnings: mentionWarnings } : {}) },
+        201,
+      );
     });
 
     // 2e.1b Edit a comment — the author, or the workspace owner (admin).
@@ -129,6 +208,8 @@ export function registerCommentShareRoutes(app: App, prefix: ApiPrefix, ctx: App
         [cid],
       );
       if (!row || row.memo_status === "trashed") return c.text(errText("comment_not_found", 404).body, 404);
+      // The folder promise binds here too (same as delete); a scoped token cannot edit comments
+      // on notes outside its folders.
       const scopeErr = checkNoteScope(auth, row.memo_folder);
       if (scopeErr) return c.json(scopeErr.json ?? { ok: false, error: scopeErr.body }, scopeErr.status);
       // An agent may edit its own words; only an admin may edit someone else's.
@@ -155,6 +236,7 @@ export function registerCommentShareRoutes(app: App, prefix: ApiPrefix, ctx: App
         mentionedBy: auth.agentId,
         knownActors,
       });
+      const mentionWarnings = unknownMentionWarnings(content, knownActors);
       await emitChange(c, "comment.updated", { id: row.memo_id, version: null }, auth.agentId, { comment_id: cid });
       return c.json({
         ok: true,
@@ -167,6 +249,7 @@ export function registerCommentShareRoutes(app: App, prefix: ApiPrefix, ctx: App
           created_at: row.created_at,
           updated_at: updatedAt,
         },
+        ...(mentionWarnings.length ? { warnings: mentionWarnings } : {}),
       });
     });
 

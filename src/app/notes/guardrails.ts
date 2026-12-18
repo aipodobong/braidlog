@@ -170,29 +170,111 @@ export function extractMentionHandles(markdown: string): string[] {
   return handles;
 }
 
+/**
+ * The actors a mention can name, and how a written handle resolves to one.
+ *
+ * Korean follows a handle with a particle or honorific before the next space — `@hark에게`,
+ * `@hark님`, `@rina2에게` — and the mention regex reads the whole Hangul syllable run as one
+ * handle, so an exact lookup dropped every such mention. A handle that is not an exact actor is
+ * therefore resolved to the longest known actor that is its prefix (`hark`, `rina2`), as long as
+ * the prefix does not cut through another ASCII handle (`@hark2`, `@hark-jr` stay unknown).
+ */
+export interface MentionDirectory {
+  /** Canonical actor ids (people, agents, `human`). */
+  ids: readonly string[];
+  resolve(handle: string): string | null;
+}
+
+export function mentionDirectory(ids: Iterable<string>): MentionDirectory {
+  const canonical = [...new Set([...ids].filter((id) => typeof id === "string" && id.trim() !== ""))];
+  const byLower = new Map<string, string>();
+  for (const id of canonical) {
+    const key = id.toLowerCase();
+    if (!byLower.has(key)) byLower.set(key, id);
+  }
+  return {
+    ids: canonical,
+    resolve(raw: string): string | null {
+      const trimmed = raw.trim();
+      if (!trimmed) return null;
+      const lower = trimmed.toLowerCase();
+      const exact = byLower.get(lower);
+      if (exact) return exact;
+      let best = "";
+      for (const key of byLower.keys()) {
+        if (!key || !lower.startsWith(key) || key.length <= best.length) continue;
+        const next = trimmed[key.length] ?? "";
+        // A cut inside another handle is not that actor; a Hangul particle after it is.
+        if (/[A-Za-z0-9._-]/.test(next)) continue;
+        best = key;
+      }
+      return best ? byLower.get(best) ?? null : null;
+    },
+  };
+}
+
 export async function knownMentionActors(
   deps: Pick<AppDeps, "storage">,
   humans: Iterable<string>,
-): Promise<Set<string>> {
-  const known = new Set<string>(["human"]);
-  for (const human of humans) {
-    known.add(human);
-    known.add(human.toLowerCase());
-  }
+): Promise<MentionDirectory> {
+  const ids = new Set<string>(["human"]);
+  for (const human of humans) ids.add(human);
 
   try {
     const rows = await deps.storage.query<{ agent_id: string }>(
       "SELECT agent_id FROM agent_tokens WHERE expires_at IS NULL OR expires_at > ?",
       [new Date().toISOString()],
     );
-    for (const row of rows) {
-      known.add(row.agent_id);
-      known.add(row.agent_id.toLowerCase());
-    }
+    for (const row of rows) ids.add(row.agent_id);
   } catch {
-    return known;
+    return mentionDirectory(ids);
   }
-  return known;
+  return mentionDirectory(ids);
+}
+
+/**
+ * Which known actors a body mentions, and which written handles matched nobody.
+ *
+ * `unknown` is what the lint side reports as an `unknown_mention` warning: the writer typed an
+ * @handle that reaches no inbox, and nothing else would tell them.
+ */
+export function analyzeMentions(
+  markdown: string,
+  directory: MentionDirectory,
+): { targets: string[]; unknown: string[] } {
+  const targets: string[] = [];
+  const unknown: string[] = [];
+  for (const raw of extractMentionHandles(markdown)) {
+    const resolved = directory.resolve(raw);
+    if (resolved) {
+      if (!targets.includes(resolved)) targets.push(resolved);
+    } else if (!unknown.includes(raw)) {
+      unknown.push(raw);
+    }
+  }
+  return { targets: targets.slice(0, 20), unknown: unknown.slice(0, 20) };
+}
+
+/** The first line (1-based) where `@handle` appears in a body. */
+export function mentionLine(markdown: string, handle: string): number {
+  const index = markdown.indexOf(`@${handle}`);
+  if (index < 0) return 1;
+  let line = 1;
+  for (let i = 0; i < index; i += 1) if (markdown[i] === "\n") line += 1;
+  return line;
+}
+
+/** Non-blocking `warnings` entries for handles that match no known actor. */
+export function unknownMentionWarnings(
+  markdown: string,
+  directory: MentionDirectory,
+): Array<{ code: "unknown_mention"; message: string; line: number; detail: { handle: string } }> {
+  return analyzeMentions(markdown, directory).unknown.slice(0, 5).map((handle) => ({
+    code: "unknown_mention" as const,
+    message: `@${handle} matches no known actor — this mention reaches no inbox. Check the spelling or the agent id.`,
+    line: mentionLine(markdown, handle),
+    detail: { handle },
+  }));
 }
 
 export function mentionSnippet(markdown: string, handle: string, max = 140): string {
@@ -215,13 +297,11 @@ export async function syncMentions(
     sourceId: string;
     content: string;
     mentionedBy: string;
-    knownActors: ReadonlySet<string>;
+    knownActors: MentionDirectory;
   },
 ): Promise<{ added: number; removed: number }> {
   try {
-    const desired = extractMentionHandles(input.content)
-      .filter((handle) => input.knownActors.has(handle))
-      .slice(0, 20);
+    const desired = analyzeMentions(input.content, input.knownActors).targets;
     const rows = await deps.storage.query<{ target_actor: string }>(
       "SELECT target_actor FROM mentions WHERE source_type = ? AND source_id = ?",
       [input.sourceType, input.sourceId],

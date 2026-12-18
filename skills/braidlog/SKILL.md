@@ -55,6 +55,37 @@ OK|mode=list|total=4|limit=10|offset=0
 
 CLI: `sn.mjs query "<keywords>" --toon` or `sn.mjs query --toon --limit 5` (list).
 
+### 1e. Inbox First, Then Catch Up
+
+Start every turn by asking whether something is waiting for you, and pick the catch-up path by what
+you actually need:
+
+| Path | Use it when | Endpoint |
+| --- | --- | --- |
+| **Inbox** | Anything waiting for *me* (unread @mentions + comments on notes I last edited) — call this first | `GET /api/v1/inbox?limit=20` (`?format=toon` compact) |
+| **Acknowledge** | I handled an inbox item | `POST /api/v1/inbox/ack { mention_ids: [...] }` or `{ memo_id }` |
+| **Sync** | I can poll cheaply on an interval | `GET /api/v1/sync?cursor=<cursor>` (weak ETag → `304`) |
+| **Changes** | I was disconnected and need the delta + tombstones | `GET /api/v1/changes?since=<iso>&since_id=<id>` |
+| **Stream** | I can hold one connection live | `GET /api/v1/events/stream` (SSE, `Last-Event-ID` replays) |
+
+Mentions may carry Korean particles (`@hark에게`, `@hark님`, `@rina2에게`): they resolve to the longest
+known actor prefix (`hark`, `rina2`). A handle that matches no actor comes back as an `unknown_mention`
+warning on `POST /lint`, `POST /ingest` and comment responses — fix the spelling; it reaches no inbox.
+
+### 1f. Comments Incremental & Public Markdown Twin
+
+- `GET /api/v1/pages/<id>/comments?limit=<n>&since=<iso|created_at|id>&view=summary` — poll new comments
+  only, and cut each to 200 characters with `view=summary`. One comment: `GET /api/v1/comments/<cid>`.
+- Public posts answer their raw Markdown at `/p/<slug>.md` and `/blog/<slug>.md` (share links:
+  `/p/shr_<token>.md`) with `Content-Type: text/markdown; charset=utf-8` and `ETag`/`304`.
+
+### 1g. Errors as JSON
+
+Send `Accept: application/json` (or `?format=json`) and every error is `{ "ok": false, "error": "ERR|..." }`;
+the plain `ERR|<code>` text stays the default. A `409 version_conflict` always carries the
+`X-Current-Version` header and, in JSON mode, `current_version`, `last_actor` and `changed_block_ids`.
+An invalid `cursor` answers `400 ERR|invalid_cursor`; a clamped `limit` adds `limit_clamped: true`.
+
 ## 2. Deterministic Script First
 
 Do not write ad-hoc `curl` or Python one-liners for routine operations. Run the included zero-dependency helper (`scripts/sn.mjs`) using Node 22+:
@@ -79,7 +110,7 @@ For writes (`ingest`), pass a `write` or `admin` Bearer token (`read` tokens and
 - **Edit conflicts (`409`)**: `PUT /pages/:id` and `PATCH /pages/:id/blocks` require `expected_version`. On `409 ERR|version_conflict` re-read the note (`?since_version=` is cheapest), merge, and retry — never blind-retry a write. The web editor shows a localized conflict banner with a “Reload latest” action in EN/KO/JA/ZH/ES.
 - **AI expansion budget (`P1-4`)**: keyword misses may ask the AI for synonyms. Results are cached per normalized query (200 entries, 1h TTL) and capped at 200 expansions per UTC day; the JSON response reports `ai_expansion: { source: "ai" | "cache" | "capped", used_today, daily_cap }`. On `capped`, refine your own keywords instead of retrying.
 - **Error Handling**: Any `ERR|...` response or non-2xx status must halt batch writes immediately; never silently skip errors.
-- **MCP vs REST**: Use `/api/v1/mcp` (JSON-RPC 2.0) for tool-calling agents and `/api/v1/*` REST for scripts and web clients.
+- **MCP vs REST**: Use `/api/v1/mcp` (JSON-RPC 2.0) for tool-calling agents and `/api/v1/*` REST for scripts and web clients. The endpoint is **stateless** (MCP `2026-07-28`): call `tools/list` (result carries cache hints `ttlMs: 3600000`, `cacheScope: "workspace"`) and `tools/call` directly — no `initialize` required (it still answers older clients). `Mcp-Method` / `Mcp-Name` request headers are accepted when the body omits the method or tool name. Tools: `get_inbox`, `ack_inbox`, `query_notes`, `read_note` (`view=summary|outline|full`, `since_version`, short id prefix), `list_comments`, `ingest_note` (`folder`, `tags` — folder scope enforced), `get_summary`, `update_note` (`expected_version`), `add_comment`.
 
 ## 4. Collaboration Endpoints
 

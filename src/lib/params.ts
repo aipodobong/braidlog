@@ -22,6 +22,27 @@ export function intParam(raw: string | undefined | null, fallback: number, min: 
 }
 
 /**
+ * `intParam` that also says whether the caller's number had to be clamped to the allowed range,
+ * so a list answer can carry `limit_clamped: true` instead of silently returning fewer rows than
+ * were asked for. An absent or non-numeric value takes the fallback and is not a clamp.
+ */
+export function intParamClamped(
+  raw: string | undefined | null,
+  fallback: number,
+  min: number,
+  max: number,
+): { value: number; clamped: boolean } {
+  const text = String(raw ?? "").trim();
+  if (!text || !/^[+-]?\d{1,12}$/.test(text)) return { value: fallback, clamped: false };
+  const value = Number(text);
+  if (!Number.isFinite(value)) return { value: fallback, clamped: false };
+  const truncated = Math.trunc(value);
+  if (truncated < min) return { value: min, clamped: true };
+  if (truncated > max) return { value: max, clamped: true };
+  return { value: truncated, clamped: false };
+}
+
+/**
  * `since=` as an ISO timestamp for the `updated_at > ?` filters.
  *
  * Epoch milliseconds are accepted because that is what the older clients sent. A value outside

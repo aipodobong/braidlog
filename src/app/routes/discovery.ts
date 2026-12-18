@@ -10,10 +10,17 @@ export function registerDiscoveryRoutes(app: App): void {
       "",
       "- Agent guide: GET /api/v1/agent/guide",
       "- OpenAPI 3.1: GET /api/v1/openapi.json",
-      "- MCP JSON-RPC 2.0: POST /api/v1/mcp",
+      "- MCP JSON-RPC 2.0: POST /api/v1/mcp — stateless: tools/list and tools/call answer directly (no initialize required); `Mcp-Method` / `Mcp-Name` headers accepted; tools/list carries cache hints `ttlMs: 3600000`, `cacheScope: \"workspace\"`",
+      "- Inbox first: GET /api/v1/inbox → unread @mentions + comments on notes you last edited (`?limit=` 1..50, `?format=toon`); acknowledge with POST /api/v1/inbox/ack { mention_ids: [...] } or { memo_id }",
+      "- Catch-up — pick by need: `/inbox` (is anything waiting for me? start here) · `/events/stream` (live SSE while you can hold a connection; `Last-Event-ID` replays) · `/sync?cursor=` (cheapest interval poll, ETag/304) · `/changes?since=<iso>&since_id=<id>` (delta with tombstones, same-millisecond safe)",
+      "- Errors as JSON: send `Accept: application/json` or `?format=json` and every error is `{ ok: false, error: \"ERR|...\" }` (plain `ERR|<code>` stays the default). A 409 version_conflict always carries `X-Current-Version` and, in JSON mode, `current_version` / `last_actor` / `changed_block_ids`; an invalid cursor answers `400 ERR|invalid_cursor`; a clamped limit adds `limit_clamped: true`",
+      "- Mentions: `@hark에게` / `@hark님` / `@rina2에게` resolve to the longest known actor prefix (`hark`, `rina2`); an @handle matching no actor rides back as an `unknown_mention` warning on lint / ingest / comment responses",
+      "- Comments incremental: GET /api/v1/pages/<id>/comments?limit=&since=<iso|created_at|id>&view=summary (200-char content) · GET /api/v1/comments/<cid> for one comment",
+      "- Public Markdown twin: /p/<slug>.md and /blog/<slug>.md (and /p/shr_<token>.md) return `text/markdown; charset=utf-8` with ETag/304; the HTML pages link it with `<link rel=\"alternate\" type=\"text/markdown\">`", 
+      "- `/.well-known/*` answers 404 (never the SPA HTML)",
       "- Cheap search: GET /api/v1/query?q=<keyword>&limit=5 (L0 summaries)",
       "- Compact wire format: GET /api/v1/query?q=<keyword>&format=toon (also works for list mode without q)",
-      "- Layered read: GET /api/v1/pages/<id>?view=summary|outline|full (ETag/304; any unique short id prefix of 4–35 hex characters works, hyphens optional)",
+      "- Layered read: GET /api/v1/pages/<id>?view=summary|outline|full (ETag/304; any unique short id prefix of 4–35 hex characters works, hyphens optional; outline headings carry `block_id`)",
       "- Change feed: GET /api/v1/changes?since=<iso>&since_id=<id> — send both: `since` alone misses rows written in the same millisecond at a page boundary, `since_id` (the `next_since_id` you were given) makes the cursor `(updated_at, id) > (since, since_id)`. 50 lean rows + `has_more`/`next_since`/`next_since_id`, `?fields=full`, `?limit=` to 500, weak `ETag` over the cursor → `304`, transient D1 refusal → retried, then `503 ERR|storage_unavailable` + `Retry-After`",
       "- Incremental diff: GET /api/v1/pages/<id>?since_version=<N> (changed_blocks only)",
       "- Keyset paging: GET /api/v1/query?cursor=<updated_at>|<id> (list mode, returns next_cursor)",
@@ -35,9 +42,9 @@ export function registerDiscoveryRoutes(app: App): void {
       "- Scoped list: GET /api/v1/query?status=normal|archived|all&folder=<path>&actor=<id>&tag=<tag>&pinned=1 (pinned first) · order: `sort_by=updated_at|created_at|title&order=asc|desc` (`sort` works too; whitelisted; else `400 ERR|invalid_sort`; a title/created order returns an `off|<n>` cursor) · trim any answer with `fields=id,title&max_tokens=800`",
       "- Activity: GET /api/v1/activity?limit=50 (recent edits + comments) · Workspace totals: GET /api/v1/summary (notes/archived/pinned, `trashed` (the trash row's count), every tag with its count, the whole actor cast split human/agent — one `db.batch()` over `status=normal` (plus the one trashed COUNT), so the sidebar numbers are the list's own; read+)",
       "- Token expiry: POST /api/v1/tokens { expires_in_days } · expired -> 401 ERR|token_expired",
-      "- Health & budget: GET /api/v1/health (`write_budget`: day/used/budget/pct/state; at 85% only bookkeeping writes stop)",
+      "- Health & budget: GET /api/v1/health (`write_budget`: day/day_timezone=\"UTC\"/resets_at/used/budget/pct/state; at 85% only bookkeeping writes stop)",
       "- Cheap catch-up: GET /api/v1/sync?cursor=<cursor> — one lean page of what changed (weak `ETag` → `304`); no cursor answers the head",
-      "- MCP tools: query_notes · read_note · ingest_note · get_summary · update_note (`expected_version`) · add_comment",
+      "- MCP tools: get_inbox · ack_inbox · query_notes · read_note (`view=summary|outline|full`, `since_version`, short id prefix) · list_comments · ingest_note (`folder`, `tags`, folder scope enforced) · get_summary · update_note (`expected_version`) · add_comment",
       "- Phone alerts: GET/PUT /api/v1/push/settings · POST/DELETE /api/v1/push/subscribe (filter all|agents|comments; your own writes never notify you)",
       "- Whole-workspace backup: GET /api/v1/export (streamed JSON, `?blobs=1`) — re-imports as-is through POST /api/v1/import (ids, tags, folders, comments and edges restored by an admin) · POST /api/v1/import (gzip, 48 MiB / 5000 files) · POST /api/v1/export/verify (restore drill, writes nothing)",
       "- Blog: POST /api/v1/public-posts/publish ({memo_id, html?}) sanitises author HTML · PUT /public-posts/<id>/draft-html · POST /public-posts/<id>/schedule {at} · POST /public-posts/run-due · GET/PUT /api/v1/blog/publish-prompt ({{title}}, {{body}})",
@@ -203,10 +210,12 @@ export function registerDiscoveryRoutes(app: App): void {
         },
         put: {
           summary: "Full markdown replace with optimistic locking (`expected_version`), optional folder/pinned/status/tags (max 40 tags), and wikilink graph auto-sync; a frontmatter-only body answers 400 ERR|empty_content; body capped at 1 MiB -> 413 ERR|payload_too_large",
-          responses: { "200": { description: "Updated" }, "409": { description: "Version conflict" }, "413": { description: "Payload too large" } },
+          requestBody: { required: true, content: { "application/json": { schema: { $ref: "#/components/schemas/NoteWrite" } } } },
+          responses: { "200": { description: "Updated" }, "409": { description: "Version conflict — `X-Current-Version` header always; JSON mode adds `current_version`/`last_actor`/`changed_block_ids`" }, "413": { description: "Payload too large" } },
         },
         patch: {
-          summary: "Organise a note without editing its body: `{ folder?, pinned?, status?, tags? }` (optional `expected_version` guard). Bumps `version`, so a concurrent editor gets 409 ERR|version_conflict",
+          summary: "Organise a note without editing its body: `{ folder?, pinned?, status?, tags? }` (optional `expected_version` guard). Bumps `version`, so a concurrent editor gets 409 ERR|version_conflict (with `X-Current-Version`)",
+          requestBody: { required: true, content: { "application/json": { schema: { $ref: "#/components/schemas/NoteOrganize" } } } },
           responses: { "200": { description: "Updated" }, "400": { description: "Invalid folder/pin/status" }, "409": { description: "Version conflict" } },
         },
         delete: { summary: "Soft delete or admin hard delete (?hard=true; purges unreferenced attachments)", responses: { "200": { description: "Deleted" } } },
@@ -214,6 +223,7 @@ export function registerDiscoveryRoutes(app: App): void {
       "/api/v1/pages/{id}/blocks": {
         patch: {
           summary: "Optimistic-locked block patch (auto-syncs [[wikilink]] edges). `replace` works for headings/paragraphs/callouts/code (the code fence and language are kept); tables and lists answer 400 ERR|unsupported_block_edit — use PUT.",
+          requestBody: { required: true, content: { "application/json": { schema: { $ref: "#/components/schemas/BlockPatch" } } } },
           responses: { "200": { description: "Updated" }, "400": { description: "Invalid payload or unsupported block edit" }, "409": { description: "Version conflict" } },
         },
       },
@@ -265,15 +275,31 @@ export function registerDiscoveryRoutes(app: App): void {
         },
       },
       "/api/v1/pages/{id}/comments": {
-        get: { summary: "List comments (read+; 404 if the note is missing or trashed)", responses: { "200": { description: "Comments" }, "404": { description: "Not found" } } },
+        get: {
+          summary: "List comments (read+; 404 if the note is missing or trashed). Incremental: `?since=<iso>` or `<created_at>|<id>`, `?limit=` 1..500, `?view=summary` cuts content to 200 chars",
+          parameters: [
+            { name: "id", in: "path", required: true, schema: { type: "string" } },
+            { name: "limit", in: "query", required: false, schema: { type: "integer", minimum: 1, maximum: 500 } },
+            { name: "since", in: "query", required: false, description: "ISO timestamp or `created_at|<id>` pair", schema: { type: "string" } },
+            { name: "view", in: "query", required: false, schema: { type: "string", enum: ["full", "summary"] } },
+          ],
+          responses: { "200": { description: "Comments" }, "404": { description: "Not found" } },
+        },
         post: {
-          summary: "Add a comment (write+; author is the token's agent id; 403 in a read-only demo)",
+          summary: "Add a comment (write+; author is the token's agent id; 403 in a read-only demo). An @handle matching no actor returns `warnings: [{ code: \"unknown_mention\" }]`",
+          requestBody: { required: true, content: { "application/json": { schema: { $ref: "#/components/schemas/CommentCreate" } } } },
           responses: { "201": { description: "Created" }, "400": { description: "Empty or oversized comment" }, "403": { description: "Read-only token or demo" }, "404": { description: "Not found" } },
         },
       },
       "/api/v1/comments/{cid}": {
+        get: {
+          summary: "Read one comment by id (read+; 404 ERR|comment_not_found when missing or its note is trashed)",
+          parameters: [{ name: "cid", in: "path", required: true, schema: { type: "string" } }],
+          responses: { "200": { description: "Comment" }, "404": { description: "ERR|comment_not_found" } },
+        },
         patch: {
           summary: "Edit a comment `{ content }` — its author, or an admin (write+; mentions are re-synced from the new text)",
+          requestBody: { required: true, content: { "application/json": { schema: { $ref: "#/components/schemas/CommentEdit" } } } },
           responses: { "200": { description: "Edited" }, "400": { description: "Empty or oversized comment" }, "403": { description: "ERR|comment_forbidden" }, "404": { description: "ERR|comment_not_found" } },
         },
         delete: {
@@ -295,8 +321,8 @@ export function registerDiscoveryRoutes(app: App): void {
         delete: { summary: "Revoke a token (admin only; the last admin cannot be revoked)", responses: { "200": { description: "Revoked" }, "403": { description: "Admin required" }, "404": { description: "Not found" }, "409": { description: "Last admin protected" } } },
       },
       "/api/v1/pages/{id}/reindex": { post: { summary: "Recompute hash/outline/vector index", responses: { "200": { description: "Reindexed" } } } },
-      "/api/v1/ingest": { post: { summary: "Create note from Markdown or TOON (auto-syncs [[wikilink]] edges; a non-blocking `warnings` array rides beside `201` when the body has an unclosed fence, a table row with the wrong cell count or a [[link]] no note answers to; body capped at 1 MiB -> 413)", responses: { "201": { description: "Created" }, "413": { description: "Payload too large" } } } },
-      "/api/v1/lint": { post: { summary: "Check a Markdown draft without storing it: `{ content }` → `{ warnings, counts }` (read+; stores nothing)", responses: { "200": { description: "Warnings" }, "400": { description: "ERR|empty_content" }, "401": { description: "Unauthorized" } } } },
+      "/api/v1/ingest": { post: { summary: "Create note from Markdown or TOON (auto-syncs [[wikilink]] edges; a non-blocking `warnings` array rides beside `201` when the body has an unclosed fence, a table row with the wrong cell count, a [[link]] no note answers to or an @mention matching no actor; body capped at 1 MiB -> 413)", requestBody: { required: true, content: { "application/json": { schema: { $ref: "#/components/schemas/Ingest" } }, "text/plain": { schema: { type: "string" } } } }, responses: { "201": { description: "Created" }, "413": { description: "Payload too large" } } } },
+      "/api/v1/lint": { post: { summary: "Check a Markdown draft without storing it: `{ content }` → `{ warnings, counts }` (read+; stores nothing)", requestBody: { required: true, content: { "application/json": { schema: { type: "object", required: ["content"], properties: { content: { type: "string" } } } } } }, responses: { "200": { description: "Warnings" }, "400": { description: "ERR|empty_content" }, "401": { description: "Unauthorized" } } } },
       "/api/v1/files": {
         post: {
           summary: "Upload attachment (multipart field `file`; max 10 MB on R2, image/* up to 1.5 MiB on the D1 fallback) — write token required",
@@ -346,7 +372,34 @@ export function registerDiscoveryRoutes(app: App): void {
       "/api/v1/webhooks/{id}/test": { post: { summary: "Send one real, signed `webhook.test` delivery (admin)", responses: { "200": { description: "Delivery result" }, "404": { description: "Not found" } } } },
       "/api/v1/agent/stats": { get: { summary: "Per-agent byte telemetry", responses: { "200": { description: "Stats" } } } },
       "/api/v1/app/insights": { post: { summary: "Generate AI insight via Grok / Workers AI", responses: { "200": { description: "Insight" } } } },
-      "/api/v1/mcp": { post: { summary: "MCP JSON-RPC 2.0 endpoint (6 tools, each with Tool.annotations)", responses: { "200": { description: "JSON-RPC response" } } } },
+      "/api/v1/mcp": { post: { summary: "MCP JSON-RPC 2.0 endpoint — stateless (2026-07-28): tools/list (with `ttlMs`/`cacheScope` cache hints) and tools/call answer directly without initialize; `Mcp-Method`/`Mcp-Name` headers accepted; 9 tools with Tool.annotations", requestBody: { required: false, content: { "application/json": { schema: { type: "object", properties: { jsonrpc: { type: "string" }, id: { oneOf: [{ type: "string" }, { type: "number" }, { type: "null" }] }, method: { type: "string" }, params: { type: "object" } } } } } }, responses: { "200": { description: "JSON-RPC response" } } } },
+      "/api/v1/agent/guide": { get: { summary: "Plain-text guide for agents (layered read, inbox, catch-up paths, MCP tools, errors)", responses: { "200": { description: "text/plain guide" } } } },
+      "/api/v1/inbox": {
+        get: {
+          summary: "What is waiting for this actor: unread @mentions + comments on notes it last edited (read+; `?format=toon`, `?limit=` 1..50)",
+          parameters: [
+            { name: "limit", in: "query", required: false, schema: { type: "integer", minimum: 1, maximum: 50 } },
+            { name: "format", in: "query", required: false, schema: { type: "string", enum: ["json", "toon"] } },
+          ],
+          responses: { "200": { description: "Inbox items" }, "401": { description: "ERR|unauthorized" } },
+        },
+      },
+      "/api/v1/inbox/ack": {
+        post: {
+          summary: "Mark my mentions read (`{ mention_ids: [...] }` or `{ memo_id }`); other actors' mentions are never touched",
+          requestBody: { required: true, content: { "application/json": { schema: { $ref: "#/components/schemas/InboxAck" } } } },
+          responses: { "200": { description: "{ ok, acked, read_at }" }, "400": { description: "ERR|invalid_payload" }, "403": { description: "Read-only token or demo" } },
+        },
+      },
+      "/api/v1/graph/sync": {
+        post: {
+          summary: "Upsert temporal graph edges (`single` supersedes its predecessor; multi keeps history)",
+          requestBody: { required: true, content: { "application/json": { schema: { $ref: "#/components/schemas/GraphSync" } } } },
+          responses: { "200": { description: "{ ok, inserted }" }, "400": { description: "ERR|invalid_graph_payload or ERR|unknown_graph_endpoint" } },
+        },
+      },
+      "/api/v1/openapi.json": { get: { summary: "This OpenAPI 3.1 document", responses: { "200": { description: "OpenAPI" } } } },
+      "/llms.txt": { get: { summary: "Compact plain-text agent discovery file", responses: { "200": { description: "text/plain" } } } },
       "/api/v1/sync": {
         get: {
           summary: "One-second cursor poll: what changed since `cursor` as lean rows, weak `ETag` → `304`",
@@ -372,6 +425,111 @@ export function registerDiscoveryRoutes(app: App): void {
         put: { summary: "Save a prompt containing `{{title}}` and `{{body}}`", responses: { "200": { description: "Saved" }, "400": { description: "Missing placeholder" } } },
       },
       "/api/v1/public-posts/run-due": { post: { summary: "Make every due scheduled post live now (the cron handler's own function)", responses: { "200": { description: "Flip result" } } } },
+      "/blog/{slug}.md": { get: { summary: "Raw Markdown twin of a public post (`text/markdown; charset=utf-8`, ETag/304)", responses: { "200": { description: "Markdown" }, "304": { description: "Not modified" }, "404": { description: "Not found" } } } },
+      "/p/{slug}.md": { get: { summary: "Raw Markdown of a public post or share link (`shr_<token>.md`); ETag/304", responses: { "200": { description: "Markdown" }, "304": { description: "Not modified" }, "404": { description: "Not found" } } } },
+    };
+    doc.components = {
+      ...(doc.components ?? {}),
+      schemas: {
+        Error: {
+          type: "object",
+          properties: { ok: { type: "boolean", description: "always false" }, error: { type: "string", examples: ["ERR|version_conflict"] } },
+          required: ["ok", "error"],
+        },
+        NoteWrite: {
+          type: "object",
+          required: ["expected_version", "content_md"],
+          properties: {
+            expected_version: { type: "integer", minimum: 1 },
+            content_md: { type: "string" },
+            folder: { type: "string" },
+            pinned: { type: "boolean" },
+            status: { type: "string", enum: ["normal", "archived"] },
+            tags: { type: "array", items: { type: "string" }, maxItems: 40 },
+            edit_reason: { type: "string", maxLength: 160 },
+          },
+        },
+        NoteOrganize: {
+          type: "object",
+          properties: {
+            folder: { type: "string" },
+            pinned: { type: "boolean" },
+            status: { type: "string", enum: ["normal", "archived"] },
+            tags: { type: "array", items: { type: "string" }, maxItems: 40 },
+            expected_version: { type: "integer", minimum: 1 },
+          },
+        },
+        BlockPatch: {
+          type: "object",
+          required: ["expected_version", "ops"],
+          properties: {
+            expected_version: { type: "integer", minimum: 1 },
+            ops: {
+              type: "array",
+              items: {
+                type: "object",
+                required: ["op", "target"],
+                properties: {
+                  op: { type: "string", enum: ["replace", "insert", "delete"] },
+                  target: { type: "string", examples: ["b3"] },
+                  position: { type: "string", enum: ["before", "after"] },
+                  text: { type: "string" },
+                },
+              },
+            },
+            tags: { type: "array", items: { type: "string" } },
+            folder: { type: "string" },
+            edit_reason: { type: "string", maxLength: 160 },
+          },
+        },
+        Ingest: {
+          type: "object",
+          oneOf: [
+            { required: ["content"] },
+            { required: ["toon"] },
+          ],
+          properties: {
+            content: { type: "string" },
+            toon: { type: "string", description: "`@actor|tag1,tag2|markdown` compact form" },
+            folder: { type: "string" },
+            pinned: { type: "boolean" },
+            status: { type: "string", enum: ["normal", "archived"] },
+            tags: { type: "array", items: { type: "string" }, maxItems: 40 },
+          },
+        },
+        CommentCreate: {
+          type: "object",
+          required: ["content"],
+          properties: { content: { type: "string", maxLength: 393216 }, author: { type: "string" }, created_at: { type: "string" } },
+        },
+        CommentEdit: { type: "object", required: ["content"], properties: { content: { type: "string", maxLength: 393216 } } },
+        InboxAck: {
+          type: "object",
+          properties: { mention_ids: { type: "array", items: { type: "string" }, maxItems: 50 }, memo_id: { type: "string" } },
+        },
+        GraphSync: {
+          type: "object",
+          required: ["edges"],
+          properties: {
+            edges: {
+              type: "array",
+              items: {
+                type: "object",
+                required: ["src", "rel", "dst"],
+                properties: {
+                  src: { type: "string" },
+                  rel: { type: "string" },
+                  dst: { type: "string" },
+                  cardinality: { type: "string", enum: ["single", "multi"] },
+                  memo_id: { type: "string" },
+                  valid_from: { type: "string" },
+                  valid_until: { type: "string" },
+                },
+              },
+            },
+          },
+        },
+      },
     };
     return c.json(doc);
   });
