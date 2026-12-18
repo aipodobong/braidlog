@@ -605,6 +605,48 @@ a fixture — `97c2d2c0` ("노트북 스펙 & 네트워크", five tables): at 12
 was measured the same way: **182 → 262 px** and a row **54 → 84 px**, both intact after a reload, and
 **104 → 144 px** on a phone.
 
+**2026-12-18 hotfix — the first screen a failed revalidation does not erase.** The phone report
+"첫화면 제대로 순간 나왔다가 다시 시도로 바뀜" was `loadList`: the boot snapshot (8-D) paints the
+last page at 0 ms and the background `GET /api/v1/query` revalidates it — and its `!res.ok`
+branch called `setListError("error")` without the `!snapshot` guard the `catch` branch had. A
+5xx, a 429 or a proxy hiccup therefore replaced 40 painted cards with `— / 87` and the "다시 시도"
+card. `listShownKeyRef` now fingerprints the view the rows on screen belong to (search, scope,
+folder, actor, tag, sort): a failed revalidation keeps the painted snapshot or this session's
+rows for that same view, and the retry card is reserved for a view with nothing to show.
+`loadMore` answers its failure with a toast instead of wiping page 1, and the activity feed uses
+the same snapshot rule. `tests/qa-first-screen-keep-list.test.tsx` (5 tests) mounts the real hook
+in jsdom with a stored snapshot and `/query` answering 500/429/304/200. Verified in Chromium on
+the deployed worker: after a first visit wrote the snapshot, reloading with `/api/v1/query`
+intercepted as 500 kept **40** cards and `40 / 87` in the toolbar, with no "데이터를 불러오지 못했습니다"
+or "다시 시도" text and no page errors.
+
+**Sidebar — 4 agents vs 6 chips.** `/api/v1/summary` is right (humans 2 + agents 4 = 6 actors);
+the actor filter heading read `에이전트` (and エージェント / 智能体 / Agentes) while its chips listed all six
+actors, so it disagreed with the `에이전트 4` counter in the grid above. The heading is now
+`참여자` / Actors / 参加者 / 参与者 / Actores and prints its own count (`참여자 6`), the number the six
+chips underneath add up to; the grid still counts people and agents separately. Measured on the
+deployed worker at 1280×800: heading `참여자 6`, chips 전체 + 6.
+
+**`/blog` — one D1 round trip on warm isolates, three on cold ones.** Two leaks: the route's
+`blogColumnsWarm` flag lived inside the app instance the Worker builds per request, so every
+`/blog` paid two `PRAGMA table_info` reads despite the module-level memo; and
+`ensureBlogSchemaD1` awaited nine `CREATE TABLE IF NOT EXISTS` statements one by one on every fresh
+isolate, while `/blog` read `blog_settings` first and only then the page + count. The Worker's one
+memoised `ensureBlogSchema` promise now includes the extra columns, the blog DDL is one
+`db.batch`, the guardrail and blog `PRAGMA` reads travel together, and `/blog` + `/en/blog` read
+settings, page and count in one `storage.batch` round trip (`readBlogIndex`; a unit double
+without `batch` falls back to parallel reads). `renderBlogIndexHtml` extracts each post's OG
+media once instead of twice. Measured from this workspace (US edge → APAC D1): `/blog` was
+**0.45 / 1.69 / 0.49 s** before and repeated at **1.2–1.6 s** on cold isolates after the first
+pass; the final build answers **0.23–0.66 s** over 10 runs (0.484, 0.345, 0.255, 0.364, 0.662,
+0.237, 0.479, 0.231, 0.241, 0.238 s) and `/en/blog` **0.23–0.25 s**; staging has 0 public posts,
+so the fixed cost is the schema check plus one D1 round trip.
+
+**Gates.** `npm test` **433/433** (30 files, +5 new), `tsc --noEmit` clean on both programs,
+`NODE_OPTIONS=--max-old-space-size=2600 npm run build` green. Deployed to `braidlog-staging` as
+version `421c4161-ec2e-4aa1-bbb7-9644eda03a07`, `build_sha` **984e56a**,
+`deployed_at` `2026-12-18T02:54:53.981Z`.
+
 **Still open — attachments.** `POST /api/v1/files` answers `501 ERR|blob_not_configured` and
 `/api/v1/health` reports `blob_enabled: false`: the binding is wired (`env.BUCKET` → `R2BlobAdapter`)
 but the Cloudflare account has no R2 subscription. `wrangler r2 bucket list` and
@@ -619,7 +661,7 @@ plus an upload → read → delete run against the deployed worker.
 ## How to verify a phase
 
 ```bash
-npm test                 # contract + unit + DOM suites (409 today)
+npm test                 # contract + unit + DOM suites (433 today)
 npm run typecheck        # tsc --noEmit, server
 npm --prefix web run build
 npm run e2e              # 10 features over HTTP against dist/node.js
