@@ -44,6 +44,7 @@ import { actorName } from "../lib/actor";
 import {
   folderRowInset,
   folderGuideInset,
+  folderRootIconInset,
   folderTickWidth,
   folderGuideSegments,
   folderChildAncestors,
@@ -327,6 +328,8 @@ export function Sidebar({
     }
   };
 
+  // Only the mobile drawer passes `onClose`; the desktop column does not.
+  const drawer = Boolean(onClose);
   const uncategorizedCount = folderChildren.counts.get("")?.count ?? 0;
   const showUncategorized = !(hideEmptyUncategorized && foldersLoaded && uncategorizedCount === 0);
   const realFolders = folderPaths.filter(Boolean);
@@ -358,7 +361,7 @@ export function Sidebar({
             {...dropTargetProps(path)}
             data-drop-folder={path}
             data-folder-depth={depth}
-            className={`relative flex min-h-11 items-center gap-1 rounded-lg border border-transparent pr-1 transition-colors md:min-h-8 ${
+            className={`relative flex min-h-11 items-center gap-0.5 rounded-lg border border-transparent pr-1 transition-colors md:min-h-8 ${
               hot ? "ring-1 ring-[var(--accent)]" : ""
             } ${active ? "stitch-accent-soft" : "hover:bg-white/5"}`}
             style={{ paddingLeft: folderRowInset(depth), backgroundColor: hot ? "var(--accent-soft)" : undefined }}
@@ -394,21 +397,29 @@ export function Sidebar({
                 }}
               />
             )}
-            <button
-              type="button"
-              aria-label={collapsed ? t("folder.expand") : t("folder.collapse")}
-              onClick={() => (hasChildren ? toggleFolderCollapse(path) : undefined)}
-              className={`flex size-5 shrink-0 items-center justify-center ${hasChildren ? "" : "opacity-0"}`}
-            >
-              <ChevronRight className={`size-3.5 transition-transform ${collapsed ? "" : "rotate-90"}`} />
-            </button>
+            {hasChildren ? (
+              <button
+                type="button"
+                aria-label={collapsed ? t("folder.expand") : t("folder.collapse")}
+                onClick={() => toggleFolderCollapse(path)}
+                // The chevron column is exactly `FOLDER_TREE_SLOT` wide: the tick stops at its
+                // left edge, so the corner never runs under the button that folds the branch.
+                className="flex h-5 w-3.5 shrink-0 items-center justify-center"
+              >
+                <ChevronRight className={`size-3.5 transition-transform ${collapsed ? "" : "rotate-90"}`} />
+              </button>
+            ) : (
+              // No chevron to show, so no hidden button in the tab order — but the row keeps the
+              // same slot so a folder with children and its leaf siblings share one icon column.
+              <span className="h-5 w-3.5 shrink-0" aria-hidden="true" />
+            )}
             <button
               type="button"
               onClick={() => {
                 selectFolder(path);
                 onClose?.();
               }}
-              className="flex min-w-0 flex-1 items-center gap-1.5 py-1 text-left text-[12.5px] md:py-0.5"
+              className="flex min-w-0 flex-1 items-center gap-1.5 py-1 text-left text-[13.5px] md:py-0.5"
             >
               {hasChildren && !collapsed ? (
                 <FolderOpen className="size-3.5 shrink-0 opacity-70" />
@@ -417,7 +428,7 @@ export function Sidebar({
               )}
               <span className="truncate">{label}</span>
               {row && row.count > 0 && (
-                <span className="stitch-tabular ml-auto shrink-0 text-[12px]" style={{ color: "var(--muted)" }}>
+                <span className="stitch-tabular ml-auto shrink-0 text-[13px]" style={{ color: "var(--muted)" }}>
                   {row.count}
                 </span>
               )}
@@ -1089,25 +1100,24 @@ export function Sidebar({
                 selectFolder(null);
                 onClose?.();
               }}
-              className={`flex min-h-11 items-center gap-1 rounded-lg border border-transparent pr-1 text-left text-[12.5px] transition-colors md:min-h-8 md:py-0.5 ${
+              className={`flex min-h-11 items-center gap-1 rounded-lg border border-transparent pr-1 text-left text-[13.5px] transition-colors md:min-h-8 md:py-0.5 ${
                 folderFilter === null ? "stitch-accent-soft" : "hover:bg-white/5"
               }`}
-              // The root keeps only the chevron slot (a spacer, since the root never folds): the
-              // folders below start one step in, and the guide from this slot joins them.
-              style={{ paddingLeft: folderRowInset(FOLDER_TREE_ROOT_DEPTH) }}
+              // The root never folds, so it has no chevron slot: its folder icon sits on the guide
+              // line itself (centred there), and the folders below hang off that line.
+              style={{ paddingLeft: folderRootIconInset() }}
             >
-              <span className="size-5 shrink-0" aria-hidden="true" />
               <span className="flex min-w-0 flex-1 items-center gap-1.5 py-1 md:py-0.5">
                 <FolderOpen className="size-3.5 shrink-0 opacity-70" />
                 <span className="truncate">{t("folder.root")}</span>
-                <span className="stitch-tabular ml-auto shrink-0 pr-1 text-[12px]" style={{ color: "var(--muted)" }}>
+                <span className="stitch-tabular ml-auto shrink-0 pr-1 text-[13px]" style={{ color: "var(--muted)" }}>
                   {summaryNotes ?? (workspaceTotal !== null ? workspaceTotal : "–")}
                 </span>
               </span>
             </button>
             {renderFolderNodes("", FOLDER_TREE_TOP_LEVEL_DEPTH, onClose)}
             {folderPaths.filter(Boolean).length === 0 && foldersLoaded && (
-              <span className="px-2 py-1 text-[12px]" style={{ color: "var(--muted)" }}>
+              <span className="px-2 py-1 text-[13px]" style={{ color: "var(--muted)" }}>
                 {t("folder.empty")}
               </span>
             )}
@@ -1123,9 +1133,8 @@ export function Sidebar({
                     className={`flex min-h-11 items-center gap-1 rounded-lg border border-transparent pr-1 transition-colors md:min-h-8 ${
                       dropFolder === "" && dragMemoId ? "ring-1 ring-[var(--accent)]" : ""
                     } ${folderFilter === "" ? "stitch-accent-soft" : "hover:bg-white/5"}`}
-                    style={{ paddingLeft: folderRowInset(FOLDER_TREE_ROOT_DEPTH) }}
+                    style={{ paddingLeft: folderRootIconInset() }}
                   >
-                    <span className="size-5 shrink-0" aria-hidden="true" />
                     <button
                       type="button"
                       aria-pressed={folderFilter === ""}
@@ -1133,11 +1142,11 @@ export function Sidebar({
                         selectFolder("");
                         onClose?.();
                       }}
-                      className="flex min-w-0 flex-1 items-center gap-1.5 py-1 text-left text-[12.5px] md:py-0.5"
+                      className="flex min-w-0 flex-1 items-center gap-1.5 py-1 text-left text-[13.5px] md:py-0.5"
                     >
                       <Folder className="size-3.5 shrink-0 opacity-70" />
                       <span className="truncate">{t("folder.uncategorized")}</span>
-                      <span className="stitch-tabular ml-auto shrink-0 text-[12px]" style={{ color: "var(--muted)" }}>
+                      <span className="stitch-tabular ml-auto shrink-0 text-[13px]" style={{ color: "var(--muted)" }}>
                         {uncategorizedCount}
                       </span>
                     </button>
@@ -1376,11 +1385,15 @@ export function Sidebar({
         </div>
       </div>
 
-      {/* 휴지통: 카드를 끌어다 놓으면 삭제(휴지통 이동)된다. 누르면 휴지통도 열린다. */}
+      {/* 휴지통: 카드를 끌어다 놓으면 삭제(휴지통 이동)된다. 누르면 휴지통도 열린다.
+          On a phone the drawer covers the list, so nothing can be dragged onto it anyway: the
+          drawer instance (`onClose` is only passed there) is a plain menu row reading "휴지통",
+          while the desktop column keeps the dashed drop zone ("여기로 끌면 휴지통"). */}
       <div className="mt-auto pt-3">
         <div
           {...trashDropProps}
           data-drop-trash="1"
+          data-trash-drawer={drawer ? "1" : "0"}
           role="button"
           tabIndex={0}
           onClick={() => {
@@ -1394,18 +1407,18 @@ export function Sidebar({
             void openTrash();
             onClose?.();
           }}
-          className={`flex min-h-11 cursor-pointer items-center gap-2 rounded-lg border border-dashed px-2.5 text-[12px] transition-colors md:min-h-8 ${
-            dropTrash ? "ring-1 ring-red-400" : ""
-          }`}
+          className={`flex min-h-11 cursor-pointer items-center gap-2 rounded-lg border px-2.5 transition-colors md:min-h-8 ${
+            drawer ? "border-transparent text-[13px] hover:bg-white/5" : "border-dashed text-[12px]"
+          } ${dropTrash ? "ring-1 ring-red-400" : ""}`}
           style={{
-            borderColor: dropTrash ? "var(--error-text)" : "var(--border)",
+            borderColor: dropTrash ? "var(--error-text)" : drawer ? "transparent" : "var(--border)",
             backgroundColor: dropTrash ? "rgba(248,113,113,0.12)" : "transparent",
-            color: dropTrash ? "var(--error-text)" : "var(--muted)",
+            color: dropTrash ? "var(--error-text)" : drawer ? undefined : "var(--muted)",
           }}
-          title={t("drag.trashHint")}
+          title={drawer ? t("trash.menu") : t("drag.trashHint")}
         >
           <Trash2 className="size-3.5 shrink-0" />
-          <span className="truncate">{dropTrash ? t("drag.dropTrash") : t("drag.trashHint")}</span>
+          <span className="truncate">{dropTrash ? t("drag.dropTrash") : drawer ? t("trash.menu") : t("drag.trashHint")}</span>
         </div>
       </div>
     </div>

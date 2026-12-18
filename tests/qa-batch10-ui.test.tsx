@@ -27,9 +27,13 @@ import {
   folderChildAncestors,
   folderGuideInset,
   folderGuideSegments,
+  folderRootIconInset,
   folderRowInset,
   folderTickWidth,
+  FOLDER_TREE_ICON,
   FOLDER_TREE_ROOT_DEPTH,
+  FOLDER_TREE_SLOT,
+  FOLDER_TREE_STEP,
   FOLDER_TREE_TOP_LEVEL_DEPTH,
 } from "../web/src/lib/folder-tree";
 
@@ -103,16 +107,19 @@ describe("2026-12-18 · a table keeps its height to the page", () => {
     expect(blog).toMatch(/\.braidlog-table-wrap::-webkit-scrollbar \{ height: 4px;/);
   });
 
-  it("never breaks a Korean word in the middle, and keeps a floor under the first column", () => {
+  it("never breaks a Korean word in the middle, and no column has a fixed floor any more", () => {
     const { container } = mount(<MarkdownView content={TABLE} />);
     const th = container.querySelector("th") as HTMLElement;
     const tds = Array.from(container.querySelectorAll("td")) as HTMLElement[];
     expect(th.className).toContain("[word-break:keep-all]");
     for (const cell of tds) expect(cell.className).toContain("[word-break:keep-all]");
-    // Every first-column cell (header and body) carries the minimum width; the others do not.
-    expect(th.className).toContain("min-w-[6.5rem]");
-    for (const index of [0, 3, 6]) expect(tds[index].className).toContain("min-w-[6.5rem]");
-    for (const index of [1, 2, 4, 5]) expect(tds[index].className).not.toContain("min-w-[6.5rem]");
+    // The first column no longer carries a floor of its own (2026-12-18): every column, header
+    // and body alike, shrinks naturally with its content.
+    expect(th.className).not.toContain("min-w-");
+    for (const cell of tds) expect(cell.className).not.toContain("min-w-");
+    // Wrapping body cells use pretty wrapping; the header balances its lines.
+    expect(th.className).toContain("[text-wrap:balance]");
+    for (const cell of tds) expect(cell.className).toContain("[text-wrap:pretty]");
   });
 
   it("renders <br>, <br/>, <br /> inside a cell as one line break each — and nothing else as HTML", () => {
@@ -240,24 +247,60 @@ describe("2026-12-18 · Ctrl+V puts a picture in the comment box", () => {
 });
 
 describe("2026-12-18 · the folder tree hangs off 전체 and its lines are visible in every theme", () => {
-  it("puts 전체 at the root and every folder one step inside it, one step per level", () => {
+  it("puts 전체 at the root and every folder one step inside it, tighter than before", () => {
     // 전체 is the leftmost row; a top-level folder is drawn one level in from it.
     expect(FOLDER_TREE_ROOT_DEPTH).toBe(0);
     expect(FOLDER_TREE_TOP_LEVEL_DEPTH).toBe(1);
-    expect(folderRowInset(FOLDER_TREE_TOP_LEVEL_DEPTH) - folderRowInset(FOLDER_TREE_ROOT_DEPTH)).toBe(18);
-    expect(folderRowInset(2) - folderRowInset(1)).toBe(18);
+    // 2026-12-18: the step and chevron slot were pulled in (18/20 → 14/14) so children hug the line.
+    expect(FOLDER_TREE_STEP).toBe(14);
+    expect(FOLDER_TREE_SLOT).toBe(14);
+    expect(folderRowInset(FOLDER_TREE_TOP_LEVEL_DEPTH) - folderRowInset(FOLDER_TREE_ROOT_DEPTH)).toBe(14);
+    expect(folderRowInset(2) - folderRowInset(1)).toBe(14);
     // The guide for a row's children is halfway into that row's chevron slot…
-    expect(folderGuideInset(0)).toBe(folderRowInset(0) + 10);
-    expect(folderGuideInset(1)).toBe(folderRowInset(1) + 10);
+    expect(folderGuideInset(0)).toBe(folderRowInset(0) + FOLDER_TREE_SLOT / 2);
+    expect(folderGuideInset(1)).toBe(folderRowInset(1) + FOLDER_TREE_SLOT / 2);
     // …and the tick reaches from the guide to the child's own chevron; constant at every depth.
     for (const depth of [1, 2, 3]) expect(folderRowInset(depth) - folderGuideInset(depth - 1)).toBe(folderTickWidth());
+    expect(folderTickWidth()).toBe(FOLDER_TREE_STEP - FOLDER_TREE_SLOT / 2);
+  });
+
+  it("centres 전체's folder icon on the guide line instead of a chevron slot to its right", () => {
+    // Each folder icon is FOLDER_TREE_ICON wide; the root icon's left edge puts its centre on the
+    // guide that drops from it, and both 전체 and 미분류 share that left edge.
+    expect(folderRootIconInset()).toBe(folderGuideInset(FOLDER_TREE_ROOT_DEPTH) - FOLDER_TREE_ICON / 2);
+    expect(folderRootIconInset() + FOLDER_TREE_ICON / 2).toBe(folderGuideInset(0));
+    expect(folderRootIconInset()).toBe(folderRowInset(FOLDER_TREE_ROOT_DEPTH));
+    const sidebar = read("../web/src/components/Sidebar.tsx");
+    expect(sidebar.match(/paddingLeft: folderRootIconInset\(\)/g)).toHaveLength(2);
+    // No leftover size-5 spacer in front of the root or 미분류 icon.
+    expect(sidebar).not.toContain('className="size-5 shrink-0" aria-hidden="true"');
+  });
+
+  it("keeps the fold chevron button clear of the tick at every depth", () => {
+    // The chevron button starts at the row's left padding and is exactly FOLDER_TREE_SLOT wide;
+    // the tick ends at that padding, so the corner never runs under the button.
+    for (const depth of [1, 2, 3]) {
+      const tickEnd = folderGuideInset(depth - 1) + folderTickWidth();
+      expect(tickEnd).toBe(folderRowInset(depth));
+    }
+    const sidebar = read("../web/src/components/Sidebar.tsx");
+    expect(sidebar).toContain("h-5 w-3.5 shrink-0 items-center justify-center");
+    // The leaf rows keep the same 14px slot as a spacer so sibling icons stay in one column.
+    expect(sidebar).toContain('className="h-5 w-3.5 shrink-0" aria-hidden="true"');
+    expect(sidebar).not.toContain("size-5 shrink-0 items-center justify-center");
+  });
+
+  it("uses one font step up for the folder rows and their count badges", () => {
+    const sidebar = read("../web/src/components/Sidebar.tsx");
+    expect(sidebar).toContain("text-[13.5px]");
+    expect(sidebar).not.toContain("text-[12.5px]");
+    expect(sidebar).toContain("text-[13px]");
   });
 
   it("draws 전체 as the root with the folders under its guide, and keeps the old wrapper indent out", () => {
     const sidebar = read("../web/src/components/Sidebar.tsx");
     // 전체 is drawn at the root depth, and the first folder list starts one level in.
     expect(sidebar).toContain('renderFolderNodes("", FOLDER_TREE_TOP_LEVEL_DEPTH, onClose)');
-    expect(sidebar.match(/paddingLeft: folderRowInset\(FOLDER_TREE_ROOT_DEPTH\)/g)).toHaveLength(2);
     expect(sidebar).toContain("folderRowInset(depth)");
     expect(sidebar).toContain("folderGuideInset(segment.level)");
     expect(sidebar).toContain("folderTickWidth()");

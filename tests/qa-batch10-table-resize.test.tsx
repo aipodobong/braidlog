@@ -7,7 +7,8 @@
  *   2. dragging widens the column / row it belongs to and leaves the others where they were;
  *   3. a double click puts that boundary back to the width the table gives itself;
  *   4. the choice is remembered per note and per table, so a reload (a fresh mount) keeps it;
- *   5. what batch 10 fixed stays fixed: `keep-all`, the first-column floor, sideways-only scroll.
+ *   5. what batch 10 fixed stays fixed: `keep-all`, sideways-only scroll — and since 2026-12-18
+ *      no column has a floor of its own (the first-column `min-w-[6.5rem]` floor is gone).
  */
 import { act } from "react";
 import type { ReactNode } from "react";
@@ -20,7 +21,6 @@ import {
   fitSizes,
   readTableSizes,
   tableStorageId,
-  TABLE_COL_FIRST_MIN,
   TABLE_COL_MIN,
   TABLE_ROW_MIN,
 } from "../web/src/hooks/useTableSize";
@@ -83,11 +83,11 @@ beforeEach(() => {
 });
 
 describe("2026-12-18 · the sizes have floors a Korean word can live in", () => {
-  it("clamps a hand-edited entry instead of trusting it", () => {
-    expect(clampColumnWidth(10, 0)).toBe(TABLE_COL_FIRST_MIN);
-    expect(clampColumnWidth(10, 2)).toBe(TABLE_COL_MIN);
-    expect(clampColumnWidth(9_999, 2)).toBe(1600);
-    expect(clampColumnWidth(Number.NaN, 1)).toBe(TABLE_COL_MIN);
+  it("clamps a hand-edited entry instead of trusting it — every column, the first included", () => {
+    expect(clampColumnWidth(10)).toBe(TABLE_COL_MIN);
+    expect(clampColumnWidth(10)).toBe(TABLE_COL_MIN);
+    expect(clampColumnWidth(9_999)).toBe(1600);
+    expect(clampColumnWidth(Number.NaN)).toBe(TABLE_COL_MIN);
     expect(clampRowHeight(1)).toBe(TABLE_ROW_MIN);
     expect(clampRowHeight(Number.NaN)).toBe(TABLE_ROW_MIN);
   });
@@ -126,9 +126,9 @@ describe("2026-12-18 · a table boundary is a drag handle", () => {
     expect(table(view.container).style.tableLayout).toBe("fixed");
     const widths = cols(view.container);
     // jsdom measures every cell as 0px, so the floor the clamp gives is the starting width.
-    expect(widths).toEqual([`${TABLE_COL_FIRST_MIN}px`, `${TABLE_COL_MIN + 40}px`, `${TABLE_COL_MIN}px`]);
+    expect(widths).toEqual([`${TABLE_COL_MIN}px`, `${TABLE_COL_MIN + 40}px`, `${TABLE_COL_MIN}px`]);
     expect(table(view.container).style.width).toBe(
-      `${TABLE_COL_FIRST_MIN + TABLE_COL_MIN + 40 + TABLE_COL_MIN}px`,
+      `${TABLE_COL_MIN + TABLE_COL_MIN + 40 + TABLE_COL_MIN}px`,
     );
 
     const stored = readTableSizes(tableStorageId(SCOPE, 0));
@@ -189,7 +189,7 @@ describe("2026-12-18 · a table boundary is a drag handle", () => {
         new KeyboardEvent("keydown", { key: "ArrowRight", bubbles: true, cancelable: true }),
       );
     });
-    expect(cols(view.container)[0]).toBe(`${TABLE_COL_FIRST_MIN + 8}px`);
+    expect(cols(view.container)[0]).toBe(`${TABLE_COL_MIN + 8}px`);
     act(() => {
       rowHandle(view.container, 1).dispatchEvent(
         new KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true, cancelable: true }),
@@ -203,11 +203,14 @@ describe("2026-12-18 · a table boundary is a drag handle", () => {
 });
 
 describe("2026-12-18 · what batch 10 fixed stays fixed", () => {
-  it("keeps keep-all, the first-column floor and a sideways-only box", () => {
+  it("keeps keep-all and a sideways-only box, and no longer floors the first column", () => {
     const view = mount(<MarkdownView content={TABLE} tableScope={SCOPE} />);
     const th = view.container.querySelector("th") as HTMLElement;
     expect(th.className).toContain("[word-break:keep-all]");
-    expect(th.className).toContain("min-w-[6.5rem]");
+    expect(th.className).not.toContain("min-w-[6.5rem]");
+    for (const cell of Array.from(view.container.querySelectorAll("td")) as HTMLElement[]) {
+      expect(cell.className).not.toContain("min-w-[6.5rem]");
+    }
     for (const cell of Array.from(view.container.querySelectorAll("td")) as HTMLElement[]) {
       expect(cell.className).toContain("[word-break:keep-all]");
     }

@@ -6,6 +6,7 @@ import { proxiedImageSrc } from "./image-src";
 import { isPreviewableDocument } from "./doc-kinds";
 import { looksLikeHtml } from "./html-sandbox-core";
 import { ResizableTable } from "../components/ResizableTable";
+import type { TableAlign } from "./table-layout";
 
 // Heavy renderers (Mermaid, D2, DOMPurify for SVG/HTML) are lazy-loaded so the initial feed
 // bundle stays small and only loads them when a note actually renders such a block.
@@ -20,7 +21,7 @@ type Block =
   | { type: "list"; ordered: boolean; items: string[]; tasks: Array<number | null> }
   | { type: "quote"; text: string }
   | { type: "code"; lang: string; code: string }
-  | { type: "table"; header: string[]; rows: string[][] }
+  | { type: "table"; header: string[]; rows: string[][]; align: TableAlign[] }
   | { type: "image"; alt: string; src: string }
   | { type: "hr" }
   | { type: "spacer" };
@@ -71,13 +72,23 @@ function parseBlocks(content: string): Block[] {
 
     if (/^\|.*\|$/.test(line) && i + 1 < lines.length && isTableDelimiterRow(splitTableRow(lines[i + 1].trim()))) {
       const header = splitTableRow(line);
+      // The delimiter row is the only place markdown records alignment (`:---:` / `---:`); read
+      // it here so the table can honour it and skip its own guessing for that column.
+      const align: TableAlign[] = splitTableRow(lines[i + 1].trim()).map((cell) => {
+        const left = cell.startsWith(":");
+        const right = cell.endsWith(":");
+        if (left && right) return "center";
+        if (right) return "right";
+        if (left) return "left";
+        return "";
+      });
       const rows: string[][] = [];
       i += 2;
       while (i < lines.length && /^\|.*\|$/.test(lines[i].trim())) {
         rows.push(splitTableRow(lines[i].trim()));
         i++;
       }
-      blocks.push({ type: "table", header, rows });
+      blocks.push({ type: "table", header, rows, align });
       continue;
     }
 
@@ -615,6 +626,7 @@ export function MarkdownView({
                 tableLabel={tableLabel ?? "Table"}
                 columnResizeLabel={tableColumnResizeLabel ?? "Resize column {n} (drag, or ← →; double-click resets)"}
                 rowResizeLabel={tableRowResizeLabel ?? "Resize row {n} (drag, or ↑ ↓; double-click resets)"}
+                align={block.align}
               />
             );
           case "image":

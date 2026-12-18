@@ -238,9 +238,10 @@ describe("9-D · the table header stays in sight on a phone", () => {
     // A scrollable box is reachable by keyboard and has a name.
     expect(markdown).toContain('role="region"');
     expect(markdown).toContain("tableLabel");
-    // And the cell rules the same note asked for: whole Korean words, a first-column floor.
+    // And the cell rule the same note asked for: whole Korean words. (The first-column floor
+    // that used to sit beside it was removed on 2026-12-18 — no column has a width pinned.)
     expect(markdown).toContain("[word-break:keep-all]");
-    expect(markdown).toContain("min-w-[6.5rem]");
+    expect(markdown).not.toContain("min-w-[6.5rem]");
   });
 
   it("applies the same rule to a published post, which is read without the app", () => {

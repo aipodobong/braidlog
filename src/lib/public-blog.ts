@@ -1174,8 +1174,7 @@ function skinCssOnly(skin: BlogSkin): string {
     .braidlog-table { width: 100%; border-collapse: collapse; font-size: 0.9375rem; }
     /* keep-all keeps 네트워크 and 현관 감지 whole; break-word lets a lone URL wrap. */
     .braidlog-table th, .braidlog-table td { border: 1px solid #e2e8f0; padding: 0.5rem 0.75rem; text-align: left; vertical-align: top; word-break: keep-all; overflow-wrap: break-word; }
-    /* The first column is the row's name (항목 / 구분): 6.5rem is as narrow as it may get. */
-    .braidlog-table th:first-child, .braidlog-table td:first-child { min-width: 6.5rem; }
+    /* No column has a floor of its own: every column, first or last, shrinks with its content. */
     .braidlog-table thead th { background: #f8fafc; font-weight: 600; color: #0f172a; white-space: nowrap; }
     .braidlog-article-content figure { margin: 1.5rem 0; }
     .braidlog-article-content figcaption { text-align: center; font-size: 0.875rem; color: #64748b; margin-top: 0.5rem; }

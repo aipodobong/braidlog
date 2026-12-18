@@ -51,10 +51,11 @@ describe("2026-12-18 — the published table reads like the note's", () => {
     expect(html).not.toContain(".braidlog-article-content table { display: block");
   });
 
-  it("applies keep-all and a first-column floor in the post's CSS", () => {
+  it("applies keep-all and no first-column floor in the post's CSS", () => {
     const html = renderBlogPostHtml(post, settings, "https://braidlog-staging.aipodobong.workers.dev");
     expect(html).toContain("word-break: keep-all; overflow-wrap: break-word;");
-    expect(html).toContain(".braidlog-table th:first-child, .braidlog-table td:first-child { min-width: 6.5rem; }");
+    // The published post's first column lost its own floor too (2026-12-18).
+    expect(html).not.toContain("min-width: 6.5rem");
   });
 
   it("turns <br> inside a cell into a break, and leaves every other tag as text", () => {

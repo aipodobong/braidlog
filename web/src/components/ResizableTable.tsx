@@ -9,7 +9,10 @@
  *
  * What the reader's table must keep doing, and this file is careful about:
  *   · `[word-break:keep-all]` stays on every cell, so 네트워/크 never happens;
- *   · the first column keeps its `min-w-[6.5rem]` floor (and the clamp agrees with it);
+ *   · no column is special: the first column has the same floor as the others (its old
+ *     6.5rem-only floor was removed — 2026-12-18), and before a drag the default layout itself
+ *     keeps short/numeric columns on one line and gives long sentence columns the room
+ *     (`../lib/table-layout`, 2026-12-18);
  *   · the wrapper still scrolls sideways only — a drag never introduces a second scrollbar;
  *   · the wrapper never scrolls vertically: the page scrolls the table, and `.table-scroll`
  *     (themes.css) turns the vertical axis off and keeps the last row's drag handle inside the
@@ -29,7 +32,6 @@ import type { ReactNode } from "react";
 import {
   TABLE_COL_MAX,
   TABLE_COL_MIN,
-  TABLE_COL_FIRST_MIN,
   TABLE_ROW_MAX,
   TABLE_ROW_MIN,
   clampColumnWidth,
@@ -40,6 +42,7 @@ import {
   writeTableSizes,
   type TableSizes,
 } from "../hooks/useTableSize";
+import { tableColumnLayouts, type TableAlign } from "../lib/table-layout";
 
 export interface ResizableTableProps {
   header: string[];
@@ -55,6 +58,8 @@ export interface ResizableTableProps {
   columnResizeLabel: string;
   /** Accessible name for a row handle; `{n}` is the 1-based row number. */
   rowResizeLabel: string;
+  /** The markdown delimiter row's alignment per column (`""` when plain `---`). */
+  align?: TableAlign[];
 }
 
 const label = (template: string, n: number) => template.replace("{n}", String(n));
@@ -69,8 +74,12 @@ export function ResizableTable({
   tableLabel,
   columnResizeLabel,
   rowResizeLabel,
+  align,
 }: ResizableTableProps) {
   const columns = header.length;
+  // Before the reader drags anything, the table's own content decides its shape: short columns
+  // hug their text, numeric/date columns never wrap, and long sentence columns get the room.
+  const layouts = tableColumnLayouts(header, rows, align);
   const id = tableStorageId(scope, index);
   const tableRef = useRef<HTMLTableElement | null>(null);
   const [sizes, setSizes] = useState<TableSizes>(() => ({
@@ -103,7 +112,7 @@ export function ResizableTable({
 
   /** What each column actually renders at: the reader's width, else the table's own. */
   const displayW = Array.from({ length: columns }, (_, j) =>
-    clampColumnWidth(sizes.w[j] ?? natural(j), j),
+    clampColumnWidth(sizes.w[j] ?? natural(j)),
   );
   const colSized = sizes.w.some((v) => v !== null);
   const totalW = displayW.reduce((sum, w) => sum + w, 0);
@@ -144,7 +153,7 @@ export function ResizableTable({
   };
 
   /** A column's edge as it renders now: the reader's width, else the table's own. */
-  const baseWidth = (j: number) => clampColumnWidth(sizesRef.current.w[j] ?? natural(j), j);
+  const baseWidth = (j: number) => clampColumnWidth(sizesRef.current.w[j] ?? natural(j));
 
   const startColumnDrag = (j: number, event: React.PointerEvent<HTMLElement>) => {
     const startW = baseWidth(j);
@@ -153,7 +162,7 @@ export function ResizableTable({
       // Only this column becomes the reader's: the others keep following the table's own layout, so
       // putting this one back (double click) puts the whole table back rather than leaving it pinned.
       const w = sizesRef.current.w.slice();
-      w[j] = clampColumnWidth(startW + dx, j);
+      w[j] = clampColumnWidth(startW + dx);
       apply({ w, h: sizesRef.current.h.slice() });
     });
   };
@@ -188,7 +197,7 @@ export function ResizableTable({
     if (event.key !== "ArrowLeft" && event.key !== "ArrowRight") return;
     event.preventDefault();
     const w = sizesRef.current.w.slice();
-    w[j] = clampColumnWidth(baseWidth(j) + (event.key === "ArrowLeft" ? -8 : 8), j);
+    w[j] = clampColumnWidth(baseWidth(j) + (event.key === "ArrowLeft" ? -8 : 8));
     const next = { w, h: sizesRef.current.h.slice() };
     apply(next);
     writeTableSizes(id, next);
@@ -202,6 +211,29 @@ export function ResizableTable({
     const next = { w: sizesRef.current.w.slice(), h };
     apply(next);
     writeTableSizes(id, next);
+  };
+
+  /** The default (un-dragged) layout's classes for a column: alignment, nowrap, tabular digits. */
+  const cellClass = (j: number): string => {
+    if (colSized) return "";
+    const layout = layouts[j];
+    if (!layout) return "";
+    const classes: string[] = [];
+    if (layout.align) {
+      classes.push(layout.align === "center" ? "text-center" : layout.align === "right" ? "text-right" : "text-left");
+    }
+    if (layout.rightAlign) classes.push("text-right");
+    if (layout.tabular) classes.push("tabular-nums");
+    if (layout.nowrap) classes.push("whitespace-nowrap");
+    return classes.join(" ");
+  };
+
+  /** The default layout's preferred width class for a column (values live in themes.css). */
+  const cellWidthClass = (j: number): string => {
+    if (colSized) return "";
+    const layout = layouts[j];
+    if (!layout?.width) return "";
+    return layout.short ? "table-col-short" : "table-col-long";
   };
 
   return (
@@ -233,7 +265,7 @@ export function ResizableTable({
             {header.map((cell, j) => (
               <th
                 key={j}
-                className={`relative whitespace-nowrap border-b px-2.5 py-1.5 font-semibold [word-break:keep-all] ${j === 0 ? "min-w-[6.5rem]" : ""}`}
+                className={`relative whitespace-nowrap border-b px-2.5 py-1.5 font-semibold [word-break:keep-all] [text-wrap:balance] ${cellWidthClass(j)} ${cellClass(j)}`}
                 style={{ borderColor: "var(--border)", backgroundColor: "var(--surface-2)" }}
               >
                 {/* A fixed layout can leave a header longer than its column, so the text is clipped
@@ -247,7 +279,7 @@ export function ResizableTable({
                   role="separator"
                   aria-orientation="vertical"
                   aria-label={label(columnResizeLabel, j + 1)}
-                  aria-valuemin={j === 0 ? TABLE_COL_FIRST_MIN : TABLE_COL_MIN}
+                  aria-valuemin={TABLE_COL_MIN}
                   aria-valuemax={TABLE_COL_MAX}
                   aria-valuenow={displayW[j]}
                   tabIndex={0}
@@ -287,7 +319,7 @@ export function ResizableTable({
                     // `keep-all` is what stops 네트워/크 and 현관 감/지: Korean breaks
                     // only between words, never inside one. `break-words` still lets an
                     // unbroken URL wrap instead of pushing the table sideways forever.
-                    className={`relative border-b px-2.5 py-1.5 align-top break-words [word-break:keep-all] ${c === 0 ? "min-w-[6.5rem]" : ""}`}
+                    className={`relative border-b px-2.5 py-1.5 align-top break-words [word-break:keep-all] [text-wrap:pretty] ${cellWidthClass(c)} ${cellClass(c)}`}
                     style={{ borderColor: "var(--border)" }}
                   >
                     {renderCell(cell, `td${index}-${r}-${c}`)}

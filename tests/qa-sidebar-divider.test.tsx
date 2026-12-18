@@ -160,6 +160,22 @@ describe("2026-12-18 · a hairline between the workspace menus and the folders",
     expect(section.className).not.toContain("md:mt-2");
   });
 
+  it("shows a plain 휴지통 menu row in the mobile drawer and keeps the drop zone on desktop", () => {
+    // Desktop column: no `onClose`, so the dashed "여기로 끌면 휴지통" drop zone stays.
+    const desktop = mountSidebar();
+    const desktopTrash = desktop.querySelector("[data-drop-trash='1']") as HTMLElement;
+    expect(desktopTrash.className).toContain("border-dashed");
+    expect(desktopTrash.textContent).toContain("여기로 끌면 휴지통");
+    // Mobile drawer (`onClose` is passed): nothing can be dragged onto it, so it reads 휴지통
+    // as a normal menu button — no dashed drop zone.
+    const drawer = mountSidebar({ onClose: noop });
+    const drawerTrash = drawer.querySelector("[data-drop-trash='1']") as HTMLElement;
+    expect(drawerTrash.textContent).toBe("휴지통");
+    expect(drawerTrash.className).not.toContain("border-dashed");
+    expect(drawerTrash.style.borderColor).toBe("transparent");
+    expect(drawerTrash.style.color).toBe("");
+  });
+
   it("still separates 미분류 with its own inset rule (the two rules are not confused)", () => {
     const container = mountSidebar();
     const uncategorized = Array.from(container.querySelectorAll("button")).find((el) =>

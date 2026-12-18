@@ -389,6 +389,16 @@
   }
 }
 
+/* Before the reader drags a note table, its content decides the column widths (table-layout.ts,
+   2026-12-18): a short or numeric column hugs its text, and the long sentence columns take the
+   room. Kept in CSS so the values clamp() correctly instead of being parsed into inline styles. */
+.table-col-short {
+  width: 1%;
+}
+.table-col-long {
+  width: clamp(16ch, 45vw, 38ch);
+}
+
 /* Mermaid diagrams: a wide flowchart stays readable on a 390 px phone by scrolling
    horizontally at its intrinsic width, and fits the column on a desktop. */
 .mermaid-scroll {

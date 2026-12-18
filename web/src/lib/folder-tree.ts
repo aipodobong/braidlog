@@ -13,17 +13,21 @@
  *     tree reads.
  *
  * Depth 0 is the list's root row, "전체". A top-level folder is depth 1, so it hangs one step to
- * the right of "전체" under the guide that drops from "전체"'s chevron (├ / └), and a nested
- * folder is depth 2 under its parent's guide. "미분류" is not part of the tree: it is a sibling
- * row under its own hairline and keeps depth 0's left edge.
+ * the right of "전체" under the guide that drops from "전체"'s icon centre (├ / └), and a nested
+ * folder is depth 2 under its parent's guide. The root row has no chevron, so its icon itself is
+ * centred on the guide (`folderRootIconInset`), which puts the folder icons below it as close to
+ * the line as the chevron column allows. "미분류" is not part of the tree: it is a sibling row
+ * under its own hairline and keeps the root row's left edge.
  */
 
 /** px from the folder section's left edge to a row's box. */
 export const FOLDER_TREE_BASE = 6;
-/** px one folder level adds. */
-export const FOLDER_TREE_STEP = 18;
+/** px one folder level adds. Tighter than the first pass (18) so children hug the line. */
+export const FOLDER_TREE_STEP = 14;
 /** px the chevron column (or the spacer standing in for it) takes in every row. */
-export const FOLDER_TREE_SLOT = 20;
+export const FOLDER_TREE_SLOT = 14;
+/** px the folder icon itself takes (`size-3.5`). */
+export const FOLDER_TREE_ICON = 14;
 /** The depth of the root row ("전체"); the first real folder level is one deeper. */
 export const FOLDER_TREE_ROOT_DEPTH = 0;
 /** The depth a top-level folder (`a`) is drawn at. */
@@ -37,6 +41,14 @@ export function folderRowInset(depth: number): number {
 /** Where the children's vertical guide sits, measured from the row's left edge. */
 export function folderGuideInset(depth: number): number {
   return folderRowInset(depth) + FOLDER_TREE_SLOT / 2;
+}
+
+/**
+ * Where the root row's icon (and 미분류's, which shares the root's edge) starts: centred on the
+ * guide that drops from it, so the icon sits on the line instead of a chevron slot to its right.
+ */
+export function folderRootIconInset(): number {
+  return folderGuideInset(FOLDER_TREE_ROOT_DEPTH) - FOLDER_TREE_ICON / 2;
 }
 
 /** How far a child's horizontal tick reaches (from the guide to its own chevron). */

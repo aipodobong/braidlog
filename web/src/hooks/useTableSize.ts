@@ -19,10 +19,9 @@ export interface TableSizes {
   h: Array<number | null>;
 }
 
-/** The narrowest a column may be dragged: a `keep-all` Korean word needs room to sit in. */
+/** The narrowest any column may be dragged: a `keep-all` Korean word needs room to sit in. */
 export const TABLE_COL_MIN = 56;
-/** The first column keeps the floor the renderer already gives it (6.5rem). */
-export const TABLE_COL_FIRST_MIN = 104;
+/** No column is special: the first column gets the same floor and ceiling as every other one. */
 export const TABLE_COL_MAX = 1600;
 /** The shortest a row may be dragged. */
 export const TABLE_ROW_MIN = 24;
@@ -32,10 +31,9 @@ const STORAGE_KEY = "sn2.tableSizes";
 /** Old tables fall off the end rather than growing the entry forever. */
 const MAX_ENTRIES = 120;
 
-export function clampColumnWidth(width: number, column: number): number {
-  const min = column === 0 ? TABLE_COL_FIRST_MIN : TABLE_COL_MIN;
-  if (!Number.isFinite(width)) return min;
-  return Math.min(TABLE_COL_MAX, Math.max(min, Math.round(width)));
+export function clampColumnWidth(width: number): number {
+  if (!Number.isFinite(width)) return TABLE_COL_MIN;
+  return Math.min(TABLE_COL_MAX, Math.max(TABLE_COL_MIN, Math.round(width)));
 }
 
 export function clampRowHeight(height: number): number {
