@@ -392,8 +392,9 @@ describe("2026-12-18 · the folder tree hangs off 전체 and its lines are visib
     expect(sidebar).not.toContain("relative flex min-h-11 items-center");
     expect(sidebar.match(/items-center gap-1\.5 py-0\.5(?: text-left)?/g)?.length).toBeGreaterThanOrEqual(3);
     expect(sidebar).not.toContain("items-center gap-1.5 py-1 text-left text-[13.5px]");
-    // The guide still bridges the list's 2px gap (top: -2) and the tick stays at the row centre,
-    // so the shorter rows keep one unbroken spine.
+    // Rows sit flush (no 2px gap between them) so the guide spans meet at the seam:
+    // `top: -2` from the padding box lands exactly on the previous row's line end.
+    expect(sidebar).not.toContain('<div className="flex flex-col gap-0.5">');
     expect(sidebar).toContain("top: -2,");
     expect(sidebar).toContain('bottom: segment.half ? "50%" : 0,');
     expect(sidebar).toContain('top: "50%",');

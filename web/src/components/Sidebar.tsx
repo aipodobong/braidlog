@@ -378,8 +378,9 @@ export function Sidebar({
                 className="pointer-events-none absolute w-px"
                 style={{
                   left: folderGuideInset(segment.level),
-                  // 2px above the row so the spine meets the previous row's piece across the
-                  // list's `gap-0.5` instead of breaking into dashes between rows.
+                  // The rows sit flush (no gap), so the spans meet across rows: `top: -2` (from
+                  // the padding box, inside the 1px transparent border) starts the line 1px above
+                  // the row's border box, exactly on the previous row's line end.
                   top: -2,
                   bottom: segment.half ? "50%" : 0,
                   backgroundColor: "var(--tree-line)",
@@ -1090,7 +1091,7 @@ export function Sidebar({
               </button>
             </form>
           )}
-          <div className="flex flex-col gap-0.5">
+          <div className="flex flex-col">
             {/* "전체" is the tree's root: every folder hangs off it, one step to the right under
                 the guide that drops from this row's chevron column (├ / └). It used to share the
                 folders' column, which made the five top-level folders look like its siblings. */}
