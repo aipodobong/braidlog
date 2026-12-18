@@ -230,8 +230,9 @@ describe("9-D · the table header stays in sight on a phone", () => {
       read("../web/src/lib/markdown.tsx") + read("../web/src/components/ResizableTable.tsx");
     // The cap made the box a second scroll container: a thumb inside a thumb, and the page
     // stopped moving while the pointer was over the table. The page scrolls the table now, so
-    // the wrapper keeps only its sideways box (`overflow-x-auto`).
-    expect(markdown).toContain('className="my-1 overflow-x-auto rounded-lg border"');
+    // the wrapper keeps only its sideways box (`overflow-x-auto`), and `.table-scroll`
+    // (themes.css) keeps that bar 4px and turns the vertical axis off (2026-12-18).
+    expect(markdown).toContain('className="my-1 overflow-x-auto table-scroll rounded-lg border"');
     expect(markdown).not.toContain("max-h-[70vh]");
     expect(markdown).not.toContain("sticky top-0");
     // A scrollable box is reachable by keyboard and has a name.

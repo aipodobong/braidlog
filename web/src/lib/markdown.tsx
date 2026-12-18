@@ -598,7 +598,8 @@ export function MarkdownView({
             // a thumb inside a thumb, and the page stops moving when the pointer is over the table
             // (the auction sheet is what reported it). The table is as tall as it is; the page
             // scrolls it. Sideways still needs its own box because a wide table must not widen the
-            // column it sits in.
+            // column it sits in; `.table-scroll` (themes.css) keeps the bar 4px and the vertical
+            // axis off — a table shows no vertical scrollbar, ever (2026-12-18).
             //
             // Its shape is the reader's (batch 10-D): `ResizableTable` draws the same cells and adds
             // a drag handle on every column and row boundary, remembered per note and per table.

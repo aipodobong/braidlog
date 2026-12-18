@@ -213,7 +213,9 @@ describe("2026-12-18 · what batch 10 fixed stays fixed", () => {
     }
     const box = view.container.querySelector("div[role='region']") as HTMLElement;
     expect(box.className).toContain("overflow-x-auto");
+    expect(box.className).toContain("table-scroll");
     expect(box.className).not.toContain("overflow-auto");
+    expect(box.className).not.toContain("overflow-y-auto");
     expect(box.className).not.toContain("max-h-");
     unmount(view);
   });

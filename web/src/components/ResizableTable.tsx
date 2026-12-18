@@ -11,6 +11,9 @@
  *   · `[word-break:keep-all]` stays on every cell, so 네트워/크 never happens;
  *   · the first column keeps its `min-w-[6.5rem]` floor (and the clamp agrees with it);
  *   · the wrapper still scrolls sideways only — a drag never introduces a second scrollbar;
+ *   · the wrapper never scrolls vertically: the page scrolls the table, and `.table-scroll`
+ *     (themes.css) turns the vertical axis off and keeps the last row's drag handle inside the
+ *     box, so no table shows a vertical bar (measured 2026-12-18: a 3px bar on every table);
  *   · the shape is the reader's, not the author's, so it is remembered per note and per table.
  *
  * Before the first drag the table is rendered exactly as before (auto layout, full width). Measuring
@@ -46,7 +49,7 @@ export interface ResizableTableProps {
   /** The table's ordinal inside that note. */
   index: number;
   renderCell: (text: string, key: string) => ReactNode;
-  /** Accessible name for the sideways-scrolling region. */
+  /** Accessible name for the sideways-only-scrolling region. */
   tableLabel: string;
   /** Accessible name for a column handle; `{n}` is the 1-based column number. */
   columnResizeLabel: string;
@@ -203,7 +206,10 @@ export function ResizableTable({
 
   return (
     <div
-      className="my-1 overflow-x-auto rounded-lg border"
+      // `overflow-x-auto` is the sideways box; `.table-scroll` (themes.css) keeps that bar 4px and
+      // switches the vertical axis off (2026-12-18: a 3px vertical bar showed on every table,
+      // because the last row's drag handle hangs 4px below the table).
+      className="my-1 overflow-x-auto table-scroll rounded-lg border"
       style={{ borderColor: "var(--border)" }}
       tabIndex={0}
       role="region"

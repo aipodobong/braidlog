@@ -347,6 +347,40 @@
   background: transparent;
 }
 
+/* --- Note tables: sideways when they must, never up and down ------------------------------
+   A note table wider than a 390px phone scrolls sideways inside its own box; the page scrolls
+   the note vertically. Measured 2026-12-18: every table carried a 3px vertical bar because the
+   last row's drag handle hangs 4px below the table and `overflow-x: auto` leaves the other axis
+   `auto` too. `overflow-y: hidden` switches that axis off, the 4px bottom padding gives the
+   handle its room inside the box, and `overscroll-behavior-x: contain` keeps a sideways swipe
+   at the edge from turning into the browser's back gesture. The sideways bar is the sidebar's
+   quiet 4px translucent thumb, and it only exists when the table really is wider than its box. */
+.table-scroll {
+  overflow-x: auto;
+  overflow-y: hidden;
+  overscroll-behavior-x: contain;
+  padding-bottom: 0.25rem;
+  scrollbar-width: thin; /* Firefox: the narrow native bar */
+  scrollbar-color: color-mix(in srgb, var(--border) 70%, var(--muted)) transparent;
+}
+.table-scroll::-webkit-scrollbar {
+  width: 0;
+  height: 4px;
+}
+.table-scroll::-webkit-scrollbar-track {
+  background: transparent;
+}
+.table-scroll::-webkit-scrollbar-thumb {
+  background: color-mix(in srgb, var(--border) 60%, var(--muted));
+  border-radius: 999px;
+}
+.table-scroll::-webkit-scrollbar-thumb:hover {
+  background: var(--muted);
+}
+.table-scroll::-webkit-scrollbar-corner {
+  background: transparent;
+}
+
 /* Mermaid diagrams: a wide flowchart stays readable on a 390 px phone by scrolling
    horizontally at its intrinsic width, and fits the column on a desktop. */
 .mermaid-scroll {

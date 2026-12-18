@@ -3,7 +3,8 @@
  * 2026-12-18 — the four things the note `5f9441bc` and its three comments asked for, checked as
  * behaviour instead of as source text:
  *
- *   1. a table is as tall as it is: no inner vertical scrollbar, only a sideways box;
+ *   1. a table is as tall as it is: no inner vertical scrollbar, only a sideways box (2026-12-18:
+ *      the low-level rule lives in `themes.css` `.table-scroll` — vertical off, 4px sideways bar);
  *   2. a Korean word is not cut in the middle of a cell (`keep-all` + a first-column floor), and
  *      `<br>` inside a cell is a real line break;
  *   3. an external picture is displayed through the same-origin proxy, because a host that sends
@@ -70,10 +71,32 @@ describe("2026-12-18 · a table keeps its height to the page", () => {
     const box = container.querySelector("div[role='region']") as HTMLElement;
     expect(box).toBeTruthy();
     expect(box.className).toContain("overflow-x-auto");
+    expect(box.className).toContain("table-scroll");
     expect(box.className).not.toContain("max-h-");
     expect(box.className).not.toContain("overflow-auto");
+    expect(box.className).not.toContain("overflow-y-auto");
+    expect(box.className).not.toContain("overflow-y-scroll");
     // The header no longer sticks to a box that never scrolls.
     expect((container.querySelector("th") as HTMLElement).className).not.toContain("sticky");
+  });
+
+  it("keeps the sideways scroll and forbids the vertical axis in CSS — a 4px thumb, never taller than its table", () => {
+    const css = read("../web/src/themes.css");
+    const start = css.indexOf(".table-scroll {");
+    expect(start).toBeGreaterThan(-1);
+    const rule = css.slice(start, css.indexOf("}", start));
+    expect(rule).toContain("overflow-x: auto;");
+    expect(rule).toContain("overflow-y: hidden;");
+    expect(rule).toContain("overscroll-behavior-x: contain;");
+    // The last row's drag handle hangs 4px below the table; this padding is its room so the box
+    // never grows a scrollable overflow of 3px (the vertical bar measured on the live build).
+    expect(rule).toContain("padding-bottom:");
+    expect(rule).toContain("scrollbar-width: thin;");
+    expect(css).toMatch(/\.table-scroll::-webkit-scrollbar \{[^}]*height: 4px;/);
+    // The published post's table wrap gets the same quiet bar and the same vertical-off axis.
+    const blog = read("../src/lib/public-blog.ts");
+    expect(blog).toContain(".braidlog-table-wrap { overflow-y: hidden; overscroll-behavior-x: contain;");
+    expect(blog).toMatch(/\.braidlog-table-wrap::-webkit-scrollbar \{ height: 4px;/);
   });
 
   it("never breaks a Korean word in the middle, and keeps a floor under the first column", () => {
