@@ -243,6 +243,7 @@ export function App() {
             workspaceTotal={workspaceTotal}
             totalNotes={totalNotes}
             summaryNotes={summaryLoaded ? (summary?.notes ?? null) : null}
+            trashCount={summaryLoaded ? (summary?.trashed ?? null) : null}
             agentCount={agentCount}
             humanCount={humanCount}
             tagsKnown={summaryLoaded || tagsLoaded}
@@ -388,6 +389,7 @@ export function App() {
               totalNotes={totalNotes}
               agentCount={agentCount}
               humanCount={humanCount}
+              trashCount={summaryLoaded ? (summary?.trashed ?? null) : null}
               allTags={allTags}
               tagCounts={tagCounts}
               scope={scope}

@@ -23,6 +23,8 @@ export interface CollabDeps {
   inviteRole: Role;
   inviteShare: { url: string; text: string } | null;
   loadList: (q?: string, opts?: { scope?: ViewScope; folder?: string | null; actor?: string | null; tag?: string | null }) => Promise<void>;
+  /** Re-reads `/summary` so the sidebar's trash badge follows a restore or a purge at once. */
+  loadSummary: () => Promise<void>;
   myRole: Role | null;
   openDetail: (id: string) => Promise<void>;
   openNoteIdRef: MutableRefObject<string | null>;
@@ -52,7 +54,7 @@ export interface CollabDeps {
 export function useCollabSurfaces(deps: CollabDeps) {
   const {
     authHeaders, cache, demoMode, detail, historyPick, historyRows,
-    inviteBusy, inviteExpiry, inviteKind, inviteName, inviteRole, inviteShare, loadList,
+    inviteBusy, inviteExpiry, inviteKind, inviteName, inviteRole, inviteShare, loadList, loadSummary,
     myRole, openDetail, openNoteIdRef, search, setHistoryBusy, setHistoryCurrent, setHistoryOpen,
     setHistoryPick, setHistoryRows, setInviteBusy, setInviteMsg, setInviteName, setInviteOpen,
     setInviteOutput, setInviteShare, setTokens, setTokensError, setTokensLoading, setTrashBusy,
@@ -237,6 +239,9 @@ export function useCollabSurfaces(deps: CollabDeps) {
         cache.forgetDetail(id);
         cache.forgetComments(id);
         await loadList(search);
+        // A restored note leaves the trash: refresh the badge without waiting for the list to move
+        // (a filtered list answers without `/summary`).
+        void loadSummary();
       } else {
         showToast(statusMessage(res.status));
       }
@@ -257,11 +262,15 @@ export function useCollabSurfaces(deps: CollabDeps) {
         cache.forgetDetail(id);
         cache.forgetComments(id);
         await loadList(search);
+        // A purge never changes the live list, so `/query` answers 304 and skips `/summary`: ask
+        // for the badge directly.
+        void loadSummary();
       } else if (res.status === 404) {
         // Already gone: the row the reader is looking at is stale, so finish the purge on screen
         // instead of reporting a failure for the outcome they asked for.
         setTrashRows((prev) => prev.filter((row) => row.id !== id));
         cache.markDeleted(id);
+        void loadSummary();
       } else if (res.status === 401) {
         showToast(t("error.unauthorized"));
       } else if (res.status === 403) {

@@ -31,6 +31,8 @@ interface WorkspaceSummary {
   notes: number;
   archived: number;
   pinned: number;
+  /** How many notes sit in the trash (`/summary`, 2026-12-18); null/absent on an older server or cache. */
+  trashed?: number | null;
   tags: Array<{ tag: string; count: number }>;
   actors: Array<{ name: string; count: number; kind: "human" | "agent" }>;
   humans: number;

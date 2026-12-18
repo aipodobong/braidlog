@@ -16,7 +16,7 @@ export function registerSummaryRoute(app: App, prefix: ApiPrefix, ctx: AppContex
     const authErr = await authenticate(c, false);
     if (authErr) return authErr;
 
-    const [noteRows, tagRows, actorRows] = (await deps.storage.batch([
+    const [noteRows, tagRows, actorRows, trashRows] = (await deps.storage.batch([
       {
         // `notes` is what pressing "All notes" lists (`/query` defaults to `status=normal`), so the
         // chrome and the list cannot disagree by the archive's five notes.
@@ -44,10 +44,16 @@ export function registerSummaryRoute(app: App, prefix: ApiPrefix, ctx: AppContex
                GROUP BY last_actor`,
         params: [],
       },
+      {
+        // The trash row's badge: one more statement in the same batch (no extra round trip).
+        sql: `SELECT COUNT(*) AS cnt FROM memos WHERE status = 'trashed'`,
+        params: [],
+      },
     ])) as [
       Array<{ notes: number; archived: number | null; pinned: number | null }>,
       Array<{ tag: unknown; count: number }>,
       Array<{ actor: unknown; count: number }>,
+      Array<{ cnt: number | null }>,
     ];
 
     const humans = await actorSet();
@@ -70,6 +76,7 @@ export function registerSummaryRoute(app: App, prefix: ApiPrefix, ctx: AppContex
       notes: Number(noteRows[0]?.notes ?? 0),
       archived: Number(noteRows[0]?.archived ?? 0),
       pinned: Number(noteRows[0]?.pinned ?? 0),
+      trashed: Number(trashRows[0]?.cnt ?? 0),
       tags,
       actors,
       humans: actors.filter((row) => row.kind === "human").length,

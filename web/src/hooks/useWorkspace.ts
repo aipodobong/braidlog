@@ -1401,6 +1401,8 @@ export function useWorkspace() {
       if (detail?.id === id) closeDetail();
       forgetBootFeed();
       await loadList(searchTermRef.current);
+      // The trash badge counts what was just dropped in, even when the list is filtered.
+      void loadSummary();
       void loadFolders();
     } catch {
       showToast(t("drag.failed"));
@@ -2666,6 +2668,8 @@ export function useWorkspace() {
       closeDetail();
       forgetBootFeed();
       await loadList(searchTermRef.current);
+      // The trash badge counts the note just deleted, even when the list is filtered.
+      void loadSummary();
       // A soft delete is reversible for as long as the toast lives: offer the way back instead
       // of making the reader open the trash dialog to undo a mis-tap.
       showToast(t("note.trashed"), { label: t("note.undo"), run: () => void restoreTrashed(targetId) });
@@ -2870,7 +2874,7 @@ export function useWorkspace() {
   const { copyText, loadTokens, openInvite, createInvite, shareInvite, changeTokenRole, revokeToken,
     openTrash, restoreTrashed, purgeTrashed, openHistory, restoreVersion } = useCollabSurfaces({
     authHeaders, cache, demoMode, detail, historyPick, historyRows,
-    inviteBusy, inviteExpiry, inviteKind, inviteName, inviteRole, inviteShare, loadList,
+    inviteBusy, inviteExpiry, inviteKind, inviteName, inviteRole, inviteShare, loadList, loadSummary,
     myRole, openDetail, openNoteIdRef, search, setHistoryBusy, setHistoryCurrent, setHistoryOpen,
     setHistoryPick, setHistoryRows, setInviteBusy, setInviteMsg, setInviteName, setInviteOpen,
     setInviteOutput, setInviteShare, setTokens, setTokensError, setTokensLoading, setTrashBusy,

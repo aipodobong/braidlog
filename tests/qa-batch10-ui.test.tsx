@@ -399,4 +399,34 @@ describe("2026-12-18 · the folder tree hangs off 전체 and its lines are visib
     expect(sidebar).toContain('bottom: segment.half ? "50%" : 0,');
     expect(sidebar).toContain('top: "50%",');
   });
+
+  it("halves the trash row and shows how many notes sit in it", () => {
+    // 2026-12-18: the trash row dropped from 44px on a phone (32px on desktop) to 24px, and the
+    // count from `/summary` is printed at its right edge like the folder rows' counts.
+    const sidebar = read("../web/src/components/Sidebar.tsx");
+    const app = read("../web/src/App.tsx");
+    const surfaces = read("../web/src/hooks/workspace/useCollabSurfaces.ts");
+    const boot = read("../web/src/hooks/boot-feed.ts");
+    const types = read("../web/src/hooks/workspace/list-types.ts");
+
+    expect(sidebar).toContain('<div className="mt-auto pt-1.5">');
+    expect(sidebar).toContain("flex min-h-6 cursor-pointer items-center gap-2 rounded-lg border px-2.5 py-0.5 transition-colors md:min-h-6");
+    expect(sidebar).not.toContain("flex min-h-11 cursor-pointer items-center gap-2");
+    expect(sidebar).not.toContain("px-2.5 transition-colors md:min-h-8");
+    // The badge: the same tabular count treatment as 전체, pushed to the right edge.
+    expect(sidebar).toContain("trashCount?: number | null;");
+    expect(sidebar).toContain("stitch-tabular ml-auto shrink-0 pr-1 text-[12px] md:text-[11px]");
+    expect(sidebar).toContain("data-trash-count={trashCount}");
+    expect(sidebar).toContain("{trashCount}");
+    // Until `/summary` answers, the badge is absent (no dash glued to the label).
+    expect(sidebar).toContain('typeof trashCount === "number" && Number.isFinite(trashCount)');
+
+    // Both Sidebar instances (desktop column and phone drawer) read the same summary number.
+    expect(app.match(/trashCount=\{summaryLoaded \? \(summary\?\.trashed \?\? null\) : null\}/g)).toHaveLength(2);
+    expect(types).toContain("trashed?: number | null;");
+    expect(boot).toContain("trashed: typeof body.trashed === \"number\" && Number.isFinite(body.trashed) ? body.trashed : null,");
+    // Restore and purge re-read `/summary` directly so the badge moves even when `/query` is 304/filtered.
+    expect(surfaces).toContain("loadSummary: () => Promise<void>;");
+    expect(surfaces.match(/void loadSummary\(\);/g)?.length).toBeGreaterThanOrEqual(3);
+  });
 });

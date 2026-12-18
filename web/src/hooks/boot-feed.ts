@@ -106,6 +106,9 @@ export function normalizeSummary(raw: unknown): WorkspaceSummary | null {
     notes,
     archived: count(body.archived),
     pinned: count(body.pinned),
+    // A stored copy from before the trash badge has no `trashed`: null lets the row paint a dash
+    // until the revalidation answers instead of flashing a wrong 0.
+    trashed: typeof body.trashed === "number" && Number.isFinite(body.trashed) ? body.trashed : null,
     tags,
     actors,
     humans: typeof body.humans === "number" ? body.humans : actors.filter((row) => row.kind === "human").length,

@@ -133,6 +133,37 @@ describe("batch 8-B — write path, summary and the list shell", () => {
     expect(res.status).toBe(401);
   });
 
+  it("counts the notes in the trash in the same summary read, and follows delete, restore and purge", async () => {
+    const app = makeApp();
+    const created = await app.request("/api/v1/ingest", {
+      method: "POST",
+      headers: { ...ADMIN, "content-type": "application/json" },
+      body: JSON.stringify({ content: "# Trash me\n\nbody" }),
+    });
+    const id = ((await created.json()) as { id: string }).id;
+    const readTrashed = async () => {
+      const res = await app.request("/api/v1/summary", { headers: ADMIN });
+      expect(res.status).toBe(200);
+      return ((await res.json()) as { trashed: number }).trashed;
+    };
+    expect(await readTrashed()).toBe(0);
+
+    const del = await app.request(`/api/v1/pages/${id}`, { method: "DELETE", headers: ADMIN });
+    expect(del.status).toBe(200);
+    expect(await readTrashed()).toBe(1);
+
+    const restore = await app.request(`/api/v1/pages/${id}/restore`, { method: "POST", headers: ADMIN });
+    expect(restore.status).toBe(200);
+    expect(await readTrashed()).toBe(0);
+
+    // Purge goes through the same trash state one step earlier: delete again, then hard delete.
+    expect((await app.request(`/api/v1/pages/${id}`, { method: "DELETE", headers: ADMIN })).status).toBe(200);
+    expect(await readTrashed()).toBe(1);
+    const purge = await app.request(`/api/v1/pages/${id}?hard=true`, { method: "DELETE", headers: ADMIN });
+    expect(purge.status).toBe(200);
+    expect(await readTrashed()).toBe(0);
+  });
+
   it("the write log carries per-step timings, so the tail is measured rather than guessed", () => {
     const src = read("src/app/notes/after-write.ts");
     expect(src).toContain('evt: "write.timing"');

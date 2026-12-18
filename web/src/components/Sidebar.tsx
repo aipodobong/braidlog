@@ -108,6 +108,8 @@ export interface SidebarProps {
   totalNotes: number;
   /** The workspace total from `/summary`; null until that read answers (the grid shows a dash). */
   summaryNotes?: number | null;
+  /** Notes in the trash, from `/summary`; null until that read answers (the badge stays hidden). */
+  trashCount?: number | null;
   agentCount: number | null;
   humanCount: number | null;
   /** True once tag counts describe the workspace rather than the loaded page. */
@@ -205,6 +207,7 @@ export function Sidebar({
   workspaceTotal,
   totalNotes,
   summaryNotes,
+  trashCount,
   agentCount,
   humanCount,
   tagsKnown,
@@ -1391,7 +1394,7 @@ export function Sidebar({
           On a phone the drawer covers the list, so nothing can be dragged onto it anyway: the
           drawer instance (`onClose` is only passed there) is a plain menu row reading "휴지통",
           while the desktop column keeps the dashed drop zone ("여기로 끌면 휴지통"). */}
-      <div className="mt-auto pt-3">
+      <div className="mt-auto pt-1.5">
         <div
           {...trashDropProps}
           data-drop-trash="1"
@@ -1409,7 +1412,7 @@ export function Sidebar({
             void openTrash();
             onClose?.();
           }}
-          className={`flex min-h-11 cursor-pointer items-center gap-2 rounded-lg border px-2.5 transition-colors md:min-h-8 ${
+          className={`flex min-h-6 cursor-pointer items-center gap-2 rounded-lg border px-2.5 py-0.5 transition-colors md:min-h-6 ${
             drawer ? "border-transparent text-[13px] hover:bg-white/5" : "border-dashed text-[12px]"
           } ${dropTrash ? "ring-1 ring-red-400" : ""}`}
           style={{
@@ -1421,6 +1424,15 @@ export function Sidebar({
         >
           <Trash2 className="size-3.5 shrink-0" />
           <span className="truncate">{dropTrash ? t("drag.dropTrash") : drawer ? t("trash.menu") : t("drag.trashHint")}</span>
+          {typeof trashCount === "number" && Number.isFinite(trashCount) && (
+            <span
+              className="stitch-tabular ml-auto shrink-0 pr-1 text-[12px] md:text-[11px]"
+              style={{ color: "var(--muted)" }}
+              data-trash-count={trashCount}
+            >
+              {trashCount}
+            </span>
+          )}
         </div>
       </div>
     </div>
