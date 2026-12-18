@@ -348,7 +348,10 @@ describe("errors, conflicts, paging and health", () => {
     expect(extractSummaryL0("제목 줄\n\n# 제목 줄\n\n본문")).toBe("제목 줄 제목 줄 본문");
   });
 
-  it("`/.well-known/*` answers 404 instead of the SPA shell", async () => {
+  it("`/.well-known/*` answers 404 instead of the SPA shell (and the worker runs first for it)", async () => {
+    // Assets serve single-page-application fallback before the worker unless the path is listed.
+    const config = readFileSync(new URL("../wrangler.jsonc", import.meta.url), "utf8");
+    expect(config).toContain('"/.well-known/*"');
     const res = await worker.fetch(
       new Request("https://braidlog-staging.aipodobong.workers.dev/.well-known/assetlinks.json"),
       {} as never,
