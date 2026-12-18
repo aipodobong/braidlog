@@ -362,7 +362,7 @@ export function Sidebar({
             {...dropTargetProps(path)}
             data-drop-folder={path}
             data-folder-depth={depth}
-            className={`relative flex min-h-11 items-center gap-0.5 rounded-lg border border-transparent pr-1 transition-colors md:min-h-8 ${
+            className={`relative flex min-h-8 items-center gap-0.5 rounded-lg border border-transparent pr-1 transition-colors ${
               hot ? "ring-1 ring-[var(--accent)]" : ""
             } ${active ? "stitch-accent-soft" : "hover:bg-white/5"}`}
             style={{ paddingLeft: folderRowInset(depth), backgroundColor: hot ? "var(--accent-soft)" : undefined }}
@@ -420,7 +420,7 @@ export function Sidebar({
                 selectFolder(path);
                 onClose?.();
               }}
-              className="flex min-w-0 flex-1 items-center gap-1.5 py-1 text-left text-[13.5px] md:py-0.5"
+              className="flex min-w-0 flex-1 items-center gap-1.5 py-0.5 text-left text-[13.5px]"
             >
               {hasChildren && !collapsed ? (
                 <FolderOpen className="size-3.5 shrink-0 opacity-70" />
@@ -1101,14 +1101,14 @@ export function Sidebar({
                 selectFolder(null);
                 onClose?.();
               }}
-              className={`flex min-h-11 items-center gap-1 rounded-lg border border-transparent pr-1 text-left text-[13.5px] transition-colors md:min-h-8 md:py-0.5 ${
+              className={`flex min-h-8 items-center gap-1 rounded-lg border border-transparent pr-1 text-left text-[13.5px] transition-colors ${
                 folderFilter === null ? "stitch-accent-soft" : "hover:bg-white/5"
               }`}
               // The root never folds, so it has no chevron slot: its folder icon sits on the guide
               // line itself (centred there), and the folders below hang off that line.
               style={{ paddingLeft: folderRootIconInset() }}
             >
-              <span className="flex min-w-0 flex-1 items-center gap-1.5 py-1 md:py-0.5">
+              <span className="flex min-w-0 flex-1 items-center gap-1.5 py-0.5">
                 <FolderOpen className="size-3.5 shrink-0 opacity-70" />
                 <span className="truncate">{t("folder.root")}</span>
                 <span className="stitch-tabular ml-auto shrink-0 pr-1 text-[13px]" style={{ color: "var(--muted)" }}>
@@ -1131,7 +1131,7 @@ export function Sidebar({
                   <div
                     {...dropTargetProps("")}
                     data-drop-folder=""
-                    className={`flex min-h-11 items-center gap-1 rounded-lg border border-transparent pr-1 transition-colors md:min-h-8 ${
+                    className={`flex min-h-8 items-center gap-1 rounded-lg border border-transparent pr-1 transition-colors ${
                       dropFolder === "" && dragMemoId ? "ring-1 ring-[var(--accent)]" : ""
                     } ${folderFilter === "" ? "stitch-accent-soft" : "hover:bg-white/5"}`}
                     style={{ paddingLeft: folderRootIconInset() }}
@@ -1143,7 +1143,7 @@ export function Sidebar({
                         selectFolder("");
                         onClose?.();
                       }}
-                      className="flex min-w-0 flex-1 items-center gap-1.5 py-1 text-left text-[13.5px] md:py-0.5"
+                      className="flex min-w-0 flex-1 items-center gap-1.5 py-0.5 text-left text-[13.5px]"
                     >
                       <Folder className="size-3.5 shrink-0 opacity-70" />
                       <span className="truncate">{t("folder.uncategorized")}</span>

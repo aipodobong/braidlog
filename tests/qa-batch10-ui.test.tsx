@@ -380,4 +380,22 @@ describe("2026-12-18 · the folder tree hangs off 전체 and its lines are visib
       expect(ratio(line as string, sidebar as string)).toBeGreaterThanOrEqual(3);
     }
   });
+
+  it("keeps every folder row 32px tall on a phone so more of the tree fits at once", () => {
+    // 2026-12-18: the folder rows dropped the 44px mobile floor (min-h-11) to the desktop 32px
+    // (min-h-8) across 전체, the tree rows and 미분류, and the label padding shrank from py-1.
+    const sidebar = read("../web/src/components/Sidebar.tsx");
+    const folderRows = sidebar.match(/min-h-8 items-center gap-1 rounded-lg border border-transparent pr-1/g) ?? [];
+    expect(folderRows).toHaveLength(2); // 전체 + 미분류
+    expect(sidebar).toContain("relative flex min-h-8 items-center gap-0.5 rounded-lg border border-transparent pr-1");
+    expect(sidebar).not.toContain("min-h-11 items-center gap-1 rounded-lg border border-transparent pr-1");
+    expect(sidebar).not.toContain("relative flex min-h-11 items-center");
+    expect(sidebar.match(/items-center gap-1\.5 py-0\.5(?: text-left)?/g)?.length).toBeGreaterThanOrEqual(3);
+    expect(sidebar).not.toContain("items-center gap-1.5 py-1 text-left text-[13.5px]");
+    // The guide still bridges the list's 2px gap (top: -2) and the tick stays at the row centre,
+    // so the shorter rows keep one unbroken spine.
+    expect(sidebar).toContain("top: -2,");
+    expect(sidebar).toContain('bottom: segment.half ? "50%" : 0,');
+    expect(sidebar).toContain('top: "50%",');
+  });
 });
