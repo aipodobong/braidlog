@@ -520,9 +520,11 @@ picture.
 
 **Not measurable live, and said so.** Staging has no published post, so the blog's table CSS and
 its proxied images are covered by `tests/qa-batch10.test.ts` and by the deployed worker bundle
-(`build_sha a377df4`) rather than by a `/p/:slug` page. And `blob_enabled: false` is unchanged:
+(`build_sha a377df4`) rather than by a `/p/:slug` page. ~~And `blob_enabled: false` is unchanged:
 attachments still answer `501 ERR|blob_not_configured`, which is why the comment's photo is a
-`data:` URI and why a note's own image upload waits on R2 (Phase-4 backlog).
+`data:` URI and why a note's own image upload waits on R2 (Phase-4 backlog).~~ Superseded the
+same day — see the D1 photo fallback at the end of this phase (`2bd1e96`); comment photos now
+upload to `/api/v1/files` instead of embedding a `data:` URI.
 
 **10-B (2026-12-18) — 전체 became the tree's root, and the line stopped hiding in the theme.** The
 batch above aligned 전체 with the folders, and the reader was right that this was backwards: six rows
@@ -647,6 +649,48 @@ so the fixed cost is the schema check plus one D1 round trip.
 version `421c4161-ec2e-4aa1-bbb7-9644eda03a07`, `build_sha` **984e56a**,
 `deployed_at` `2026-12-18T02:54:53.981Z`.
 
+**10-E (2026-12-18) — the sidebar and the table, measured to the pixel.** Four follow-ups after
+10-D, all read on the phone at 390×844:
+
+- **A note table scrolls sideways only, with a 4 px quiet thumb.** Every table carried a 3 px
+  vertical scrollbar: the last row's drag handle hangs 4 px below the table and `overflow-x: auto`
+  leaves the other axis auto. `.table-scroll` (`web/src/themes.css`) turns the vertical axis off,
+  reserves the handle's 4 px inside the box and styles the sideways bar as the sidebar's 4 px
+  translucent thumb (the published-post CSS follows). `scrollbar-width: thin` overrides
+  `::-webkit-scrollbar` in Chromium 121+ (the bar grew from 4 px to the native 10 px thin bar on
+  the live build), so the standard pair is scoped to Firefox with `@supports` — Chrome, Edge,
+  Whale and Samsung Internet keep the 4 px thumb. Commits `5d19df9`, `ff71a23`; staging
+  `build_sha` **ff71a23**, `deployed_at` `2026-12-18T03:28:37.688Z`. Live Chromium at 390×844 on
+  note `97c2d2c0`: five tables, all `scrollHeight == clientHeight`, `overflow-y: hidden`, sideways
+  scroll kept (#0 354/491, #3 354/371), touch drag `scrollLeft 0 → 137`, vertical touch drag
+  scrolls the page; at 460×900 the horizontal thumb measures 4 px. `npm test` **434/434**.
+- **A folder row is 32 px on a phone, a leaf folder hugs its tick, and the spine is unbroken.**
+  Folder rows (전체, the tree, 미분류) went from 44 px to 32 px with the row gap removed and the
+  label padding cut from `py-1` to `py-0.5` — the 2 px gap had been cutting the tree spine on
+  every row (pixel-scanned: now continuous from Y 1066 to 1543), and the 390×844 drawer shows
+  seven folders instead of five. A leaf folder no longer reserves an empty chevron slot
+  (`folder-tree.ts`), the 전체 icon shares the tree line, and the font is 13.5 px. Commits
+  `84f1d38`, `46b0741`, `558b09e`, `e081256`; staging `build_sha` **46b0741** then **e081256**
+  (`2026-12-18T06:46:14.954Z`). `npm test` **449/449** then **450/450**.
+- **A table's columns wrap by content, not by a floor.** `web/src/lib/table-layout.ts` measures
+  each column's weighted length (Korean/fullwidth 2, ASCII 1, markup and `<br>` excluded): short
+  columns (≤14) stay `nowrap` with `width: 1%`, long prose columns take
+  `clamp(16ch, 45vw, 38ch)`, cells get `text-wrap: pretty` and headers `balance`, and a numeric
+  or date column (≥60 % numeric/amount/unit/percent or date/version cells) gets `tabular-nums`,
+  no wrap and right alignment — an explicit markdown alignment wins, and dragging a boundary
+  drops the smart default for the reader's fixed layout. The first column's 104 px floor is gone
+  (a short "항목" column now measures 64 px) while `word-break: keep-all` stays. Measured
+  390×844: the four-column table keeps `clientWidth 354 / scrollWidth 451` with
+  `scrollHeight == clientHeight`; three-column tables fit 354 px exactly. (Numeric-column
+  alignment has no live note on staging — unit tests only.)
+- **A trash row half as tall, with its note count.** The trash row is `min-h-6` with `pt-1.5`
+  (25.5 px measured, was 44 px), and `GET /api/v1/summary` now carries `trashed` — one extra
+  `SELECT COUNT(*) ... status = 'trashed'` inside the same `db.batch()` (no extra round trip).
+  The sidebar prints the number on the trash row (hidden until the summary answers) and refreshes
+  the summary after delete, restore and hard purge. Live: `/api/v1/summary` `trashed: 109` equals
+  `/api/v1/trash` total 109. Commit `906edd8`; staging `build_sha` **906edd8**,
+  `deployed_at` `2026-12-18T07:02:34.257Z`; `npm test` **452/452** (31 files).
+
 **Attachments without R2 — D1 photo fallback (2026-12-18).** R2 activation is still a dashboard
 checkout (`code: 10042`), so attachments now fall back to D1 instead of answering 501:
 `D1BlobAdapter` (`src/storage/d1-blob-adapter.ts`) stores one row per file in the `files` table
@@ -687,7 +731,7 @@ D1 `files` now 0 rows / 0 bytes).
 ## How to verify a phase
 
 ```bash
-npm test                 # contract + unit + DOM suites (433 today)
+npm test                 # contract + unit + DOM suites (457 today)
 npm run typecheck        # tsc --noEmit, server
 npm --prefix web run build
 npm run e2e              # 10 features over HTTP against dist/node.js

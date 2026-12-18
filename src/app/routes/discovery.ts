@@ -33,7 +33,7 @@ export function registerDiscoveryRoutes(app: App): void {
       "- Realtime: GET /api/v1/events/stream (SSE) · admin webhooks GET/POST /api/v1/webhooks, DELETE /webhooks/<id>, POST /webhooks/<id>/test",
       "- Workspace graph: GET /api/v1/graph?limit=400&history=1 (nodes + edges for the graph view)",
       "- Scoped list: GET /api/v1/query?status=normal|archived|all&folder=<path>&actor=<id>&tag=<tag>&pinned=1 (pinned first) · order: `sort_by=updated_at|created_at|title&order=asc|desc` (`sort` works too; whitelisted; else `400 ERR|invalid_sort`; a title/created order returns an `off|<n>` cursor) · trim any answer with `fields=id,title&max_tokens=800`",
-      "- Activity: GET /api/v1/activity?limit=50 (recent edits + comments) · Workspace totals: GET /api/v1/summary (notes/archived/pinned, every tag with its count, the whole actor cast split human/agent — one `db.batch()` over `status=normal`, so the sidebar numbers are the list's own; read+)",
+      "- Activity: GET /api/v1/activity?limit=50 (recent edits + comments) · Workspace totals: GET /api/v1/summary (notes/archived/pinned, `trashed` (the trash row's count), every tag with its count, the whole actor cast split human/agent — one `db.batch()` over `status=normal` (plus the one trashed COUNT), so the sidebar numbers are the list's own; read+)",
       "- Token expiry: POST /api/v1/tokens { expires_in_days } · expired -> 401 ERR|token_expired",
       "- Health & budget: GET /api/v1/health (`write_budget`: day/used/budget/pct/state; at 85% only bookkeeping writes stop)",
       "- Cheap catch-up: GET /api/v1/sync?cursor=<cursor> — one lean page of what changed (weak `ETag` → `304`); no cursor answers the head",
@@ -241,7 +241,7 @@ export function registerDiscoveryRoutes(app: App): void {
         },
       },
       "/api/v1/tags": { get: { summary: "Every tag with its note count, newest first by count; `status`/`folder`/`actor`/`pinned` take the same scope as /query so a count is exactly the list that tag opens (read+; public in the demo)", responses: { "200": { description: "Tags" } } } },
-      "/api/v1/summary": { get: { summary: "The workspace's own totals in one batched read: notes/archived/pinned, every tag with its count (`json_each`, the same exact label the tag filter uses) and the whole actor cast with `kind` (human/agent) plus `humans`/`agents` totals, all counted over `status=normal` — the scope /query defaults to, so a count is exactly the list it opens (read+; needs a credential even in the demo)", responses: { "200": { description: "Workspace totals" }, "401": { description: "Unauthorized" } } } },
+      "/api/v1/summary": { get: { summary: "The workspace's own totals in one batched read: notes/archived/pinned, `trashed` (COUNT over status='trashed' for the trash row), every tag with its count (`json_each`, the same exact label the tag filter uses) and the whole actor cast with `kind` (human/agent) plus `humans`/`agents` totals, all counted over `status=normal` — the scope /query defaults to, so a count is exactly the list it opens (read+; needs a credential even in the demo)", responses: { "200": { description: "Workspace totals" }, "401": { description: "Unauthorized" } } } },
       "/api/v1/activity": {
         get: {
           summary: "Recent edit/comment timeline across live notes (read+; public in the demo)",

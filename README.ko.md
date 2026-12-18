@@ -80,6 +80,15 @@ curl -s -X POST 'https://braidlog-demo.aipodobong.workers.dev/api/v1/ingest' -H 
 | --- | --- |
 | <img src="docs/assets/mobile-gallery-390.png" width="240" alt="Braidlog 갤러리(390x844): 노트 카드 두 열 배치"> | <img src="docs/assets/mobile-detail-390.png" width="240" alt="Braidlog 노트 화면(390x844): 도구줄과 본문"> |
 
+## 2026-12-18 업데이트 — 사이드바와 표, 픽셀까지 재서 다듬었습니다
+
+- **메모 표는 가로로만 스크롤하고, 4px 조용한 썸을 씁니다.** 마지막 행의 끌기 손잡이가 표 아래로 4px 걸쳐 있고 `overflow-x: auto`가 다른 축도 auto로 두어, 모든 표에 3px 세로 스크롤바가 붙어 있었습니다. `.table-scroll`(`web/src/themes.css`)이 세로 축을 끄고 손잡이의 4px을 상자 안에 예약하며, 가로 막대는 사이드바와 같은 4px 반투명 썸으로 꾸밉니다(발행 글 CSS도 같은 규칙). `scrollbar-width: thin`이 Chromium 121+에서 `::-webkit-scrollbar`를 덮어써(라이브 빌드에서 막대가 기본 10px thin 막대로 커졌습니다) 표준 속성 쌍은 `@supports`로 Firefox에만 적용합니다 — Chrome·Edge·웨일·삼성 인터넷은 4px 썸을 그대로 씁니다. 배포 워커 390×844 실측: 메모 `97c2d2c0`의 표 5개 모두 `scrollHeight == clientHeight`, `overflow-y: hidden`, 가로 스크롤 유지(#0 354/491, #3 354/371), 터치 끌기 `scrollLeft 0 → 137`, 세로 터치 끌기는 페이지가 내려갑니다. 460×900에서 썸 4px 확인. 스테이징 `build_sha` **ff71a23** (`5d19df9`, `ff71a23`), `npm test` **434/434**.
+- **폰에서 폴더 행은 32px, 잎 폴더는 눈금에 바짝 붙고, 세로 선은 끊기지 않습니다.** 폴더 행(전체, 트리, 미분류)을 44px에서 32px로 줄이고 행 간격 2px을 없앴으며 라벨 패딩을 `py-1`→`py-0.5`로 줄였습니다 — 그 2px 틈이 행마다 트리 세로 선을 끊고 있었고(픽셀 스캔으로 확인, 이제 Y 1066~1543까지 연속), 390×844 드로어에 폴더가 5개 대신 7개 보입니다. 잎 폴더는 빈 화살표 자리를 비워 두지 않고(`folder-tree.ts`) 눈금 쪽에 붙으며, 전체 아이콘은 트리 선에 맞고, 글자는 13.5px입니다. 스테이징 `build_sha` **46b0741** → **e081256** (`84f1d38`, `46b0741`, `558b09e`, `e081256`), `npm test` **450/450**.
+- **표의 열은 고정 최소 너비가 아니라 내용에 맞춰 줄바꿈합니다.** `web/src/lib/table-layout.ts`가 열마다 가중 글자수(한글·전각 2, ASCII 1, 마크업과 `<br>` 제외)를 재서, 짧은 열(≤14)은 nowrap + `width: 1%`, 긴 문장 열은 `clamp(16ch, 45vw, 38ch)`로 두고, 셀에 `text-wrap: pretty`·머리글에 `balance`를 적용하며, 숫자·날짜 열(셀의 60% 이상이 숫자/금액/단위/퍼센트 또는 날짜/버전)은 `tabular-nums`·nowrap·오른쪽 정렬입니다 — 마크다운에 명시한 정렬이 우선하고, 경계를 끌면 읽는 사람의 고정 레이아웃으로 바뀝니다. 첫 열의 104px 최소 너비는 사라졌습니다(짧은 "항목" 열은 64px). 390×844 실측: 4열 표는 `clientWidth 354 / scrollWidth 451`에 세로 스크롤 없음, 3열 표는 354px에 딱 맞습니다. (숫자 열 정렬은 스테이징에 해당 메모가 없어 단위 테스트로만 확인했습니다.)
+- **휴지통 행은 절반 높이에 개수까지.** 휴지통 행이 `min-h-6`·`pt-1.5`(실측 25.5px, 기존 44px)로 줄고, `GET /api/v1/summary`가 `trashed`를 함께 돌려줍니다 — 같은 `db.batch()` 안에 `SELECT COUNT(*) ... status = 'trashed'` 한 줄이 늘었을 뿐 추가 왕복은 없습니다. 사이드바는 휴지통 행 오른쪽에 개수를 표시하고(요약이 오기 전에는 숨김), 삭제·복원·완전 삭제 뒤 요약을 다시 불러옵니다. 라이브 대조: `/api/v1/summary` `trashed: 109` = `/api/v1/trash` 총계 109. 스테이징 `build_sha` **906edd8** (`906edd8`), `npm test` **452/452**(31파일).
+
+게이트: `npm test` **452/452**, `tsc --noEmit`(서버·웹) 통과, `NODE_OPTIONS=--max-old-space-size=2600 npm run build` 통과. 배포된 워커 390×844 실측: 세로로 스크롤하는 표 0개, 폴더 드로어는 더 촘촘해졌고, 휴지통 행은 25.5px 높이에 `109`가 붙어 있습니다.
+
 ## 2026-12-18 업데이트 — 실패한 재검증은 첫 화면을 지우지 않습니다 · 사이드바 참여자 6 · 가벼워진 `/blog`
 
 - **백그라운드 재검증이 실패해도 피드를 '다시 시도'로 덮지 않습니다.** 첫 화면은 저장된 스냅샷(배치 8-D)을 먼저 그리고 `GET /api/v1/query`로 재검증하는데, 이 응답이 `!res.ok`일 때 `catch` 쪽에 있던 `!snapshot` 가드 없이 `setListError("error")`를 불러 5xx·429·프록시 오류 한 번에 그려진 카드 40장이 `— / 87`과 다시 시도 카드로 바뀌었습니다. 이제 화면에 있는 목록의 뷰(검색·스코프·폴더·작성자·태그·정렬)를 기억해, 같은 뷰를 재검증하다 실패하면 스냅샷이나 이번 세션의 행을 그대로 두고, 보여 줄 것이 없는 뷰만 다시 시도 카드를 보여 줍니다. '더 불러오기' 실패는 1페이지를 지우지 않고 토스트로 알리며, 활동 피드도 같은 스냅샷 규칙을 씁니다.
@@ -535,7 +544,7 @@ curl -s -X POST "$BASE/api/v1/files" -H "Authorization: Bearer $TOKEN" -F "file=
 | `GET /api/v1/query?folder=work&status=normal\|archived\|all&actor=<id>` | 폴더(하위 포함)·상태·에이전트 범위 목록, 고정 우선 |
 | `GET /api/v1/query?tag=<라벨>&sort_by=updated_at\|created_at\|title&order=asc\|desc` | 태그 정확 일치(200자까지) + 화이트리스트 정렬, 모르면 `400 ERR\|invalid_sort` |
 | `GET /api/v1/folders` · `GET /api/v1/activity?limit=50` | 폴더별 개수 + 상위 경로, 수정·댓글 타임라인 |
-| `GET /api/v1/summary` | 워크스페이스 총계를 한 번의 배치 읽기로 — 노트/보관/고정, 태그별 개수, 사람·에이전트 구분 |
+| `GET /api/v1/summary` | 워크스페이스 총계를 한 번의 배치 읽기로 — 노트/보관/고정/`trashed`, 태그별 개수, 사람·에이전트 구분 |
 | `PATCH /api/v1/pages/:id` · `POST …/pin\|/unpin\|/archive\|/unarchive` | 메모 정리(폴더·고정·보관) |
 | `POST /api/v1/tokens { …, expires_in_days }` | 만료 토큰, 만료 시 `401 ERR\|token_expired` |
 

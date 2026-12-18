@@ -80,6 +80,15 @@ curl -s -X POST 'https://braidlog-demo.aipodobong.workers.dev/api/v1/ingest' -H 
 | --- | --- |
 | <img src="docs/assets/mobile-gallery-390.png" width="240" alt="Braidlog 画廊（390x844）：笔记卡片两列排布"> | <img src="docs/assets/mobile-detail-390.png" width="240" alt="Braidlog 笔记页（390x844）：工具栏与正文"> |
 
+## 2026-12-18 更新 — 侧边栏与表格，量到像素来收拾
+
+- **笔记里的表格只横向滚动，带 4px 的低调滑块。** 最后一行的拖动手柄向表格下方探出 4px，而 `overflow-x: auto` 把另一个轴也留成 auto，所以每个表格都带着 3px 的纵向滚动条。`.table-scroll`（`web/src/themes.css`）关掉纵轴、把柄的 4px 预留在框内，并把横向条做成和侧边栏一样的 4px 半透明滑块（已发布文章的 CSS 同一规则）。`scrollbar-width: thin` 在 Chromium 121+ 会覆盖 `::-webkit-scrollbar`（线上构建里条变回了原生 10px thin 条），因此标准属性对用 `@supports` 只留给 Firefox — Chrome、Edge、Whale、Samsung Internet 仍是 4px 滑块。已部署 Worker 390×844 实测：笔记 `97c2d2c0` 的五个表格全部 `scrollHeight == clientHeight`、`overflow-y: hidden`，横向滚动保留（#0 354/491、#3 354/371），触摸拖动 `scrollLeft 0 → 137`，纵向触摸拖动由页面滚动。460×900 下测得滑块 4px。暂存 `build_sha` **ff71a23**（`5d19df9`、`ff71a23`），`npm test` **434/434**。
+- **手机上文件夹行 32px，叶子文件夹贴着刻度，竖向树线不断开。** 文件夹行（전체、树、미분류）从 44px 减到 32px，去掉 2px 行距，标签内边距从 `py-1` 减到 `py-0.5` — 那道 2px 空隙原本每行都切断竖向树线（像素扫描确认，现在 Y 1066~1543 连续），390×844 的抽屉里能看到 7 个文件夹而不是 5 个。叶子文件夹不再预留空的箭头位（`folder-tree.ts`），전체 图标与树线对齐，字号 13.5px。暂存 `build_sha` **46b0741** → **e081256**（`84f1d38`、`46b0741`、`558b09e`、`e081256`），`npm test` **450/450**。
+- **表格的列按内容换行，不再靠固定下限。** `web/src/lib/table-layout.ts` 按每列的加权字数（韩文/全角记 2，ASCII 记 1，不含标记和 `<br>`）计算：短列（≤14）保持 nowrap 并 `width: 1%`，长文章列用 `clamp(16ch, 45vw, 38ch)`，单元格用 `text-wrap: pretty`、表头用 `balance`，数值或日期列（≥60% 的单元格为数值/金额/单位/百分比或日期/版本）用 `tabular-nums`、不换行并右对齐 — Markdown 中显式写的对齐优先，拖动边界则改为读者的固定布局。第一列的 104px 下限取消了（短的「항목」列现在 64px）。390×844 实测：四列表格保持 `clientWidth 354 / scrollWidth 451` 且无纵向滚动，三列表格正好 354px。（数值列对齐在暂存没有对应笔记，仅由单元测试覆盖。）
+- **回收站行高度减半，并显示数量。** 回收站行为 `min-h-6`、`pt-1.5`（实测 25.5px，原为 44px），`GET /api/v1/summary` 现在带 `trashed` — 在同一个 `db.batch()` 里多一句 `SELECT COUNT(*) ... status = 'trashed'`（不多一次往返）。侧边栏在回收站行右侧显示数量（摘要到达前隐藏），在删除、恢复和彻底清除后重新读取摘要。线上对照：`/api/v1/summary` `trashed: 109` = `/api/v1/trash` 总数 109。暂存 `build_sha` **906edd8**（`906edd8`），`npm test` **452/452**（31 个文件）。
+
+门禁：`npm test` **452/452**、`tsc --noEmit`（服务端与网页）通过、`NODE_OPTIONS=--max-old-space-size=2600 npm run build` 通过。在已部署的 Worker 上以 390×844 实测：没有纵向滚动的表格，文件夹抽屉更紧凑，回收站行高 25.5px 且旁边显示 `109`。
+
 ## 2026-12-18 更新 —— 失败的后台刷新不再抹掉首屏 · 侧边栏的 6 位参与者 · 更轻的 `/blog`
 
 - **后台刷新失败时不再把列表换成「重试」。** 首屏先用保存的快照（批次 8-D）画出，再用 `GET /api/v1/query` 校准；这个响应 `!res.ok` 时，代码没有像 `catch` 分支那样先检查 `!snapshot`，直接调用 `setListError("error")`，于是一次 5xx、429 或代理抖动就把已经画出的 40 张卡片换成了 `— / 87` 和重试卡片。现在钩子会记住屏幕上这份列表的视图（搜索、范围、文件夹、作者、标签、排序）：同一视图的后台刷新失败时保留快照或本会话的行，只有没有任何内容可显示的视图才出现重试卡片。「加载更多」失败时用浮层提示而不擦掉第 1 页，活动流也遵守同样的快照规则。
@@ -526,7 +535,7 @@ curl -s -X POST "$BASE/api/v1/files" -H "Authorization: Bearer $TOKEN" -F "file=
 | `GET /api/v1/query?folder=work&status=normal\|archived\|all&actor=<id>` | 按文件夹(含子文件夹)、状态、智能体筛选，置顶优先 |
 | `GET /api/v1/query?tag=<标签>&sort_by=updated_at\|created_at\|title&order=asc\|desc` | 标签精确匹配（最多 200 字）+ 白名单排序，其他值返回 `400 ERR\|invalid_sort` |
 | `GET /api/v1/folders` · `GET /api/v1/activity?limit=50` | 文件夹计数与上级路径、编辑与评论时间线 |
-| `GET /api/v1/summary` | 一次批量读取返回工作区总量：笔记/归档/置顶、标签计数、人与智能体的区分 |
+| `GET /api/v1/summary` | 一次批量读取返回工作区总量：笔记/归档/置顶/`trashed`、标签计数、人与智能体的区分 |
 | `PATCH /api/v1/pages/:id` · `POST …/pin\|/unpin\|/archive\|/unarchive` | 整理笔记(文件夹、置顶、归档) |
 | `POST /api/v1/tokens { …, expires_in_days }` | 带有效期的令牌，过期返回 `401 ERR\|token_expired` |
 
