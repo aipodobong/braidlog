@@ -425,15 +425,21 @@ export function NoteDetail({
   //
   // The key is the note *and* its version and length: an edit that comes back in the same note
   // must be drawn again, and a note left for another note must not show the old body for a frame.
-  const bodyKey = detailBodyPending
-    ? ""
-    : `${detail.id}#${detail.version}#${(detail.content_md ?? "").length}`;
+  // Short bodies (the cached note almost every tap opens) paint in the same commit as the pane:
+  // deferring them one task is what made a cached open flash the five-line skeleton for a frame
+  // after the pane appeared. Long notes (35k+ chars cost 100–230ms to parse at CPU 4x) keep the
+  // one-task yield, so the press still settles at the painted pane (INP gate) and the body follows.
+  const SHORT_BODY_CHARS = 8000;
+  const bodyChars = (detail.content_md ?? "").length;
+  const bodyKey = detailBodyPending ? "" : `${detail.id}#${detail.version}#${bodyChars}`;
+  const paintBodyImmediately = bodyKey !== "" && bodyChars <= SHORT_BODY_CHARS;
   const [paintedBodyKey, setPaintedBodyKey] = useState("");
   useEffect(() => {
     if (!bodyKey) {
       setPaintedBodyKey("");
       return;
     }
+    if (paintBodyImmediately) return;
     let cancelled = false;
     void yieldToMain().then(() => {
       if (cancelled) return;
@@ -442,8 +448,8 @@ export function NoteDetail({
     return () => {
       cancelled = true;
     };
-  }, [bodyKey]);
-  const bodyReady = bodyKey !== "" && paintedBodyKey === bodyKey;
+  }, [bodyKey, paintBodyImmediately]);
+  const bodyReady = bodyKey !== "" && (paintedBodyKey === bodyKey || paintBodyImmediately);
   // A read-only account (the demo, or a read token) sees the note and no write affordances.
   const writeLocked = demoMode || readOnly;
   return (

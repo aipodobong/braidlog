@@ -18,5 +18,5 @@
   // take (its `BodyInit`/`BufferSource` differ from workers-types). Vitest still runs the file
   // with esbuild; `web/tsconfig.json` typechecks the converter itself in the browser program.
   // The SVG hardening test is here for the same reason: it loads the browser component.
-  "exclude": ["tests/html-to-markdown.test.ts", "tests/qa-batch6-svg-dom.test.ts", "tests/qa-batch8-b-ui.test.ts", "tests/qa-batch8-c-ui.test.ts", "tests/qa-batch8-d-ui.test.ts"]
+  "exclude": ["tests/html-to-markdown.test.ts", "tests/qa-batch6-svg-dom.test.ts", "tests/qa-batch8-b-ui.test.ts", "tests/qa-batch8-c-ui.test.ts", "tests/qa-batch8-d-ui.test.ts", "tests/qa-motion-setting.test.ts"]
 }

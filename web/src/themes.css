@@ -464,17 +464,42 @@
   animation: sn2-skeleton-sweep 1.15s ease-in-out infinite;
 }
 
+/* The fade-only path (app setting `fade`, or `system` with the OS asking for reduced motion):
+   the card's inline entrance is overridden with an opacity-only fade, the press scale is dropped,
+   and the skeleton sweep (a moving highlight) stops. The default `on` setting is deliberately not
+   listed here, so a phone whose OS "remove animations" is on still plays the full motion. */
+@keyframes sn2-card-fade {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+html[data-motion="fade"] .sn2-card,
+html[data-motion="fade"] .sn2-card:active {
+  transition: opacity 150ms ease;
+  transform: none;
+}
+/* The entrance is set inline, so only an !important rule can override it. */
+html[data-motion="fade"] .sn2-card {
+  animation: sn2-card-fade 150ms ease backwards !important;
+}
+html[data-motion="fade"] .sn2-skeleton {
+  animation: none;
+}
+
 @media (prefers-reduced-motion: reduce) {
-  .sn2-card,
-  .sn2-card:active {
-    transition: none;
+  html[data-motion="system"] .sn2-card,
+  html[data-motion="system"] .sn2-card:active {
+    transition: opacity 150ms ease;
     transform: none;
   }
-  /* The entrance is set inline, so only an !important rule can switch it off. */
-  .sn2-card {
-    animation: none !important;
+  html[data-motion="system"] .sn2-card {
+    animation: sn2-card-fade 150ms ease backwards !important;
   }
-  .sn2-skeleton {
+  html[data-motion="system"] .sn2-skeleton {
     animation: none;
   }
 }

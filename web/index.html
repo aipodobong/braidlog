@@ -33,11 +33,19 @@
         try {
           var theme = localStorage.getItem("sn2.theme") || "midnight-indigo";
           document.documentElement.setAttribute("data-theme", theme);
+          // Motion setting (`sn2.motion`): "on" (default) keeps the app's motion even when the OS
+          // asks for reduced motion; "fade" and "system" gate the CSS rules in themes.css.
+          var motion = localStorage.getItem("sn2.motion");
+          document.documentElement.setAttribute(
+            "data-motion",
+            motion === "fade" || motion === "system" ? motion : "on"
+          );
           // Match the browser's own chrome (scrollbars, form controls, safe-area bars).
           document.documentElement.style.colorScheme =
             theme === "default" || theme === "warm-sepia" || theme === "nordic-snow" ? "light" : "dark";
         } catch (e) {
           document.documentElement.setAttribute("data-theme", "midnight-indigo");
+          document.documentElement.setAttribute("data-motion", "on");
         }
       })();
     </script>

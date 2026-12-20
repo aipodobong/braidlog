@@ -25,7 +25,18 @@ import {
 } from "../lib/clip/clip-core";
 import { runClipUploads } from "../lib/clip/upload-queue";
 import { commentContent, fitsCommentContent } from "../lib/comment-photos";
-import { animateDetailIn, animateFade, animateIn, animatePopover, EASE_PRIMARY, paneDuration } from "../lib/motion";
+import {
+  animateBodyIn,
+  animateDetailIn,
+  animateFade,
+  animateIn,
+  animatePopover,
+  applyMotionSetting,
+  EASE_PRIMARY,
+  paneDuration,
+  readMotionSetting,
+  type MotionSetting,
+} from "../lib/motion";
 import { actorKind } from "../lib/actor";
 import { getDraftText, setDraftText } from "../lib/draft-store";
 import { clearAvatarMap, loadAvatars } from "../lib/avatars";
@@ -75,8 +86,15 @@ export function useWorkspace() {
 
   const [theme, setTheme] = useState<string>(() => localStorage.getItem("sn2.theme") || "midnight-indigo");
   const [themeMenuOpen, setThemeMenuOpen] = useState(false);
+  // App motion setting (default "on"): "on" plays the full motion even when the OS asks for
+  // reduced motion, "fade" is a 150ms crossfade, "system" follows the OS setting.
+  const [motion, setMotionState] = useState<MotionSetting>(() => readMotionSetting());
+  const setMotion = (next: MotionSetting) => {
+    setMotionState(next);
+    applyMotionSetting(next);
+  };
   const [accountMenuOpen, setAccountMenuOpen] = useState(false);
-  const [accountSub, setAccountSub] = useState<"none" | "lang" | "theme">("none");
+  const [accountSub, setAccountSub] = useState<"none" | "lang" | "theme" | "motion">("none");
 
   const [token, setToken] = useState<string>(() => localStorage.getItem("sn2.token") || "");
   // Batch 8-D: the snapshot this reader's last visit wrote, read here — synchronously, inside the
@@ -407,6 +425,13 @@ export function useWorkspace() {
     document.documentElement.setAttribute("data-theme", theme);
     localStorage.setItem("sn2.theme", theme);
   }, [theme]);
+
+  useEffect(() => {
+    // Stamp the stored motion setting on <html> (the inline script does this before paint; this
+    // keeps it in sync when the app mounts on a document that skipped the inline script).
+    applyMotionSetting(motion);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
 
   useEffect(() => {
     document.documentElement.lang = locale;
@@ -1714,7 +1739,8 @@ export function useWorkspace() {
   }, [token]);
 
   // Motion. Each appearance animates once; the end state is committed so nothing snaps or
-  // flickers when the animation is torn down, and `prefers-reduced-motion` skips it entirely.
+  // flickers when the animation is torn down. What plays is the reader's setting (`motion.ts`):
+  // `on` (default) always moves, `fade` always does a 150ms fade, `system` follows the OS.
   //
   // The pane is keyed by the note being opened (not by `detail`), so it slides in the moment the
   // tap paints — not when the body lands a round trip later.
@@ -1730,15 +1756,15 @@ export function useWorkspace() {
   }, [selectedId, detail]);
 
   // The body replaces the skeleton/gray summary with a short fade, so the arrival reads as the
-  // note filling in rather than the text snapping over the preview.
+  // note filling in rather than the text snapping over the preview. The timing is the same one
+  // `animateDetailIn` uses for its content argument (one constant in `motion.ts`), so a cached
+  // note and a fetched note play the same body fade.
   const bodyAnimatedForRef = useRef<string | null>(null);
   useLayoutEffect(() => {
     if (!detail || detailBodyPending) return;
     if (bodyAnimatedForRef.current === detail.id) return;
     bodyAnimatedForRef.current = detail.id;
-    // The body fades in after ~45% of the pane's travel, so text does not ghost through the pane
-    // while it is still moving (the X-sourced continuity spec).
-    animateIn(detailContentRef.current, { from: { opacity: 0 }, duration: 160, delay: 0 });
+    animateBodyIn(detailContentRef.current);
   }, [detail, detailBodyPending]);
 
   // Comments get no motion when they came with the note (the usual case now); the rare arrival
@@ -3172,7 +3198,7 @@ export function useWorkspace() {
 
   // What the shell reads: the screen's state, its handlers, and the derived values it draws.
   const readOnly = demoMode || myRole === "read";
-  return { locale, setLocale, t, theme, setTheme, themeMenuOpen, setThemeMenuOpen, accountMenuOpen,
+  return { locale, setLocale, t, theme, setTheme, motion, setMotion, themeMenuOpen, setThemeMenuOpen, accountMenuOpen,
     setAccountMenuOpen, accountSub, setAccountSub, token, pwOpen, setPwOpen, pwCurrent, setPwCurrent, pwNext,
     setPwNext, pwConfirm, setPwConfirm, pwBusy, pwMsg, setPwMsg, dragMemoId, setDragMemoId, dropFolder,
     setDropFolder, dropTrash, setDropTrash, shareOpen, setShareOpen, shareBusy, shareInfo, commentAttachBusy,

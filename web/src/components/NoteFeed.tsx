@@ -615,6 +615,38 @@ export function NoteFeed({
     if (changed) measureWindow();
   });
 
+  // Prefetch the cards that are about to be read. The handlers on a card only fire for the card
+  // already under the pointer/finger; this observer warms the ones within ~300px of the viewport,
+  // so a 6th-or-later note is already cached when the thumb lands (the 2026-12-21 audit: without
+  // it the list opened in 32–64ms for the first five and 240–300ms after). The effect re-runs
+  // when the rendered slice changes, so the windowed list warms its new rows as they mount.
+  const prefetchSeenRef = useRef<Set<string>>(new Set());
+  useEffect(() => {
+    if (typeof IntersectionObserver !== "function") return;
+    const list = listRef.current;
+    if (!list) return;
+    const observer = new IntersectionObserver(
+      (entries) => {
+        for (const entry of entries) {
+          if (!entry.isIntersecting) continue;
+          const id = (entry.target as HTMLElement).dataset.cardId;
+          if (!id) continue;
+          observer.unobserve(entry.target);
+          if (prefetchSeenRef.current.has(id)) continue;
+          prefetchSeenRef.current.add(id);
+          actionsRef.current?.prefetchDetail(id);
+        }
+      },
+      { root: scrollRef?.current ?? null, rootMargin: "300px 0px", threshold: 0 },
+    );
+    for (const el of list.querySelectorAll<HTMLElement>("[data-card-id]")) {
+      const id = el.dataset.cardId;
+      if (id && prefetchSeenRef.current.has(id)) continue;
+      observer.observe(el);
+    }
+    return () => observer.disconnect();
+  }, [visibleItems, windowed, windowRange, viewMode, scrollRef]);
+
   // The feed fills the main column: a centered `max-w` left wide empty margins on a desktop, and
   // the memo grid should use whatever width the window (or a narrower sidebar) gives it.
   return (

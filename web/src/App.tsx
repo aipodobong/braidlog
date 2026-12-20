@@ -10,7 +10,13 @@
 import { lazy, Suspense, useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { ArrowLeft, Home, LayoutGrid, Menu, Palette, Search } from "lucide-react";
 import { roleLabel } from "./lib/note-utils";
-import { warmAppChunks, warmOnFirstInteraction } from "./lib/prefetch-chunks";
+import {
+  loadedNoteDetail,
+  preloadNoteDetail,
+  warmAppChunks,
+  warmOnFirstInteraction,
+  type NoteDetailModule,
+} from "./lib/prefetch-chunks";
 import { ErrorBoundary } from "./components/ErrorBoundary";
 import { Sidebar } from "./components/Sidebar";
 import { ActivityFeed, NoteFeed } from "./components/NoteFeed";
@@ -25,8 +31,6 @@ const ViewerTest = lazy(() => import("./lib/viewer-test"));
 
 // Secondary screens and modals stay out of the entry chunk; idle/interaction warming loads them.
 const Modals = lazy(() => import("./components/Modals").then((m) => ({ default: m.Modals })));
-const NoteDetail = lazy(() => import("./components/NoteDetail").then((m) => ({ default: m.NoteDetail })));
-const PublicNotePage = lazy(() => import("./components/NoteDetail").then((m) => ({ default: m.PublicNotePage })));
 const GraphView = lazy(() => import("./lib/graph-view").then((m) => ({ default: m.GraphView })));
 const LoginPanel = lazy(() => import("./components/LoginPanel").then((m) => ({ default: m.LoginPanel })));
 // Stats is a screen of its own (a lazy chunk), not a dialog: the sidebar stays live while it is open.
@@ -98,10 +102,28 @@ function GraphSkeleton({ label }: { label: string }) {
 export function App() {
   const sidebar = useSidebarWidth();
   const wide = useIsWide();
+  // The note pane's chunk, fetched eagerly at start (`preloadNoteDetail`) and rendered directly
+  // once here — never through `React.lazy`/Suspense, whose first-render retry throttle cost the
+  // first note opened after boot ~300ms.
+  const [noteDetailApi, setNoteDetailApi] = useState<NoteDetailModule | null>(() => loadedNoteDetail());
+  useEffect(() => {
+    if (noteDetailApi) return;
+    let alive = true;
+    void preloadNoteDetail()
+      .then((m) => {
+        if (alive) setNoteDetailApi(m);
+      })
+      .catch(() => {});
+    return () => {
+      alive = false;
+    };
+  }, [noteDetailApi]);
+  const NoteDetail = noteDetailApi?.NoteDetail;
+  const PublicNotePage = noteDetailApi?.PublicNotePage;
   // Which overlay is open. The notification panel is the shell's own (it owns no workspace data
   // beyond the token), so its flag lives here rather than in `useWorkspace`.
   const [pushOpen, setPushOpen] = useState(false);
-  const { locale, setLocale, t, theme, setTheme, themeMenuOpen, setThemeMenuOpen, accountMenuOpen,
+  const { locale, setLocale, t, theme, setTheme, motion, setMotion, themeMenuOpen, setThemeMenuOpen, accountMenuOpen,
     setAccountMenuOpen, accountSub, setAccountSub, token, pwOpen, setPwOpen, pwCurrent, setPwCurrent, pwNext,
     setPwNext, pwConfirm, setPwConfirm, pwBusy, pwMsg, setPwMsg, dragMemoId, setDragMemoId, dropFolder,
     setDropFolder, dropTrash, setDropTrash, shareOpen, setShareOpen, shareBusy, shareInfo, commentAttachBusy,
@@ -169,9 +191,7 @@ export function App() {
   if (publicShareToken) {
     return (
       <ErrorBoundary t={t}>
-        <Suspense fallback={<PaneSkeleton label={t("note.loading")} />}>
-          <PublicNotePage token={publicShareToken} t={t} />
-        </Suspense>
+        {PublicNotePage ? <PublicNotePage token={publicShareToken} t={t} /> : <PaneSkeleton label={t("note.loading")} />}
       </ErrorBoundary>
     );
   }
@@ -220,6 +240,8 @@ export function App() {
             setLocale={setLocale}
             theme={theme}
             setTheme={setTheme}
+            motion={motion}
+            setMotion={setMotion}
             accountMenuOpen={accountMenuOpen}
             setAccountMenuOpen={setAccountMenuOpen}
             accountSub={accountSub}
@@ -365,6 +387,8 @@ export function App() {
               setLocale={setLocale}
               theme={theme}
               setTheme={setTheme}
+              motion={motion}
+              setMotion={setMotion}
               accountMenuOpen={accountMenuOpen}
               setAccountMenuOpen={setAccountMenuOpen}
               accountSub={accountSub}
@@ -732,7 +756,9 @@ export function App() {
             />
           ) : !selectedId ? null : detail ? (
             <ErrorBoundary t={t}>
-            <Suspense fallback={<PaneSkeleton label={t("note.loading")} />}>
+              {!NoteDetail ? (
+                <PaneSkeleton label={t("note.loading")} />
+              ) : (
               <NoteDetail
                 t={t}
                 locale={locale}
@@ -821,7 +847,7 @@ export function App() {
                 updateComment={updateComment}
                 deleteComment={deleteComment}
                 />
-            </Suspense>
+              )}
             </ErrorBoundary>
           ) : selectedId ? (
             detailLoading ? (

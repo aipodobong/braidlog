@@ -32,6 +32,7 @@ import {
   Pin,
   Plus,
   Smile,
+  Sparkles,
   Trash2,
   Upload,
   UserPlus,
@@ -39,7 +40,7 @@ import {
 } from "lucide-react";
 import type { createTranslator, Locale } from "../i18n";
 import { LOCALE_OPTIONS } from "../i18n";
-import { animateFade } from "../lib/motion";
+import { animateFade, MOTION_SETTINGS, type MotionSetting } from "../lib/motion";
 import { actorName } from "../lib/actor";
 import {
   folderRowInset,
@@ -80,11 +81,14 @@ export interface SidebarProps {
   setLocale: (locale: Locale) => void;
   theme: string;
   setTheme: (theme: string) => void;
+  /** App motion setting: on (default) / fade / system. */
+  motion?: MotionSetting;
+  setMotion?: (motion: MotionSetting) => void;
 
   accountMenuOpen: boolean;
   setAccountMenuOpen: Dispatch<SetStateAction<boolean>>;
-  accountSub: "none" | "lang" | "theme";
-  setAccountSub: Dispatch<SetStateAction<"none" | "lang" | "theme">>;
+  accountSub: "none" | "lang" | "theme" | "motion";
+  setAccountSub: Dispatch<SetStateAction<"none" | "lang" | "theme" | "motion">>; 
 
   myName: string | null;
   /** The token's actor id — the same id the bylines carry, so the profile face matches them. */
@@ -190,6 +194,8 @@ export function Sidebar({
   setAccountMenuOpen,
   accountSub,
   setAccountSub,
+  motion = "on",
+  setMotion,
   myName,
   myActorId,
   myRole,
@@ -760,6 +766,42 @@ export function Sidebar({
                         </button>
                       ))}
                     </div>
+                  )}
+
+                  {setMotion && (
+                    <>
+                      <button
+                        type="button"
+                        onClick={() => setAccountSub((s) => (s === "motion" ? "none" : "motion"))}
+                        className="flex h-10 items-center justify-between rounded-xl px-3 hover:bg-white/5"
+                      >
+                        <span className="flex items-center gap-2.5">
+                          <Sparkles className="size-4 opacity-75" />
+                          {t("motion.label")}
+                        </span>
+                        <span className="flex items-center gap-1 text-xs" style={{ color: "var(--muted)" }}>
+                          {motion === "on" ? t("motion.on") : motion === "fade" ? t("motion.fade") : t("motion.system")}
+                          <ChevronRight className={`size-4 opacity-60 transition-transform ${accountSub === "motion" ? "rotate-90" : ""}`} />
+                        </span>
+                      </button>
+                      {accountSub === "motion" && (
+                        <div className="mx-2 mb-1.5 flex flex-col gap-0.5 rounded-xl border p-1" style={{ borderColor: "var(--border)", backgroundColor: "var(--bg)" }}>
+                          {MOTION_SETTINGS.map((opt) => (
+                            <button
+                              key={opt}
+                              type="button"
+                              onClick={() => setMotion(opt)}
+                              className={`flex min-h-11 items-center justify-between rounded-lg px-2.5 text-xs ${
+                                motion === opt ? "stitch-accent-soft font-semibold" : "hover:bg-white/5"
+                              }`}
+                            >
+                              <span>{opt === "on" ? t("motion.on") : opt === "fade" ? t("motion.fade") : t("motion.system")}</span>
+                              {motion === opt && <Check className="size-3.5" />}
+                            </button>
+                          ))}
+                        </div>
+                      )}
+                    </>
                   )}
 
                   <button

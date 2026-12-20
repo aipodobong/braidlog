@@ -34,6 +34,10 @@ export interface MemoDetail {
   insight_md?: string | null;
   insight_version?: number | null;
   insight_updated_at?: string | null;
+  /** Set by an agent freeze; both change the server's ETag without bumping `version`. */
+  locked?: boolean;
+  locked_by?: string | null;
+  locked_at?: string | null;
 }
 
 /**

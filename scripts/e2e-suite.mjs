@@ -139,7 +139,8 @@ try {
     );
   }
 
-  // 8 — MCP: six tools, a summary call and a comment call.
+  // 8 — MCP: the note tools plus the agent inbox pair (added 2026-12-19), a summary call and a
+  // comment call. The count check went stale when get_inbox/ack_inbox joined the tool list.
   {
     const list = await json(
       await api("/api/v1/mcp", { method: "POST", body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/list" }) }),
@@ -163,10 +164,22 @@ try {
       }),
     );
     const tools = list.result?.tools ?? [];
+    const names = tools.map((tool) => tool.name);
+    const required = [
+      "get_inbox",
+      "ack_inbox",
+      "query_notes",
+      "read_note",
+      "list_comments",
+      "ingest_note",
+      "get_summary",
+      "update_note",
+      "add_comment",
+    ];
     record(
-      "mcp · 6 tools + get_summary + add_comment",
-      tools.length === 6 && comment.result && summary.result,
-      `${tools.map((tool) => tool.name).join(", ")}`,
+      "mcp · tools + get_summary + add_comment",
+      required.every((name) => names.includes(name)) && comment.result && summary.result,
+      names.join(", "),
     );
   }
 

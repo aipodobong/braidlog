@@ -12,7 +12,7 @@
  * allowlists that one script and nothing else; the contract suite recomputes the hash from
  * `web/index.html` and fails if the two ever drift apart.
  */
-export const THEME_BOOTSTRAP_CSP_HASH = "sha256-LBg3A12z2UcqBxuJBtmupdWTGcWv3OHEiMCANJdx7mk=";
+export const THEME_BOOTSTRAP_CSP_HASH = "sha256-hjnfIgGC+SLwhoArP3FGRwWSQvmd85eShGW4C7uUokI=";
 
 export const CONTENT_SECURITY_POLICY = [
   "default-src 'self'",

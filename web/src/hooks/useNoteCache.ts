@@ -17,6 +17,7 @@
 
 import { useEffect, useRef } from "react";
 import type { CommentRow, CommentsFetch, DetailFetch, MemoDetail, MemoSummary } from "../types";
+import { noteDetailEtag } from "../lib/note-etag";
 
 export interface NoteCache {
   readDetail: (id: string) => Promise<DetailFetch>;
@@ -47,6 +48,18 @@ export interface NoteCache {
 /** Bodies and discussions kept per session: enough for the list a thumb walks, bounded. */
 export const NOTE_CACHE_LIMIT = 50;
 
+/**
+ * Prefetch policy (2026-12-21 audit): the first ~14 notes are warmed in the background, bodies
+ * first and comments after them, at most 4 body reads (and 2 comment reads) in flight at once,
+ * staggered 110ms apart. Together with the card IntersectionObserver this lifts the 6th-and-later
+ * note from a 240–300ms fetch to the same cached open as the first five.
+ */
+export const WARM_TOP_COUNT = 14;
+export const WARM_STAGGER_MS = 110;
+export const WARM_START_MS = 120;
+const MAX_DETAIL_INFLIGHT = 4;
+const MAX_COMMENTS_INFLIGHT = 2;
+
 /** How long a note deleted in this session stays out of the prefetcher. */
 const DELETED_TTL_MS = 5 * 60 * 1000;
 
@@ -75,10 +88,11 @@ function bodyPrefix(token: string): string {
   return token ? `${BODY_PREFIX}${tokenHash(token)}.` : "";
 }
 
-function loadPersistedBodies(token: string): Map<string, MemoDetail> {
-  const out = new Map<string, MemoDetail>();
+function loadPersistedBodies(token: string): { details: Map<string, MemoDetail>; etags: Map<string, string> } {
+  const details = new Map<string, MemoDetail>();
+  const etags = new Map<string, string>();
   const prefix = bodyPrefix(token);
-  if (!prefix) return out;
+  if (!prefix) return { details, etags };
   try {
     const now = Date.now();
     const keys: string[] = [];
@@ -91,12 +105,16 @@ function loadPersistedBodies(token: string): Map<string, MemoDetail> {
       if (!raw) continue;
       // One corrupted entry must not stop the rest of the device cache from loading.
       try {
-        const parsed = JSON.parse(raw) as { at?: number; detail?: MemoDetail };
+        const parsed = JSON.parse(raw) as { at?: number; detail?: MemoDetail; etag?: string };
         if (!parsed?.detail || typeof parsed.at !== "number" || now - parsed.at > BODY_TTL_MS) {
           localStorage.removeItem(key);
           continue;
         }
-        out.set(parsed.detail.id, parsed.detail);
+        details.set(parsed.detail.id, parsed.detail);
+        etags.set(
+          parsed.detail.id,
+          typeof parsed.etag === "string" && parsed.etag ? parsed.etag : noteDetailEtag(parsed.detail),
+        );
       } catch {
         localStorage.removeItem(key);
       }
@@ -104,7 +122,7 @@ function loadPersistedBodies(token: string): Map<string, MemoDetail> {
   } catch {
     // storage disabled or quota exhausted: the memory cache still works
   }
-  return out;
+  return { details, etags };
 }
 
 function removePersistedBody(token: string, id: string): void {
@@ -149,13 +167,16 @@ function clearOtherPersistedBodies(token: string): void {
   }
 }
 
-function persistBody(token: string, detail: MemoDetail): void {
+function persistBody(token: string, detail: MemoDetail, etag?: string): void {
   const prefix = bodyPrefix(token);
   if (!prefix || !detail?.id) return;
   // A huge note would eat the whole budget: the list cache and the memory copy remain.
   if ((detail.content_md ?? "").length > BODY_MAX_CHARS) return;
   try {
-    localStorage.setItem(`${prefix}${detail.id}`, JSON.stringify({ at: Date.now(), detail }));
+    localStorage.setItem(
+      `${prefix}${detail.id}`,
+      JSON.stringify({ at: Date.now(), detail, etag: etag || noteDetailEtag(detail) }),
+    );
     // Enforce the byte budget oldest-first, so a long reading session cannot fill the phone.
     const entries: Array<{ key: string; at: number; size: number }> = [];
     let total = 0;
@@ -210,7 +231,15 @@ export function useNoteCache(token: string): NoteCache {
   // Instant opening: what we already know about each note's body, kept for the session. Opening a
   // cached note paints it in the same frame and only *verifies* it against D1 in the background.
   const detailCacheRef = useRef<Map<string, MemoDetail>>(new Map());
+  // The exact ETag header the server answered with for each cached body. It is sent back as
+  // `If-None-Match`: the server's ETag names the representation (`-full-json`), so rebuilding the
+  // old `v<version>-<updated_at>-<insight>` shape never matched and every cached open re-fetched
+  // the whole body (200, 6–27 KB) instead of a 304.
+  const detailEtagRef = useRef<Map<string, string>>(new Map());
   const detailInflightRef = useRef<Map<string, Promise<DetailFetch>>>(new Map());
+  // Warm reads that wait for a free slot (bounded concurrency without dropping the note).
+  const detailQueueRef = useRef<string[]>([]);
+  const commentsQueueRef = useRef<string[]>([]);
   // Discussion is cached exactly like the bodies: warmed on prefetch, painted *with* the note
   // instead of a beat later, and revalidated behind an already-drawn list (no pop-in).
   const commentsCacheRef = useRef<Map<string, CommentRow[]>>(new Map());
@@ -243,15 +272,35 @@ export function useNoteCache(token: string): NoteCache {
   // The staging D1 lives in the US, so `/api/v1/pages/:id` costs a few hundred ms on a Korean
   // phone. That round trip is unavoidable — so it happens *before* the tap (prefetch) or behind an
   // already-painted pane (revalidation), never as a blank "loading" screen in front of the reader.
+  function pumpDetailQueue(): void {
+    while (detailInflightRef.current.size < MAX_DETAIL_INFLIGHT && detailQueueRef.current.length > 0) {
+      const next = detailQueueRef.current.shift() as string;
+      if (recentlyDeleted(next) || detailCacheRef.current.has(next)) continue;
+      if (!token) continue;
+      const p = readDetail(next);
+      // Comments are the second read: they follow the body they belong to, never take its slot.
+      void p.then(() => prefetchComments(next));
+    }
+  }
+
+  function pumpCommentsQueue(): void {
+    while (commentsInflightRef.current.size < MAX_COMMENTS_INFLIGHT && commentsQueueRef.current.length > 0) {
+      const next = commentsQueueRef.current.shift() as string;
+      if (recentlyDeleted(next) || commentsCacheRef.current.has(next)) continue;
+      if (token) void readComments(next);
+    }
+  }
+
   const readDetail = (id: string): Promise<DetailFetch> => {
     const inflight = detailInflightRef.current.get(id);
     if (inflight) return inflight;
     const cached = detailCacheRef.current.get(id);
     const headers: Record<string, string> = { ...authHeaders() };
-    // The server's ETag is `"v<version>-<updated_at>-<insight_updated_at>"`, which the cached
-    // copy can rebuild exactly. A note nobody touched then costs a 304 instead of its whole body,
-    // while a newly generated insight changes the tag and brings the fresh panel down.
-    if (cached) headers["If-None-Match"] = `"v${cached.version}-${cached.updated_at}-${cached.insight_updated_at ?? ""}"`;
+    // Send back the ETag the server itself gave us for this body (persisted with it; rebuilt from
+    // the detail for entries stored before the ETag was kept). A note nobody touched then costs a
+    // 304 (0 B) instead of its whole body, while any write changes the tag and brings the fresh
+    // body down.
+    if (cached) headers["If-None-Match"] = detailEtagRef.current.get(id) ?? noteDetailEtag(cached);
     const generation = generationRef.current;
     const stillCurrent = () => generationRef.current === generation;
     // A holder, not the variable itself: the request's `finally` compares its own promise with
@@ -264,14 +313,17 @@ export function useNoteCache(token: string): NoteCache {
         if (res.status === 304) {
           // Re-reading a note keeps it warm on the device: refresh its LRU slot and its age.
           if (cached) {
+            const etag = detailEtagRef.current.get(id) ?? noteDetailEtag(cached);
+            detailEtagRef.current.set(id, etag);
             remember(detailCacheRef.current, id, cached);
-            persistBody(token, cached);
+            persistBody(token, cached, etag);
           }
           return { detail: cached ?? null, status: "unchanged" };
         }
         if (res.status === 404) {
           // A deleted note must not come back from the device on the next offline open.
           detailCacheRef.current.delete(id);
+          detailEtagRef.current.delete(id);
           removePersistedBody(token, id);
           // A note in the trash is not gone: its address still opens (a bookmark, a refresh after
           // the delete) and the server says which of the two it is. The reader is sent back to the
@@ -282,8 +334,10 @@ export function useNoteCache(token: string): NoteCache {
         if (!res.ok) return { detail: null, status: "error" };
         const loaded = (await res.json()) as MemoDetail;
         if (!stillCurrent()) return { detail: null, status: "error" };
+        const etag = res.headers.get("ETag") || noteDetailEtag(loaded);
+        detailEtagRef.current.set(id, etag);
         remember(detailCacheRef.current, id, loaded);
-        persistBody(token, loaded);
+        persistBody(token, loaded, etag);
         return { detail: loaded, status: "ok" };
       } catch {
         if (!stillCurrent()) return { detail: null, status: "error" };
@@ -293,6 +347,7 @@ export function useNoteCache(token: string): NoteCache {
         // Only this request may clear its own slot: a newer request for the same note (issued
         // after `clear()`) must keep its in-flight entry.
         if (holder.promise && detailInflightRef.current.get(id) === holder.promise) detailInflightRef.current.delete(id);
+        pumpDetailQueue();
       }
     })();
     holder.promise = request;
@@ -324,6 +379,7 @@ export function useNoteCache(token: string): NoteCache {
         return { rows: null, status: "error" };
       } finally {
         if (holder.promise && commentsInflightRef.current.get(id) === holder.promise) commentsInflightRef.current.delete(id);
+        pumpCommentsQueue();
       }
     })();
     holder.promise = request;
@@ -335,8 +391,12 @@ export function useNoteCache(token: string): NoteCache {
   const prefetchComments = (id: string) => {
     if (!token) return;
     if (recentlyDeleted(id)) return;
-    if (commentsCacheRef.current.has(id)) return;
-    if (commentsInflightRef.current.size >= 2) return;
+    if (commentsCacheRef.current.has(id) || commentsInflightRef.current.has(id)) return;
+    // Bounded concurrency without dropping the note: a full set of slots queues it behind them.
+    if (commentsInflightRef.current.size >= MAX_COMMENTS_INFLIGHT) {
+      if (!commentsQueueRef.current.includes(id)) commentsQueueRef.current.push(id);
+      return;
+    }
     void readComments(id);
   };
 
@@ -350,16 +410,32 @@ export function useNoteCache(token: string): NoteCache {
     }
   };
 
-  /** Warm one note's body (and its comments) without touching the screen — the tap opens at 0ms. */
+  /**
+   * Warm one note's body (and then its comments) without touching the screen — the tap opens at
+   * 0ms. Body first: comments never take the slot or the bandwidth the body is waiting for, and
+   * they are asked for once the body has landed (or at once when the body is already cached).
+   */
   const prefetchDetail = (id: string) => {
     if (!token) return;
     // A note this reader just deleted is not "likely next": warming it only logs a 404.
     if (recentlyDeleted(id)) return;
-    prefetchComments(id);
-    if (detailCacheRef.current.has(id)) return;
-    // Two warm requests at a time at most: prefetching must never starve the open it serves.
-    if (detailInflightRef.current.size >= 2) return;
-    void readDetail(id);
+    if (detailCacheRef.current.has(id)) {
+      prefetchComments(id);
+      return;
+    }
+    const inflightBody = detailInflightRef.current.get(id);
+    if (inflightBody) {
+      void inflightBody.then(() => prefetchComments(id));
+      return;
+    }
+    // Up to four body reads at a time: prefetching must never starve the open it serves, and a
+    // note over the cap queues instead of being dropped (a dropped 5th note stayed cold).
+    if (detailInflightRef.current.size >= MAX_DETAIL_INFLIGHT) {
+      if (!detailQueueRef.current.includes(id)) detailQueueRef.current.push(id);
+      return;
+    }
+    const request = readDetail(id);
+    void request.then(() => prefetchComments(id));
   };
 
   /**
@@ -372,17 +448,21 @@ export function useNoteCache(token: string): NoteCache {
    */
   const warmTopNotes = (list: MemoSummary[]) => {
     clearWarmTimers();
-    const top = list.slice(0, 5);
+    detailQueueRef.current = [];
+    commentsQueueRef.current = [];
+    // The first ~14 notes, not 5: a reader's thumb reaches the 6th card long before the first five
+    // are read. Bodies land first (4 at a time, 110ms apart) and their comments follow each body.
+    const top = list.slice(0, WARM_TOP_COUNT);
     let fired = false;
     const schedule = () => {
       if (fired) return;
       fired = true;
-      // Idle first, not at login. Five detail reads fired the moment the list landed competed with
-      // the folders, the tags and the summary for the same connection, on the screen the reader is
-      // trying to use. Waiting for an idle frame keeps the "tap opens at 0 ms" promise for a thumb
-      // that waits, and leaves the first screen its bandwidth.
+      // Idle first, not at login: warming 14 notes the moment the list landed would compete with
+      // the folders, the tags and the summary for the same connection. Waiting for an idle frame
+      // keeps the "tap opens at 0 ms" promise for a thumb that waits, and leaves the first screen
+      // its bandwidth.
       warmTimersRef.current = top.map((row, i) =>
-        window.setTimeout(() => prefetchDetail(row.id), 140 + i * 160),
+        window.setTimeout(() => prefetchDetail(row.id), WARM_START_MS + i * WARM_STAGGER_MS),
       );
     };
     if (typeof window.requestIdleCallback === "function") {
@@ -397,7 +477,10 @@ export function useNoteCache(token: string): NoteCache {
   const clear = () => {
     generationRef.current += 1;
     detailCacheRef.current.clear();
+    detailEtagRef.current.clear();
     detailInflightRef.current.clear();
+    detailQueueRef.current = [];
+    commentsQueueRef.current = [];
     commentsCacheRef.current.clear();
     commentsAtRef.current.clear();
     commentsInflightRef.current.clear();
@@ -408,20 +491,27 @@ export function useNoteCache(token: string): NoteCache {
   const detailOf = (id: string) => detailCacheRef.current.get(id);
   const setDetail = (id: string, next: MemoDetail) => {
     remember(detailCacheRef.current, id, next);
-    persistBody(token, next);
+    const etag = noteDetailEtag(next);
+    detailEtagRef.current.set(id, etag);
+    persistBody(token, next, etag);
   };
   const patchDetail = (id: string, patch: (prev: MemoDetail) => MemoDetail) => {
     const prev = detailCacheRef.current.get(id);
     if (prev) {
       const next = patch(prev);
       remember(detailCacheRef.current, id, next);
-      persistBody(token, next);
+      // The patch changes fields the ETag names (version/updated_at/insight), so the next
+      // revalidation rebuilds the tag from the patched detail rather than reusing the old header.
+      const etag = noteDetailEtag(next);
+      detailEtagRef.current.set(id, etag);
+      persistBody(token, next, etag);
     }
   };
   const commentsOf = (id: string) => commentsCacheRef.current.get(id);
   const commentsAge = (id: string) => commentsAtRef.current.get(id) ?? 0;
   const forgetDetail = (id: string) => {
     detailCacheRef.current.delete(id);
+    detailEtagRef.current.delete(id);
     removePersistedBody(token, id);
   };
   const forgetComments = (id: string) => {
@@ -450,8 +540,12 @@ export function useNoteCache(token: string): NoteCache {
     // on this device (the token effect never saw it, because that was a previous page load).
     clearOtherPersistedBodies(token);
     if (token) {
-      for (const [id, detail] of loadPersistedBodies(token)) {
+      const persisted = loadPersistedBodies(token);
+      for (const [id, detail] of persisted.details) {
         detailCacheRef.current.set(id, detail);
+      }
+      for (const [id, etag] of persisted.etags) {
+        detailEtagRef.current.set(id, etag);
       }
     }
     // `clear` only touches refs; it is stable enough for this effect's purpose.
