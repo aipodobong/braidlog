@@ -3,7 +3,7 @@
 // A page clipboard usually carries remote image URLs. Some of those hosts do not send CORS
 // headers, so a direct fetch can fail even though the browser can display the picture; the
 // same-origin Worker proxy is the fallback that makes the copy independent of the host later.
-import { proxyImageUrl, supportsImageSrc } from "./clip-core";
+import { dataUrlToBlob, proxyImageUrl, supportsImageSrc } from "./clip-core";
 
 export interface UploadedFile {
   url: string;
@@ -24,7 +24,9 @@ export interface ClipUploadResult {
 
 async function readSource(src: string): Promise<Blob> {
   if (!supportsImageSrc(src)) throw new Error("unsupported_image_source");
-  if (src.startsWith("data:") || src.startsWith("blob:")) {
+  // `fetch("data:…")` is refused by the app's CSP (connect-src has no data:), so decode locally.
+  if (src.startsWith("data:")) return dataUrlToBlob(src);
+  if (src.startsWith("blob:")) {
     const local = await fetch(src);
     if (!local.ok) throw new Error(`local_image_${local.status}`);
     return local.blob();

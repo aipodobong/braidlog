@@ -18,7 +18,8 @@ const EMPTY: Record<string, string> = {};
 function revoke(url: string): void {
   if (!url.startsWith("blob:")) return;
   try {
-    if (typeof URL !== "undefined" && typeof URL.revokeObjectURL === "function") URL.revokeObjectURL(url);
+    const api = typeof URL !== "undefined" ? (URL as unknown as { revokeObjectURL?: (value: string) => void }) : undefined;
+    if (api && typeof api.revokeObjectURL === "function") api.revokeObjectURL(url);
   } catch {
     // Nothing to clean up in a runtime without object URLs (tests).
   }

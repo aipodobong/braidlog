@@ -1,6 +1,7 @@
 // Pure helpers behind the rich clipboard, tested without a DOM.
 import { describe, expect, it } from "vitest";
 import {
+  dataUrlToBlob,
   dropDataImages,
   escapeRegExp,
   imagePlaceholder,
@@ -36,6 +37,16 @@ describe("rich clip helpers", () => {
     expect(dropDataImages(`before ![photo](${PNG}) after`)).toBe("before photo after");
     expect(dropDataImages(`![ ](${PNG})`)).toBe("image");
     expect(dropDataImages("![keep](https://example.com/a.png)")).toBe("![keep](https://example.com/a.png)");
+  });
+
+  it("decodes a data: image URI to a Blob without fetch (CSP keeps data: out of connect-src)", async () => {
+    const blob = dataUrlToBlob(PNG);
+    expect(blob.type).toBe("image/png");
+    const bytes = new Uint8Array(await blob.arrayBuffer());
+    expect(Array.from(bytes.slice(0, 4))).toEqual([137, 80, 78, 71]);
+    const text = dataUrlToBlob("data:image/svg+xml,%3Csvg%3E%3C/svg%3E");
+    expect(text.type).toBe("image/svg+xml");
+    expect(() => dataUrlToBlob("not-a-data-url")).toThrow();
   });
 
   it("replaces only the placeholder it was given", () => {

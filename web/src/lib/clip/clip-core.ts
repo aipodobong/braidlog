@@ -13,6 +13,25 @@ export function proxyImageUrl(src: string): string {
   return `/api/v1/proxy/image?url=${encodeURIComponent(src)}`;
 }
 
+/**
+ * Decode a `data:` image URI into a Blob without `fetch`.
+ *
+ * The worker's CSP lets `img` tags load `data:` images but keeps `connect-src` without `data:`,
+ * so `fetch("data:…")` is refused in the deployed app; a data URI pasted or dropped in HTML still
+ * has to become an attachment, and base64 decoding needs no network.
+ */
+export function dataUrlToBlob(src: string): Blob {
+  const match = /^data:([^,]*?)(;base64)?,([\s\S]*)$/.exec(src);
+  if (!match) throw new Error("invalid_data_url");
+  const type = (match[1] || "application/octet-stream").split(";")[0] || "application/octet-stream";
+  const payload = match[3] ?? "";
+  if (!match[2]) return new Blob([decodeURIComponent(payload)], { type });
+  const binary = atob(payload);
+  const bytes = new Uint8Array(binary.length);
+  for (let i = 0; i < binary.length; i += 1) bytes[i] = binary.charCodeAt(i);
+  return new Blob([bytes], { type });
+}
+
 export function imagePlaceholder(jobId: string, alt: string, _index: number, _total: number): string {
   return `![${alt.trim() || "image"}](pending://${jobId})`;
 }
