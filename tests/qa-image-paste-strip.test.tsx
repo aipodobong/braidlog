@@ -135,6 +135,20 @@ describe("draft image strip — pictures appear the moment they are pasted", () 
     expect(detailSource).toContain('kind="edit"');
   });
 
+  it("captures the caret before awaits and isolates pasted images into their own paragraph", () => {
+    const ws = readFileSync(resolve(process.cwd(), "web/src/hooks/useWorkspace.ts"), "utf8");
+    expect(ws).toContain("const captureCaret =");
+    // The caret is read synchronously in both event handlers, before any conversion/upload await.
+    expect(ws).toMatch(/handleEditorPaste[\s\S]*?const caret = captureCaret\(kind\);[\s\S]*?event\.preventDefault\(\)/);
+    expect(ws).toMatch(/handleEditorDrop[\s\S]*?const caret = captureCaret\(kind\);[\s\S]*?event\.preventDefault\(\)/);
+    expect(ws).toContain("await uploadImageFiles(kind, imageFiles, caret)");
+    expect(ws).toContain("await uploadImageFiles(kind, imageFiles, pos)");
+    // No handler reads selectionStart after an await any more.
+    expect(ws).not.toContain("for (const file of imageFiles) await uploadImageFile(kind, file)");
+    expect(ws).toContain("insertBlockText(value, caret.start, caret.end");
+    expect(ws).toContain("insertBlockText(value, range.start, range.end, text)");
+  });
+
   it("composer renders the strip right under the write textarea while the draft has an image", () => {
     setDraftText("draft", "![shot](/api/v1/files/abc.webp)");
     const noop = () => {};

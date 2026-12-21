@@ -70,6 +70,41 @@ export function insertText(value: string, start: number, end: number, text: stri
   };
 }
 
+/**
+ * Insert a block (a Markdown image) as its own paragraph.
+ *
+ * A paste at `연결|이` used to produce `연결![image.webp](…)이`, which renders the picture inline
+ * inside a word. The block gets whatever line breaks are missing on each side so it always sits
+ * between blank lines (or the start/end of the note), while existing blank lines are not doubled.
+ */
+export function insertBlockText(value: string, start: number, end: number, block: string): EditResult {
+  const clean = block.replace(/^\s*\n+|\n+\s*$/g, "").replace(/^\s+|\s+$/g, (m) => (m.includes("\n") ? "" : m));
+  let prefix = "";
+  if (start > 0) {
+    if (value[start - 1] !== "\n") prefix = "\n\n";
+    else if (start < 2 || value[start - 2] !== "\n") prefix = "\n";
+  }
+  let suffix = "";
+  if (end < value.length) {
+    if (value[end] !== "\n") suffix = "\n\n";
+    else if (end + 1 >= value.length || value[end + 1] !== "\n") suffix = "\n";
+  }
+  const inserted = `${prefix}${clean}${suffix}`;
+  return {
+    text: value.slice(0, start) + inserted + value.slice(end),
+    selStart: start + prefix.length + clean.length,
+    selEnd: start + prefix.length + clean.length,
+  };
+}
+
+/** True when a pasted Markdown clip is nothing but image(s) — an isolated block, not prose. */
+export function isImageOnlyMarkdown(markdown: string): boolean {
+  const rest = markdown
+    .replace(/!\[[^\]\n]*\]\([^)\s]+\)/g, "")
+    .replace(/\s+/g, "");
+  return rest === "" && /!\[[^\]\n]*\]\([^)\s]+\)/.test(markdown);
+}
+
 /** Local `YYYY-MM-DD HH:mm` stamp for the timestamp button. */
 export function localStamp(now = new Date()): string {
   const p = (n: number) => String(n).padStart(2, "0");

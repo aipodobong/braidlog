@@ -12,6 +12,7 @@ import {
   isImageFile,
 } from "../web/src/lib/draft-images.js";
 import { clearPendingPreview, getPendingPreview, registerPendingPreview } from "../web/src/lib/pending-previews.js";
+import { insertBlockText, isImageOnlyMarkdown } from "../web/src/lib/editor.js";
 
 /**
  * 2026-12-21 — "붙여넣으면 바로 그림이 보였으면" helpers.
@@ -93,6 +94,16 @@ describe("clipboard and drop payloads", () => {
     expect(picked).toEqual([fromItems, fromFiles]);
   });
 
+  it("de-duplicates the same picture exposed through both items and files as two objects", () => {
+    const fromItems = { type: "image/png", name: "shot.png", size: 1200, lastModified: 42 };
+    const fromFiles = { type: "image/png", name: "shot.png", size: 1200, lastModified: 42 };
+    const picked = imageFilesFromDataTransfer({
+      items: [{ kind: "file", type: "image/png", getAsFile: () => fromItems }],
+      files: [fromFiles],
+    });
+    expect(picked).toEqual([fromItems]);
+  });
+
   it("accepts an extension-only image file (some OS drags leave type empty)", () => {
     expect(isImageFile({ type: "", name: "photo.PNG" })).toBe(true);
     expect(isImageFile({ type: "application/octet-stream", name: "photo.webp" })).toBe(true);
@@ -136,6 +147,43 @@ describe("clipboard and drop payloads", () => {
     expect(imageNameFromUrl("https://cdn.example.com/pics/photo%201.jpg?w=800")).toBe("photo 1.jpg");
     expect(imageNameFromUrl("data:image/png;base64,AAAA", "image")).toBe("image");
     expect(imageNameFromUrl("https://cdn.example.com/", "image")).toBe("image");
+  });
+});
+
+describe("image paragraph placement — never inline inside a word", () => {
+  const img = "![shot.png](/api/v1/files/a.png)";
+
+  it("breaks a mid-word paste (`연결|이`) into its own paragraph", () => {
+    const result = insertBlockText("연결이", 2, 2, img);
+    expect(result.text).toBe("연결\n\n![shot.png](/api/v1/files/a.png)\n\n이");
+    expect(result.selStart).toBe(result.text.indexOf(img) + img.length);
+    expect(insertBlockText("연결이", 0, 0, img).text).toBe(`${img}\n\n연결이`);
+    expect(insertBlockText("연결", 2, 2, img).text).toBe(`연결\n\n${img}`);
+  });
+
+  it("keeps or completes exactly one blank line around the block", () => {
+    expect(insertBlockText("연결\n\n이", 3, 3, img).text).toBe(`연결\n\n${img}\n\n이`);
+    expect(insertBlockText("연결\n이", 3, 3, img).text).toBe(`연결\n\n${img}\n\n이`);
+    expect(insertBlockText("연결\n", 3, 3, img).text).toBe(`연결\n\n${img}`);
+    expect(insertBlockText("", 0, 0, img).text).toBe(img);
+    expect(insertBlockText("a\nb", 2, 2, img).text).toBe(`a\n\n${img}\n\nb`);
+  });
+
+  it("places several pasted images as separate paragraphs in the same spot", () => {
+    const block = `${img}\n\n![two](/api/v1/files/b.png)`;
+    expect(insertBlockText("연결이", 2, 2, block).text).toBe(`연결\n\n${block}\n\n이`);
+  });
+
+  it("replaces a selected word with the image paragraph", () => {
+    expect(insertBlockText("앞 연결이 뒤", 2, 5, img).text).toBe(`앞 \n\n${img}\n\n 뒤`);
+  });
+
+  it("recognises an image-only clip so only that gets block placement", () => {
+    expect(isImageOnlyMarkdown(img)).toBe(true);
+    expect(isImageOnlyMarkdown(`\n\n${img}\n\n![b](/api/v1/files/b.png)\n`)).toBe(true);
+    expect(isImageOnlyMarkdown("![a](pending://job-1)")).toBe(true);
+    expect(isImageOnlyMarkdown(`앞 글 ${img}`)).toBe(false);
+    expect(isImageOnlyMarkdown("plain text")).toBe(false);
   });
 });
 

@@ -84,28 +84,47 @@ export function isImageFile(file: { type?: string; name?: string } | null | unde
   return IMAGE_EXT.test(file.name ?? "");
 }
 
+export interface ImageFileLike {
+  type?: string;
+  name?: string;
+  size?: number;
+  lastModified?: number;
+}
+
 /**
  * Image files carried by a clipboard or drop `DataTransfer`.
  *
  * Some browsers list a copied screenshot only under `items` (with `getAsFile()`), others only
- * under `files`; both are read before anything is awaited because a DataTransfer is emptied once
- * the event loop turns.
+ * under `files`, and Chrome's image drag can expose the same picture in both as two different
+ * File objects. Both sources are read before anything is awaited (a DataTransfer is emptied once
+ * the event loop turns) and de-duplicated by type/name/size/lastModified so one paste never
+ * becomes two uploads.
  */
-export function imageFilesFromDataTransfer(data: {
-  files?: ArrayLike<{ type?: string; name?: string }> | null;
-  items?: ArrayLike<{ kind?: string; type?: string; getAsFile?: () => { type?: string; name?: string } | null }> | null;
-} | null | undefined): Array<{ type?: string; name?: string }> {
+export function imageFilesFromDataTransfer<T extends ImageFileLike = File>(
+  data: {
+    files?: ArrayLike<T> | null;
+    items?: ArrayLike<{ kind?: string; type?: string; getAsFile?: () => T | null }> | null;
+  } | null | undefined,
+): T[] {
   if (!data) return [];
-  const picked: Array<{ type?: string; name?: string }> = [];
+  const picked: T[] = [];
+  const seen = new Set<string>();
+  const signature = (file: T) => `${file.type ?? ""}|${file.name ?? ""}|${file.size ?? ""}|${file.lastModified ?? ""}`;
+  const add = (file: T | null | undefined) => {
+    if (!file) return;
+    const sig = signature(file);
+    if (seen.has(sig)) return;
+    seen.add(sig);
+    picked.push(file);
+  };
   const items = data.items ? Array.from(data.items) : [];
   for (const item of items) {
     if (item.kind !== "file" || !(item.type ?? "").toLowerCase().startsWith("image/")) continue;
-    const file = typeof item.getAsFile === "function" ? item.getAsFile() : null;
-    if (file && !picked.includes(file)) picked.push(file);
+    add(typeof item.getAsFile === "function" ? item.getAsFile() : null);
   }
   const files = data.files ? Array.from(data.files) : [];
   for (const file of files) {
-    if (isImageFile(file) && !picked.includes(file)) picked.push(file);
+    if (isImageFile(file)) add(file);
   }
   return picked;
 }

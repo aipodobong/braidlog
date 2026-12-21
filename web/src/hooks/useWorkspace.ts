@@ -11,7 +11,7 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { ClipboardEvent as ReactClipboardEvent, DragEvent as ReactDragEvent } from "react";
 import { createTranslator, type Locale } from "../i18n";
-import { insertText, type EditorKind } from "../lib/editor";
+import { insertBlockText, insertText, isImageOnlyMarkdown, type EditorKind } from "../lib/editor";
 import { wrapHtmlAsSandboxBlock } from "../lib/html-sandbox-core";
 import { compressImage, formatBytes } from "../lib/image-compress";
 import { convertHtmlToMarkdown } from "../lib/clip/html-to-markdown";
@@ -2615,27 +2615,43 @@ export function useWorkspace() {
     return { ...uploaded, compressed, originalBytes, bytes };
   };
 
-  /**
-   * Drop a `pending://<jobId>` placeholder at the caret and register its local preview, so the
-   * strip under the textarea shows the picture in the same tick as the paste — before the WebP
-   * pass and the upload have even started.
-   */
-  const insertPendingEditorImage = (kind: EditorKind, file: File): string => {
-    const jobId = nextImageJobId("img");
-    try {
-      if (typeof URL !== "undefined" && typeof URL.createObjectURL === "function") {
-        registerPendingPreview(jobId, URL.createObjectURL(file));
-      }
-    } catch {
-      // No object URL (or a blocked one): the strip still shows an "업로드 중" tile.
-    }
-    const alt = (file.name || "image").replace(/[[\]]/g, "");
+  /** Read the caret/selection synchronously, before any await can move it. */
+  const captureCaret = (kind: EditorKind): { start: number; end: number } => {
     const value = editorValue(kind);
     const el = editorEl(kind);
-    const start = el?.selectionStart ?? value.length;
-    const end = el?.selectionEnd ?? value.length;
-    applyEditorResult(kind, insertText(value, start, end, `![${alt}](pending://${jobId})`));
-    return jobId;
+    return {
+      start: el?.selectionStart ?? value.length,
+      end: el?.selectionEnd ?? value.length,
+    };
+  };
+
+  /**
+   * Drop `pending://<jobId>` placeholder(s) for the given files at the captured caret and register
+   * each local preview, so the strip under the textarea shows the picture in the same tick as the
+   * paste — before the WebP pass and the upload have even started. The caret is captured by the
+   * caller BEFORE any await (`compressImage`, `fetch`): reading `selectionStart` after an upload
+   * put the image at a caret that had already moved.
+   */
+  const insertPendingEditorImages = (kind: EditorKind, files: File[], caret: { start: number; end: number }): string[] => {
+    const jobIds: string[] = [];
+    const placeholders: string[] = [];
+    for (const file of files) {
+      const jobId = nextImageJobId("img");
+      jobIds.push(jobId);
+      try {
+        if (typeof URL !== "undefined" && typeof URL.createObjectURL === "function") {
+          registerPendingPreview(jobId, URL.createObjectURL(file));
+        }
+      } catch {
+        // No object URL (or a blocked one): the strip still shows an "업로드 중" tile.
+      }
+      const alt = (file.name || "image").replace(/[[\]]/g, "");
+      placeholders.push(`![${alt}](pending://${jobId})`);
+    }
+    const value = editorValue(kind);
+    // One paragraph per image: a paste at `연결|이` becomes `연결\n\n![…](…)\n\n이`, never inline.
+    applyEditorResult(kind, insertBlockText(value, caret.start, caret.end, placeholders.join("\n\n")));
+    return jobIds;
   };
 
   /** Swap one placeholder for its final Markdown without disturbing text typed meanwhile. */
@@ -2655,7 +2671,17 @@ export function useWorkspace() {
     });
   };
 
-  const uploadImageFile = async (kind: EditorKind, file: File): Promise<boolean> => {
+  /**
+   * Upload pasted/dropped image files. The caret range is captured synchronously by the event
+   * handler before this runs; every placeholder is placed once, at that range, as its own
+   * paragraph, and each is then swapped for the uploaded Markdown.
+   */
+  const uploadImageFiles = async (
+    kind: EditorKind,
+    files: File[],
+    caret: { start: number; end: number },
+  ): Promise<boolean> => {
+    if (files.length === 0) return false;
     if (demoMode) {
       showToast(t("attach.disabledDemo"));
       return false;
@@ -2665,29 +2691,44 @@ export function useWorkspace() {
       return false;
     }
     setUploading(true);
-    const jobId = insertPendingEditorImage(kind, file);
-    const safeName = (file.name || "image").replace(/[[\]]/g, "");
+    const jobIds = insertPendingEditorImages(kind, files, caret);
+    let allOk = true;
+    let compressedCount = 0;
+    let originalBytes = 0;
+    let bytes = 0;
     try {
-      const result = await uploadImageBlob(file, file.name || "image.png");
-      const markdown = /^image\//.test(result.content_type)
-        ? `![${safeName}](${result.url})`
-        : `[${safeName}](${result.url})`;
-      settleEditorPendingImage(kind, jobId, markdown);
-      if (result.compressed) {
-        showToast(
-          `${t("img.compressed")} · ${formatBytes(result.originalBytes)} → ${formatBytes(result.bytes)} WebP`,
-        );
+      for (let i = 0; i < files.length; i += 1) {
+        const file = files[i];
+        const jobId = jobIds[i];
+        const safeName = (file.name || "image").replace(/[[\]]/g, "");
+        try {
+          const result = await uploadImageBlob(file, file.name || "image.png");
+          const markdown = /^image\//.test(result.content_type)
+            ? `![${safeName}](${result.url})`
+            : `[${safeName}](${result.url})`;
+          settleEditorPendingImage(kind, jobId, markdown);
+          if (result.compressed) {
+            compressedCount += 1;
+            originalBytes += result.originalBytes;
+            bytes += result.bytes;
+          }
+        } catch {
+          // A failed upload leaves readable text (the alt/name) rather than a dead pending:// link.
+          settleEditorPendingImage(kind, jobId, safeName || "image");
+          allOk = false;
+        } finally {
+          clearPendingPreview(jobId);
+        }
+      }
+      if (!allOk) {
+        showToast(compressedCount > 0 ? t("attach.partial").replace("{n}", String(files.length - compressedCount)) : t("attach.failed"));
+      } else if (compressedCount > 0) {
+        showToast(`${t("img.compressed")} · ${formatBytes(originalBytes)} → ${formatBytes(bytes)} WebP`);
       } else {
         showToast(t("attach.done"));
       }
-      return true;
-    } catch {
-      // A failed upload leaves readable text (the alt/name) rather than a dead pending:// link.
-      settleEditorPendingImage(kind, jobId, safeName || "image");
-      showToast(t("attach.failed"));
-      return false;
+      return allOk;
     } finally {
-      clearPendingPreview(jobId);
       setUploading(false);
     }
   };
@@ -2698,7 +2739,24 @@ export function useWorkspace() {
     return { url: uploaded.url, content_type: uploaded.content_type };
   };
 
-  const insertRichClip = async (kind: EditorKind, html: string, plain: string): Promise<void> => {
+  const insertRichClip = async (
+    kind: EditorKind,
+    html: string,
+    plain: string,
+    caret?: { start: number; end: number },
+  ): Promise<void> => {
+    // Capture the caret BEFORE `convertHtmlToMarkdown` awaits: reading selectionStart afterwards
+    // put the clip where the cursor had already drifted to.
+    const range = caret ?? captureCaret(kind);
+    const insertClipMarkdown = (text: string) => {
+      const value = editorValue(kind);
+      // An image-only clip (e.g. a picture dragged from another page) becomes its own paragraph;
+      // a clip of prose keeps flowing at the caret as before.
+      const result = isImageOnlyMarkdown(text)
+        ? insertBlockText(value, range.start, range.end, text)
+        : insertText(value, range.start, range.end, text);
+      applyEditorResult(kind, result);
+    };
     try {
       const converted = await convertHtmlToMarkdown(html);
       let markdown = converted.markdown || plain;
@@ -2709,9 +2767,7 @@ export function useWorkspace() {
         // proxy (hotlink/CORS hosts still render), and an inline data URI collapses to its alt
         // text instead of pushing a base64 photo into the note body.
         markdown = rewriteExternalImagesToProxy(dropDataImages(markdown));
-        const value = editorValue(kind);
-        const el = editorEl(kind);
-        applyEditorResult(kind, insertText(value, el?.selectionStart ?? value.length, el?.selectionEnd ?? value.length, markdown));
+        insertClipMarkdown(markdown);
         return;
       }
 
@@ -2730,9 +2786,7 @@ export function useWorkspace() {
         jobs.push({ jobId, src, alt });
       }
 
-      const value = editorValue(kind);
-      const el = editorEl(kind);
-      applyEditorResult(kind, insertText(value, el?.selectionStart ?? value.length, el?.selectionEnd ?? value.length, markdown));
+      insertClipMarkdown(markdown);
       if (jobs.length === 0) {
         showToast(t("attach.done"));
         return;
@@ -2758,20 +2812,22 @@ export function useWorkspace() {
     const html = data?.getData("text/html") ?? "";
     const plain = data?.getData("text/plain") ?? "";
     const uriList = data?.getData("text/uri-list") ?? "";
-    // `items` holds a copied screenshot in some browsers, `files` in others: read both.
+    // `items` holds a copied screenshot in some browsers, `files` in others: read both (deduped).
     const imageFiles = imageFilesFromDataTransfer(data) as unknown as File[];
     const uriImages = !html.trim() && imageFiles.length === 0 ? imageUrlsFromUriList(uriList) : [];
     if (!html.trim() && imageFiles.length === 0 && uriImages.length === 0) return;
+    // The caret is read synchronously NOW; nothing below may read it again after an await.
+    const caret = captureCaret(kind);
     event.preventDefault();
     if (html.trim()) {
-      await insertRichClip(kind, html, plain);
+      await insertRichClip(kind, html, plain, caret);
       return;
     }
     if (uriImages.length > 0) {
-      await insertRichClip(kind, uriImages.map((src) => `<img src="${src}">`).join(""), plain);
+      await insertRichClip(kind, uriImages.map((src) => `<img src="${src}">`).join(""), plain, caret);
       return;
     }
-    for (const file of imageFiles) await uploadImageFile(kind, file);
+    await uploadImageFiles(kind, imageFiles, caret);
   };
 
   const handleEditorDrop = async (kind: EditorKind, event: ReactDragEvent<HTMLTextAreaElement>) => {
@@ -2781,12 +2837,16 @@ export function useWorkspace() {
     const uriList = data?.getData("text/uri-list") ?? "";
     const files = Array.from(data?.files ?? []);
     const htmlFiles = files.filter((file) => file.type === "text/html" || /\.(html?|xhtml)$/i.test(file.name));
-    const imageFiles = files.filter((file) => isImageFile(file));
+    // An image file can arrive through both `files` and the HTML clip; keep one copy of each.
+    const imageFiles = imageFilesFromDataTransfer(data).filter((file) => isImageFile(file)) as unknown as File[];
     // A drag from another web page that carries only a URL list (no HTML, no file) still lands.
     const uriImages = htmlFiles.length === 0 && !html.trim() && imageFiles.length === 0 ? imageUrlsFromUriList(uriList) : [];
     if (htmlFiles.length === 0 && !html.trim() && imageFiles.length === 0 && uriImages.length === 0) return;
+    // Capture the caret before the first await (reading file.text() used to shift the insertion).
+    const caret = captureCaret(kind);
     event.preventDefault();
     if (htmlFiles.length > 0) {
+      let pos = caret;
       for (const file of htmlFiles) {
         if (file.size > 512 * 1024) {
           showToast(t("attach.failed"));
@@ -2796,29 +2856,30 @@ export function useWorkspace() {
           const raw = await file.text();
           const block = wrapHtmlAsSandboxBlock(raw);
           if (!block) continue;
-          const el = editorEl(kind);
           const value = getDraftText(kind);
-          const start = el?.selectionStart ?? value.length;
-          const end = el?.selectionEnd ?? value.length;
+          const start = Math.min(pos.start, value.length);
+          const end = Math.min(pos.end, value.length);
           const prefix = start > 0 && value[start - 1] !== "\n" ? "\n\n" : "";
           const suffix = end < value.length && value[end] !== "\n" ? "\n\n" : "\n";
-          applyEditorResult(kind, insertText(value, start, end, `${prefix}${block}${suffix}`));
+          const result = insertText(value, start, end, `${prefix}${block}${suffix}`);
+          applyEditorResult(kind, result);
+          pos = { start: result.selEnd, end: result.selEnd };
         } catch {
           showToast(t("attach.failed"));
         }
       }
-      for (const file of imageFiles) await uploadImageFile(kind, file);
+      await uploadImageFiles(kind, imageFiles, pos);
       return;
     }
     if (html.trim()) {
-      await insertRichClip(kind, html, plain);
+      await insertRichClip(kind, html, plain, caret);
       return;
     }
     if (uriImages.length > 0) {
-      await insertRichClip(kind, uriImages.map((src) => `<img src="${src}">`).join(""), plain);
+      await insertRichClip(kind, uriImages.map((src) => `<img src="${src}">`).join(""), plain, caret);
       return;
     }
-    for (const file of imageFiles) await uploadImageFile(kind, file);
+    await uploadImageFiles(kind, imageFiles, caret);
   };
 
   // --- Read view: paste / drop an image straight onto the note (no edit mode needed) -------

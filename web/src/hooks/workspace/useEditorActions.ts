@@ -4,7 +4,7 @@
  * outside React (`lib/draft-store`), so these are plain actions over the two textareas.
  */
 import type { Dispatch, RefObject, SetStateAction } from "react";
-import { insertText, localStamp, prefixLines, toggleHeading, wrapSelection, type EditorKind } from "../../lib/editor";
+import { insertBlockText, insertText, localStamp, prefixLines, toggleHeading, wrapSelection, type EditorKind } from "../../lib/editor";
 import { getDraftText, setDraftText } from "../../lib/draft-store";
 import { compressImage, compressedName } from "../../lib/image-compress";
 import type { createTranslator } from "../../i18n";
@@ -79,6 +79,13 @@ export function useEditorActions(deps: EditorDeps) {
     const file = fileList?.[0];
     if (toolbarFileRef.current) toolbarFileRef.current.value = "";
     if (!file) return;
+    // The caret is read before any await (compression + upload), so the picture lands where the
+    // user was typing, as its own paragraph rather than mid-word.
+    const kind = toolbarTarget;
+    const startValue = editorValue(kind);
+    const startEl = editorEl(kind);
+    const start = startEl?.selectionStart ?? startValue.length;
+    const end = startEl?.selectionEnd ?? startValue.length;
     try {
       const result = await compressImage(file, { keepOriginal: false });
       const uploadName = result.compressed ? compressedName(file.name) : file.name;
@@ -95,12 +102,8 @@ export function useEditorActions(deps: EditorDeps) {
       const markdown = /^image\//.test(uploaded.content_type)
         ? `![${safeName}](${uploaded.url})`
         : `[${safeName}](${uploaded.url})`;
-      const kind = toolbarTarget;
       const value = editorValue(kind);
-      const el = editorEl(kind);
-      const start = el?.selectionStart ?? value.length;
-      const end = el?.selectionEnd ?? value.length;
-      applyEditorResult(kind, insertText(value, start, end, markdown));
+      applyEditorResult(kind, insertBlockText(value, Math.min(start, value.length), Math.min(end, value.length), markdown));
       showToast(t("attach.done"));
     } catch {
       showToast(t("attach.failed"));

@@ -6,14 +6,14 @@
  * for that job so the strip under the editor can paint the real picture straight away. Entries
  * are removed when the upload settles; a `blob:` URL is revoked at that point so a phone session
  * never leaks the memory behind a pasted photo.
+ *
+ * Pure store (no React import) so Node contract tests can import it; the React binding lives in
+ * `use-pending-previews.ts` (kept out of the root `tsc` program, which has no react types).
  */
-
-import { useSyncExternalStore } from "react";
 
 const entries = new Map<string, string>();
 const listeners = new Set<() => void>();
 let snapshot: Record<string, string> = {};
-const EMPTY: Record<string, string> = {};
 
 function revoke(url: string): void {
   if (!url.startsWith("blob:")) return;
@@ -51,18 +51,14 @@ export function getPendingPreview(jobId: string): string | undefined {
   return entries.get(jobId);
 }
 
-function subscribe(listener: () => void): () => void {
+/** The current jobId -> preview URL map (stable reference until the next change). */
+export function getPendingPreviewsSnapshot(): Record<string, string> {
+  return snapshot;
+}
+
+export function subscribePendingPreviews(listener: () => void): () => void {
   listeners.add(listener);
   return () => {
     listeners.delete(listener);
   };
-}
-
-/** Subscribe a component to the whole pending map (a few jobs at most, so one snapshot is fine). */
-export function usePendingPreviews(): Record<string, string> {
-  return useSyncExternalStore(
-    subscribe,
-    () => snapshot,
-    () => EMPTY,
-  );
 }

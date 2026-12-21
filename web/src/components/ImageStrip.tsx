@@ -13,7 +13,7 @@ import type { createTranslator } from "../i18n";
 import type { EditorKind } from "../lib/editor";
 import { useDraftText } from "../lib/draft-store";
 import { extractDraftImages } from "../lib/draft-images";
-import { usePendingPreviews } from "../lib/pending-previews";
+import { usePendingPreviews } from "../lib/use-pending-previews";
 
 export interface DraftImageStripProps {
   t: ReturnType<typeof createTranslator>;
