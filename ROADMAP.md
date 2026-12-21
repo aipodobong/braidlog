@@ -828,20 +828,32 @@ folder/tags, share `.md` 200/304 + shell alternate link, then purged (200 → 40
 - **CSP 보완(`280cafc`).** 배포 CSP의 `connect-src`에 `data:`가 없어 웹에서 끌어온
   `<img src="data:image/…">`가 `fetch(data:)`로 실패하던 것을 `dataUrlToBlob`(base64 로컬 디코드)으로
   고쳐 읽기 화면·편집기 클립 양쪽에서 동작하게 했다.
+- **중간 커서·중복 방지(`7f4bdc4`).** `연결|이`에 붙이면 `연결![image.webp](…)이`처럼 단어 중간에
+  박히던 것을 `insertBlockText()`로 고쳐, 블록 양쪽에 줄바꿈이 없으면 `\n\n`을 자동으로 넣어
+  독립 문단으로 넣는다(이미 있는 빈 줄은 두 번 넣지 않음). `handleEditorPaste`/`handleEditorDrop`/
+  `insertRichClip`은 `convertHtmlToMarkdown`·`compressImage`·`fetch`를 `await`하기 **전에**
+  `captureCaret()`으로 `selectionStart/End`를 동기적으로 읽고, `uploadImageFiles()`는 그 자리에 모든
+  `pending://` 자리표시자를 한 번에 넣은 뒤 각각을 업로드 결과로 치환한다. `imageFilesFromDataTransfer()`는
+  `type|name|size|lastModified` 서명으로 `dataTransfer.items`와 `dataTransfer.files` 양쪽에 같은 그림이
+  두 객체로 와도 한 번만 쓰게 했다. `pending-previews`는 React 훅을 별도 파일(`use-pending-previews.ts`)로
+  분리해 web 의존성 설치 전 루트 `tsc`(CI 첫 단계)가 react 타입을 찾지 못하던 문제를 고쳤다.
 - **확인한 메모.** `9b5bc23a-1000-4b0a-b560-bbd54caa0375`(프롬프트 원문 가이드, v5)에는
   ```` ```text ````·```` ```powershell ```` 펜스 18개 = 코드블럭 9개가 있고, 라이브 390×844에서
   복사 버튼 9개가 렌더링되고 첫 버튼이 `복사` → `복사됨`으로 바뀌며 클립보드에 원문이 들어갔다.
-- **검증.** `npm test` **542/542**(40 파일; +32: `tests/draft-images.test.ts` 14,
-  `tests/qa-image-paste-strip.test.tsx` 17, `tests/clip-core.test.ts` +1), `npm run typecheck` 0,
+- **검증.** `npm test` **549/549**(40 파일; +39: `tests/draft-images.test.ts` 20,
+  `tests/qa-image-paste-strip.test.tsx` 18, `tests/clip-core.test.ts` +1), `npm run typecheck` 0,
   web `tsc --noEmit` 0, web build(graph3d + app + viewer) green (4GB 샌드박스에서는 메인
   `NODE_OPTIONS=--max-old-space-size=1536`·뷰어 `1024` 필요). 스테이징 배포
-  version `c96afef6-5776-4503-8a21-64b8a43acb49`, `/api/v1/health` → `build_sha 280cafc`,
-  `deployed_at 2026-12-21T09:50:51.141Z`, `blob_enabled true`; `/assets/index-AEq8iLwz.js` 200에
-  `draft-image-strip`·`code-block`, `NoteDetail-B8R-NHpw.js` 200에 `read-drop-overlay`·
+  version `1a42ca2d-0b5d-41d9-9e47-fdcdb7306180`, `/api/v1/health` → `build_sha 7f4bdc4`,
+  `deployed_at 2026-12-21T09:55:44.453Z`, `blob_enabled true`; `/assets/index-C5uyxmij.js` 200에
+  `draft-image-strip`·`code-block`, `NoteDetail-DYa61AQd.js` 200에 `read-drop-overlay`·
   `read-upload-preview` 확인. 실제 Chromium 390×844 라이브 검증 10/10: 코드블럭 복사+클립보드 값,
   읽기 화면 Ctrl+V(`v2` 저장), 드래그 하이라이트+드롭(`v3` 저장, 파일 2개), 편집 모드 스트립 썸네일 3,
-  작성창 스트립 썸네일 1. 검증용 임시 메모는 hard delete로, 업로드한 테스트 파일은 `?force=true`로
-  정리(임시 메모 404 확인).
+  작성창 스트립 썸네일 1. 중간 커서 검증 별도 통과: `연결|이`에서 `DataTransfer`가 items 1 · files 1로
+  같은 그림을 두 번 줘도 업로드는 1회, 결과는 `연결\n\n![live-mid.png](/api/v1/files/…)\n\n이`.
+  검증용 임시 메모는 hard delete로, 업로드한 테스트 파일은 `?force=true`로 정리(임시 메모 404 확인).
+  CI: 첫 푸시(`87b1b84`)의 루트 typecheck 실패(react 타입 없음)를 훅 분리로 고쳐, `7f4bdc4`·`87b1b84`
+  포함 5커밋을 `main`에 푸시했다.
 
 ---
 
