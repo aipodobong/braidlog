@@ -18,6 +18,7 @@ import { useDraftText } from "../lib/draft-store";
 import type { EditorKind } from "../lib/editor";
 import { MarkdownView } from "../lib/markdown";
 import { MarkdownToolbar, type ToolbarAction } from "../lib/markdown-toolbar";
+import { DraftImageStrip } from "./ImageStrip";
 
 export interface NoteComposerProps {
   t: ReturnType<typeof createTranslator>;
@@ -205,6 +206,7 @@ export function NoteComposer({
                 content={draft}
                 onWikiClick={handleWikiClick}
                 onImageClick={(src, alt) => setLightbox({ src, alt })}
+                codeLabels={{ copy: t("code.copy"), copied: t("code.copied"), failed: t("code.copyFailed") }}
               />
             ) : (
               <span className="text-xs" style={{ color: "var(--muted)" }}>
@@ -212,6 +214,14 @@ export function NoteComposer({
               </span>
             )}
           </div>
+        )}
+        {composerTab === "write" && (
+          <DraftImageStrip
+            t={t}
+            kind="draft"
+            onImageClick={(src, alt) => setLightbox({ src, alt })}
+            className="mt-1.5"
+          />
         )}
         <div className="mt-1.5 flex flex-nowrap items-center justify-between gap-2 sm:mt-2">
           <div className="min-w-0 flex-1">

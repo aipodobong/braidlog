@@ -321,6 +321,7 @@ export function CommentsSection({
                               allowInlineDataImages
                               onImageClick={(src, alt) => setLightbox({ src, alt })}
                               externalImageLabel={t("comments.loadImage")}
+                              codeLabels={{ copy: t("code.copy"), copied: t("code.copied"), failed: t("code.copyFailed") }}
                             />
                           </div>
                         )}

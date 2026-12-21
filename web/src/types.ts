@@ -83,6 +83,17 @@ export type MarkdownWarning = {
   detail?: Record<string, string | number>;
 };
 
+/**
+ * An image pasted or dropped on the read view (not the editor) while it is still compressing or
+ * uploading: the local preview URL shown at the end of the note until the save lands.
+ */
+export interface ReadUploadPreview {
+  id: string;
+  noteId: string;
+  url: string;
+  name: string;
+}
+
 export type Role = "read" | "write" | "admin";
 
 export interface TokenRow {

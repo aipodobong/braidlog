@@ -30,8 +30,17 @@ import type { EditorKind } from "../lib/editor";
 import { MarkdownView } from "../lib/markdown";
 import { MarkdownToolbar, type ToolbarAction } from "../lib/markdown-toolbar";
 import { yieldToMain } from "../lib/schedule";
-import type { CommentRow, MarkdownWarning, MemoDetail, ViewScope } from "../types";
+import {
+  dragCarriesImages,
+  htmlHasImage,
+  imageFilesFromDataTransfer,
+  imageUrlsFromUriList,
+  isEditableTarget,
+  isImageFile,
+} from "../lib/draft-images";
+import type { CommentRow, MarkdownWarning, MemoDetail, ReadUploadPreview, ViewScope } from "../types";
 import { CommentsSection } from "./CommentsSection";
+import { DraftImageStrip } from "./ImageStrip";
 
 /** Labels for the sandboxed HTML preview, shared by every markdown surface in this screen. */
 const HTML_LABELS = (t: ReturnType<typeof createTranslator>) => ({
@@ -40,6 +49,13 @@ const HTML_LABELS = (t: ReturnType<typeof createTranslator>) => ({
   copied: t("html.copied"),
   preview: t("html.preview"),
   source: t("html.source"),
+});
+
+/** Labels for the fenced code blocks' one-press copy button, shared by every body surface. */
+const CODE_LABELS = (t: ReturnType<typeof createTranslator>) => ({
+  copy: t("code.copy"),
+  copied: t("code.copied"),
+  failed: t("code.copyFailed"),
 });
 
 /** The diagram fallbacks every body surface shares: svg, d2, and the d2 engine's loading note. */
@@ -117,6 +133,10 @@ export interface NoteDetailProps {
   reloadLatestEdit: () => void;
   handleEditorPaste: (kind: EditorKind, event: ReactClipboardEvent<HTMLTextAreaElement>) => void;
   handleEditorDrop: (kind: EditorKind, event: ReactDragEvent<HTMLTextAreaElement>) => void;
+  /** Pictures pasted/dropped on the read view while they upload (local previews). */
+  readUploadPreviews?: ReadUploadPreview[];
+  /** Read-view paste/drop: upload the pictures and append them to this note (no edit mode needed). */
+  onReadImageInput?: (input: { files?: File[]; html?: string; uriList?: string }) => void;
   runToolbarAction: (kind: EditorKind, action: ToolbarAction) => void;
   pickEditorFile: (kind: EditorKind) => void;
   showToast: (message: string) => void;
@@ -254,6 +274,7 @@ function EditBody({
             onImageClick={(src, alt) => setLightbox({ src, alt })}
             externalImageLabel={t("image.loadExternal")}
             htmlLabels={HTML_LABELS(t)}
+            codeLabels={CODE_LABELS(t)}
             {...DIAGRAM_LABELS(t)}
             {...TABLE_LABELS(t)}
           />
@@ -267,22 +288,31 @@ function EditBody({
   }
 
   return (
-    <textarea
-      ref={editRef}
-      rows={editorFull ? 24 : 4}
-      value={draft}
-      onChange={(e) => setDraft(e.target.value)}
-      onPaste={(e) => onPaste("edit", e)}
-      onDrop={(e) => onDrop("edit", e)}
-      className={`w-full rounded-xl border p-3 font-mono text-[13px] leading-relaxed outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)] ${
-        editorFull ? "min-h-0 flex-1 resize-none overflow-y-auto" : "resize-none overflow-hidden"
-      }`}
-      style={{
-        backgroundColor: "var(--bg)",
-        borderColor: "var(--border)",
-        ...(editorFull ? {} : { minHeight: 140 }),
-      }}
-    />
+    <>
+      <textarea
+        ref={editRef}
+        rows={editorFull ? 24 : 4}
+        value={draft}
+        onChange={(e) => setDraft(e.target.value)}
+        onPaste={(e) => onPaste("edit", e)}
+        onDrop={(e) => onDrop("edit", e)}
+        className={`w-full rounded-xl border p-3 font-mono text-[13px] leading-relaxed outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)] ${
+          editorFull ? "min-h-0 flex-1 resize-none overflow-y-auto" : "resize-none overflow-hidden"
+        }`}
+        style={{
+          backgroundColor: "var(--bg)",
+          borderColor: "var(--border)",
+          ...(editorFull ? {} : { minHeight: 140 }),
+        }}
+      />
+      {/* Pictures in the draft, the moment they arrive — no save or preview tab needed. */}
+      <DraftImageStrip
+        t={t}
+        kind="edit"
+        onImageClick={(src, alt) => setLightbox({ src, alt })}
+        className="mt-1"
+      />
+    </>
   );
 }
 
@@ -366,6 +396,8 @@ export function NoteDetail({
   reloadLatestEdit,
   handleEditorPaste,
   handleEditorDrop,
+  readUploadPreviews,
+  onReadImageInput,
   runToolbarAction,
   pickEditorFile,
   showToast,
@@ -411,6 +443,12 @@ export function NoteDetail({
   // and `SaveButton` subscribe to `lib/draft-store` themselves. A keystroke used to re-render this
   // whole pane — header icons, toolbar, comments — for every character.
   const [insightExpanded, setInsightExpanded] = useState(true);
+  // Read-view drop: true while a picture/file drag is over the note (draws the drop highlight).
+  const [dropHot, setDropHot] = useState(false);
+  const dragDepthRef = useRef(0);
+  const readInputRef = useRef(onReadImageInput);
+  readInputRef.current = onReadImageInput;
+  const readPreviews = (readUploadPreviews ?? []).filter((p) => p.noteId === detail.id);
   useEffect(() => {
     setInsightExpanded(true);
   }, [detail.id, insightUpdatedAt]);
@@ -452,12 +490,103 @@ export function NoteDetail({
   const bodyReady = bodyKey !== "" && (paintedBodyKey === bodyKey || paintBodyImmediately);
   // A read-only account (the demo, or a read token) sees the note and no write affordances.
   const writeLocked = demoMode || readOnly;
+  // Ctrl+V / drag-and-drop straight on the note body: only with a write credential, storage on,
+  // and while the real body is on screen and not being edited (the editor has its own handlers).
+  const canDirectImage =
+    !editing && !writeLocked && blobEnabled && !detailBodyPending && bodyReady && Boolean(onReadImageInput);
+
+  // Read-view Ctrl+V: a copied picture (no text field or dialog focused) attaches to this note.
+  useEffect(() => {
+    if (!canDirectImage) return;
+    const onPaste = (event: ClipboardEvent) => {
+      if (event.defaultPrevented || isEditableTarget(event.target)) return;
+      if (typeof document !== "undefined" && document.querySelector('[role="dialog"][aria-modal="true"]')) return;
+      const data = event.clipboardData;
+      if (!data) return;
+      const files = imageFilesFromDataTransfer(data) as unknown as File[];
+      const html = data.getData("text/html") ?? "";
+      if (files.length === 0 && !htmlHasImage(html)) return;
+      event.preventDefault();
+      readInputRef.current?.({ files, html });
+    };
+    window.addEventListener("paste", onPaste);
+    return () => window.removeEventListener("paste", onPaste);
+  }, [canDirectImage, detail.id]);
+
+  const paneDragTypes = (event: ReactDragEvent<HTMLDivElement>) => {
+    const types = event.dataTransfer?.types;
+    return dragCarriesImages(types ? Array.from(types) : null);
+  };
+  const paneDragIgnored = (event: ReactDragEvent<HTMLDivElement>) => {
+    if (isEditableTarget(event.target)) return true;
+    const target = event.target as Element | null;
+    return Boolean(target && typeof target.closest === "function" && target.closest("#comments"));
+  };
+  const onPaneDragEnter = (event: ReactDragEvent<HTMLDivElement>) => {
+    if (!canDirectImage || !paneDragTypes(event) || paneDragIgnored(event)) return;
+    dragDepthRef.current += 1;
+    if (!dropHot) setDropHot(true);
+  };
+  const onPaneDragOver = (event: ReactDragEvent<HTMLDivElement>) => {
+    if (!canDirectImage || !paneDragTypes(event) || paneDragIgnored(event)) return;
+    event.preventDefault();
+    try {
+      event.dataTransfer.dropEffect = "copy";
+    } catch {
+      // Some browsers refuse writes to the drop effect; the default copy is fine.
+    }
+    if (!dropHot) setDropHot(true);
+  };
+  const onPaneDragLeave = (event: ReactDragEvent<HTMLDivElement>) => {
+    if (!canDirectImage || !paneDragTypes(event)) return;
+    dragDepthRef.current = Math.max(0, dragDepthRef.current - 1);
+    if (dragDepthRef.current === 0) setDropHot(false);
+  };
+  const onPaneDrop = (event: ReactDragEvent<HTMLDivElement>) => {
+    dragDepthRef.current = 0;
+    setDropHot(false);
+    if (!canDirectImage || paneDragIgnored(event)) return;
+    const data = event.dataTransfer;
+    if (!data) return;
+    const files = Array.from(data.files ?? []);
+    const html = data.getData("text/html") ?? "";
+    const uriList = data.getData("text/uri-list") ?? "";
+    const hasImageFiles = files.some((file) => isImageFile(file));
+    const hasHtmlImage = htmlHasImage(html);
+    const uriImages = imageUrlsFromUriList(uriList);
+    if (!hasImageFiles && !hasHtmlImage && uriImages.length === 0) return;
+    event.preventDefault();
+    readInputRef.current?.({ files, html, uriList });
+  };
   return (
-            <div className="mx-auto flex max-w-5xl gap-0" ref={detailPaneRef} data-sn2="detail-pane">
+            <div className="mx-auto flex max-w-5xl gap-0" ref={detailPaneRef} data-sn2="detail-pane"
+              onDragEnter={onPaneDragEnter}
+              onDragOver={onPaneDragOver}
+              onDragLeave={onPaneDragLeave}
+              onDrop={onPaneDrop}
+            >
               <div
-                className="min-w-0 flex-1 rounded-2xl border p-4 sm:p-6"
+                className="relative min-w-0 flex-1 rounded-2xl border p-4 sm:p-6"
                 style={{ backgroundColor: "var(--surface)", borderColor: "var(--border)" }}
               >
+                {dropHot && canDirectImage && (
+                  <div
+                    data-sn2="read-drop-overlay"
+                    aria-hidden="true"
+                    className="pointer-events-none absolute inset-0 z-20 flex items-start justify-center rounded-2xl border-2 border-dashed p-4"
+                    style={{
+                      borderColor: "var(--accent)",
+                      backgroundColor: "color-mix(in srgb, var(--accent) 8%, transparent)",
+                    }}
+                  >
+                    <span
+                      className="rounded-full px-3 py-1 text-xs font-medium text-white shadow"
+                      style={{ backgroundColor: "var(--accent)" }}
+                    >
+                      {t("drop.addToNote")}
+                    </span>
+                  </div>
+                )}
                 <div
                   className="mb-4 flex flex-col gap-2 border-b pb-3 sm:flex-row sm:items-center sm:justify-between"
                   style={{ borderColor: "var(--border)" }}
@@ -719,6 +848,7 @@ export function NoteDetail({
                           onWikiClick={handleWikiClick}
                           externalImageLabel={t("image.loadExternal")}
                           htmlLabels={HTML_LABELS(t)}
+                          codeLabels={CODE_LABELS(t)}
                           {...DIAGRAM_LABELS(t)}
                           {...TABLE_LABELS(t)}
                         />
@@ -965,9 +1095,30 @@ export function NoteDetail({
                       externalImageLabel={t("image.loadExternal")}
                       mermaidErrorLabel={t("mermaid.error")}
                       htmlLabels={HTML_LABELS(t)}
+                      codeLabels={CODE_LABELS(t)}
                       {...DIAGRAM_LABELS(t)}
                       {...TABLE_LABELS(t)}
                     />
+                    {readPreviews.length > 0 && (
+                      <div
+                        data-sn2="read-upload-preview"
+                        aria-live="polite"
+                        className="mt-3 flex flex-wrap items-center gap-2"
+                      >
+                        {readPreviews.map((p) => (
+                          <div
+                            key={p.id}
+                            className="relative overflow-hidden rounded-lg border"
+                            style={{ borderColor: "var(--border)", backgroundColor: "var(--surface-2)" }}
+                          >
+                            <img src={p.url} alt={p.name} className="h-28 max-w-[240px] object-cover" />
+                            <span className="absolute bottom-1 left-1 rounded bg-black/65 px-1.5 py-0.5 text-[11px] text-white">
+                              {t("attach.uploading")}
+                            </span>
+                          </div>
+                        ))}
+                      </div>
+                    )}
                   </div>
                 )}
 
@@ -1120,6 +1271,7 @@ export function PublicNotePage({ token, t }: { token: string; t: ReturnType<type
               externalImageLabel={t("image.loadExternal")}
               mermaidErrorLabel={t("mermaid.error")}
               htmlLabels={HTML_LABELS(t)}
+              codeLabels={CODE_LABELS(t)}
               {...DIAGRAM_LABELS(t)}
               {...TABLE_LABELS(t)}
             />

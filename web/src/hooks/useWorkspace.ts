@@ -19,10 +19,20 @@ import {
   dropDataImages,
   escapeRegExp,
   imagePlaceholder,
+  proxyImageUrl,
   replacePendingToken,
   rewriteExternalImagesToProxy,
   supportsImageSrc,
 } from "../lib/clip/clip-core";
+import {
+  appendMarkdownImages,
+  htmlHasImage,
+  imageFilesFromDataTransfer,
+  imageNameFromUrl,
+  imageUrlsFromUriList,
+  isImageFile,
+} from "../lib/draft-images";
+import { clearPendingPreview, registerPendingPreview } from "../lib/pending-previews";
 import { runClipUploads } from "../lib/clip/upload-queue";
 import { commentContent, fitsCommentContent } from "../lib/comment-photos";
 import {
@@ -73,12 +83,19 @@ import type {
   MarkdownWarning,
   MemoDetail,
   MemoSummary,
+  ReadUploadPreview,
   Role,
   TokenRow,
   TrashRow,
   ViewScope,
 } from "../types";
 
+// Unique ids for images that are still uploading (`pending://<id>` placeholders and previews).
+let imageJobSeq = 0;
+function nextImageJobId(prefix: string): string {
+  imageJobSeq += 1;
+  return `${prefix}-${Date.now().toString(36)}-${imageJobSeq.toString(36)}`;
+}
 
 export function useWorkspace() {
   const [locale, setLocale] = useState<Locale>(() => (localStorage.getItem("sn2.locale") as Locale) || "ko");
@@ -200,6 +217,9 @@ export function useWorkspace() {
   const [editFolderBase, setEditFolderBase] = useState("");
   const [editorTab, setEditorTab] = useState<"write" | "preview">("write");
   const [uploading, setUploading] = useState(false);
+  // Pictures pasted or dropped on the read view while they compress/upload: the local previews
+  // painted at the end of the note until the save lands. Cleared per job when it settles.
+  const [readUploadPreviews, setReadUploadPreviews] = useState<ReadUploadPreview[]>([]);
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [detail, setDetail] = useState<MemoDetail | null>(null);
   const [detailLoading, setDetailLoading] = useState(false);
@@ -219,6 +239,15 @@ export function useWorkspace() {
   const [dragging, setDragging] = useState(false);
   const swipeRef = useRef<{ x: number; y: number; active: boolean | null }>({ x: 0, y: 0, active: null });
   const detailReqRef = useRef(0);
+  // The note currently painted (kept readable from async read-view uploads).
+  const detailNowRef = useRef<MemoDetail | null>(null);
+  useEffect(() => {
+    detailNowRef.current = detail;
+  }, [detail]);
+  // Read-view image save queue: one paste/drop at a time, so the second image never races the
+  // version the first one just wrote. Each task reads the latest cached detail at its turn.
+  const readUploadChainRef = useRef<Promise<void>>(Promise.resolve());
+  const readPreviewUrlsRef = useRef<Map<string, string>>(new Map());
   const lastDetailFetchRef = useRef<{ id: string; at: number } | null>(null);
   // Which `/query` answer owns the list. A filter, a search or a scope change issues a new
   // request; the older one may still be on the wire, and its rows must not overwrite the newer
@@ -2554,63 +2583,24 @@ export function useWorkspace() {
   };
 
   // --- Image paste / drop with client-side WebP compression -----------------------------
-  const uploadImageFile = async (kind: EditorKind, file: File): Promise<boolean> => {
-    if (demoMode) {
-      showToast(t("attach.disabledDemo"));
-      return false;
-    }
-    if (!blobEnabled) {
-      showToast(t("attach.unavailable"));
-      return false;
-    }
-    setUploading(true);
-    try {
-      const result = await compressImage(file, { keepOriginal });
-      const upload = new File([result.blob], result.name || file.name, { type: result.type || file.type });
-      const form = new FormData();
-      form.set("file", upload);
-      const res = await fetch("/api/v1/files", {
-        method: "POST",
-        headers: token ? { Authorization: `Bearer ${token}` } : {},
-        body: form,
-      });
-      if (!res.ok) throw new Error(await res.text());
-      const uploaded = (await res.json()) as { url: string; content_type: string };
-      const safeName = (result.name || file.name).replace(/[[\]]/g, "");
-      const markdown = /^image\//.test(uploaded.content_type)
-        ? `![${safeName}](${uploaded.url})`
-        : `[${safeName}](${uploaded.url})`;
-      const value = editorValue(kind);
-      const el = editorEl(kind);
-      const start = el?.selectionStart ?? value.length;
-      const end = el?.selectionEnd ?? value.length;
-      applyEditorResult(kind, insertText(value, start, end, markdown));
-      if (result.compressed) {
-        showToast(
-          `${t("img.compressed")} · ${formatBytes(result.originalBytes)} → ${formatBytes(result.bytes)} WebP`,
-        );
-      } else {
-        showToast(t("attach.done"));
-      }
-      return true;
-    } catch {
-      showToast(t("attach.failed"));
-      return false;
-    } finally {
-      setUploading(false);
-    }
-  };
-
-  // --- Rich clipboard: a web page or document paste becomes Markdown, not a wall of HTML ---
-  const uploadClipBlob = async (blob: Blob, filename: string): Promise<{ url: string; content_type: string }> => {
-    // A clipped image gets the same resize + WebP pass as a dropped or pasted photo.
+  // One upload helper for every path (editor paste/drop, clipped web pictures, read-view
+  // paste/drop): compress once, POST /api/v1/files once, and report whether the bytes shrank.
+  const uploadImageBlob = async (
+    blob: Blob,
+    filename: string,
+  ): Promise<{ url: string; content_type: string; compressed: boolean; originalBytes: number; bytes: number }> => {
     let uploadBlob: Blob = blob;
     let uploadName = filename;
+    let compressed = false;
+    const originalBytes = blob.size;
+    let bytes = blob.size;
     if ((blob.type || "").toLowerCase().startsWith("image/")) {
-      const compressed = await compressImage(new File([blob], filename, { type: blob.type || "image/png" }), { keepOriginal });
-      if (compressed.compressed) {
-        uploadBlob = compressed.blob;
-        uploadName = compressed.name || filename;
+      const result = await compressImage(new File([blob], filename, { type: blob.type || "image/png" }), { keepOriginal });
+      if (result.compressed) {
+        uploadBlob = result.blob;
+        uploadName = result.name || filename;
+        compressed = true;
+        bytes = result.bytes;
       }
     }
     const form = new FormData();
@@ -2621,7 +2611,91 @@ export function useWorkspace() {
       body: form,
     });
     if (!res.ok) throw new Error(await res.text());
-    return (await res.json()) as { url: string; content_type: string };
+    const uploaded = (await res.json()) as { url: string; content_type: string };
+    return { ...uploaded, compressed, originalBytes, bytes };
+  };
+
+  /**
+   * Drop a `pending://<jobId>` placeholder at the caret and register its local preview, so the
+   * strip under the textarea shows the picture in the same tick as the paste — before the WebP
+   * pass and the upload have even started.
+   */
+  const insertPendingEditorImage = (kind: EditorKind, file: File): string => {
+    const jobId = nextImageJobId("img");
+    try {
+      if (typeof URL !== "undefined" && typeof URL.createObjectURL === "function") {
+        registerPendingPreview(jobId, URL.createObjectURL(file));
+      }
+    } catch {
+      // No object URL (or a blocked one): the strip still shows an "업로드 중" tile.
+    }
+    const alt = (file.name || "image").replace(/[[\]]/g, "");
+    const value = editorValue(kind);
+    const el = editorEl(kind);
+    const start = el?.selectionStart ?? value.length;
+    const end = el?.selectionEnd ?? value.length;
+    applyEditorResult(kind, insertText(value, start, end, `![${alt}](pending://${jobId})`));
+    return jobId;
+  };
+
+  /** Swap one placeholder for its final Markdown without disturbing text typed meanwhile. */
+  const settleEditorPendingImage = (kind: EditorKind, jobId: string, replacement: string) => {
+    const current = editorValue(kind);
+    const next = replacePendingToken(current, jobId, replacement);
+    if (next === current) return;
+    const el = editorEl(kind);
+    const caret = el ? el.selectionStart : null;
+    const delta = next.length - current.length;
+    setDraftText(kind, next);
+    if (!el) return;
+    requestAnimationFrame(() => {
+      el.focus();
+      const pos = Math.max(0, Math.min(next.length, (caret ?? next.length) + delta));
+      el.setSelectionRange(pos, pos);
+    });
+  };
+
+  const uploadImageFile = async (kind: EditorKind, file: File): Promise<boolean> => {
+    if (demoMode) {
+      showToast(t("attach.disabledDemo"));
+      return false;
+    }
+    if (!blobEnabled) {
+      showToast(t("attach.unavailable"));
+      return false;
+    }
+    setUploading(true);
+    const jobId = insertPendingEditorImage(kind, file);
+    const safeName = (file.name || "image").replace(/[[\]]/g, "");
+    try {
+      const result = await uploadImageBlob(file, file.name || "image.png");
+      const markdown = /^image\//.test(result.content_type)
+        ? `![${safeName}](${result.url})`
+        : `[${safeName}](${result.url})`;
+      settleEditorPendingImage(kind, jobId, markdown);
+      if (result.compressed) {
+        showToast(
+          `${t("img.compressed")} · ${formatBytes(result.originalBytes)} → ${formatBytes(result.bytes)} WebP`,
+        );
+      } else {
+        showToast(t("attach.done"));
+      }
+      return true;
+    } catch {
+      // A failed upload leaves readable text (the alt/name) rather than a dead pending:// link.
+      settleEditorPendingImage(kind, jobId, safeName || "image");
+      showToast(t("attach.failed"));
+      return false;
+    } finally {
+      clearPendingPreview(jobId);
+      setUploading(false);
+    }
+  };
+
+  // --- Rich clipboard: a web page or document paste becomes Markdown, not a wall of HTML ---
+  const uploadClipBlob = async (blob: Blob, filename: string): Promise<{ url: string; content_type: string }> => {
+    const uploaded = await uploadImageBlob(blob, filename);
+    return { url: uploaded.url, content_type: uploaded.content_type };
   };
 
   const insertRichClip = async (kind: EditorKind, html: string, plain: string): Promise<void> => {
@@ -2648,8 +2722,11 @@ export function useWorkspace() {
         if (!supportsImageSrc(src) || jobs.length >= 20) continue;
         const altPattern = new RegExp(`!\\[([^\\]\\n]*)\\]\\(${escapeRegExp(src)}\\)`);
         const alt = altPattern.exec(markdown)?.[1] ?? "";
-        const jobId = `clip-${Date.now().toString(36)}-${jobs.length}`;
+        const jobId = nextImageJobId("clip");
         markdown = markdown.replace(altPattern, () => imagePlaceholder(jobId, alt, jobs.length + 1, converted.imageSources.length));
+        // The strip under the editor shows the clipped picture through the same-origin proxy
+        // while the bytes are fetched and re-uploaded.
+        registerPendingPreview(jobId, /^data:/i.test(src) ? src : proxyImageUrl(src));
         jobs.push({ jobId, src, alt });
       }
 
@@ -2666,6 +2743,7 @@ export function useWorkspace() {
       for (const job of jobs) {
         // A failed upload keeps readable text (the alt) rather than a dead pending:// link.
         next = replacePendingToken(next, job.jobId, replacements.get(job.jobId) ?? job.alt);
+        clearPendingPreview(job.jobId);
       }
       applyEditorResult(kind, { text: next, selStart: next.length, selEnd: next.length });
       showToast(failed > 0 ? t("attach.failed") : t("attach.done"));
@@ -2679,11 +2757,18 @@ export function useWorkspace() {
     const data = event.clipboardData;
     const html = data?.getData("text/html") ?? "";
     const plain = data?.getData("text/plain") ?? "";
-    const imageFiles = Array.from(data?.files ?? []).filter((file) => file.type.startsWith("image/"));
-    if (!html.trim() && imageFiles.length === 0) return;
+    const uriList = data?.getData("text/uri-list") ?? "";
+    // `items` holds a copied screenshot in some browsers, `files` in others: read both.
+    const imageFiles = imageFilesFromDataTransfer(data) as unknown as File[];
+    const uriImages = !html.trim() && imageFiles.length === 0 ? imageUrlsFromUriList(uriList) : [];
+    if (!html.trim() && imageFiles.length === 0 && uriImages.length === 0) return;
     event.preventDefault();
     if (html.trim()) {
       await insertRichClip(kind, html, plain);
+      return;
+    }
+    if (uriImages.length > 0) {
+      await insertRichClip(kind, uriImages.map((src) => `<img src="${src}">`).join(""), plain);
       return;
     }
     for (const file of imageFiles) await uploadImageFile(kind, file);
@@ -2693,10 +2778,13 @@ export function useWorkspace() {
     const data = event.dataTransfer;
     const html = data?.getData("text/html") ?? "";
     const plain = data?.getData("text/plain") ?? "";
+    const uriList = data?.getData("text/uri-list") ?? "";
     const files = Array.from(data?.files ?? []);
     const htmlFiles = files.filter((file) => file.type === "text/html" || /\.(html?|xhtml)$/i.test(file.name));
-    const imageFiles = files.filter((file) => file.type.startsWith("image/"));
-    if (htmlFiles.length === 0 && !html.trim() && imageFiles.length === 0) return;
+    const imageFiles = files.filter((file) => isImageFile(file));
+    // A drag from another web page that carries only a URL list (no HTML, no file) still lands.
+    const uriImages = htmlFiles.length === 0 && !html.trim() && imageFiles.length === 0 ? imageUrlsFromUriList(uriList) : [];
+    if (htmlFiles.length === 0 && !html.trim() && imageFiles.length === 0 && uriImages.length === 0) return;
     event.preventDefault();
     if (htmlFiles.length > 0) {
       for (const file of htmlFiles) {
@@ -2726,7 +2814,273 @@ export function useWorkspace() {
       await insertRichClip(kind, html, plain);
       return;
     }
+    if (uriImages.length > 0) {
+      await insertRichClip(kind, uriImages.map((src) => `<img src="${src}">`).join(""), plain);
+      return;
+    }
     for (const file of imageFiles) await uploadImageFile(kind, file);
+  };
+
+  // --- Read view: paste / drop an image straight onto the note (no edit mode needed) -------
+  /** Forget the previews for these jobs and release whatever object URLs they held. */
+  const clearReadPreviews = (ids: string[]) => {
+    if (ids.length === 0) return;
+    for (const id of ids) {
+      const url = readPreviewUrlsRef.current.get(id);
+      if (url === undefined) continue;
+      readPreviewUrlsRef.current.delete(id);
+      if (url.startsWith("blob:")) {
+        try {
+          if (typeof URL !== "undefined" && typeof URL.revokeObjectURL === "function") URL.revokeObjectURL(url);
+        } catch {
+          // Nothing to release.
+        }
+      }
+    }
+    const idSet = new Set(ids);
+    setReadUploadPreviews((prev) => {
+      const next = prev.filter((p) => !idSet.has(p.id));
+      return next.length === prev.length ? prev : next;
+    });
+  };
+
+  /**
+   * Append uploaded image Markdown to a note and save it with the existing PUT endpoint
+   * (`expected_version` optimistic lock). A 409 re-reads the note once and re-appends, so a
+   * paste that raced another writer still lands instead of being dropped.
+   */
+  const appendImagesToNote = async (
+    noteId: string,
+    blocks: string[],
+  ): Promise<{ ok: boolean; message?: string }> => {
+    for (let attempt = 0; attempt < 2; attempt += 1) {
+      const live = cache.detailOf(noteId) ?? (detailNowRef.current?.id === noteId ? detailNowRef.current : null);
+      if (!live || typeof live.content_md !== "string") return { ok: false, message: t("attach.failed") };
+      const nextContent = appendMarkdownImages(live.content_md, blocks);
+      const res = await fetch(`/api/v1/pages/${encodeURIComponent(noteId)}`, {
+        method: "PUT",
+        headers: authHeaders(),
+        body: JSON.stringify({ expected_version: live.version, content_md: nextContent }),
+      });
+      if (res.ok) {
+        const saved = (await res.json().catch(() => ({}))) as {
+          version?: number;
+          title?: string;
+          folder?: string;
+          pinned?: boolean;
+          status?: string;
+          updated_at?: string;
+          warnings?: unknown;
+        };
+        rememberWarnings(noteId, saved.warnings);
+        const savedDetail: MemoDetail = {
+          ...live,
+          content_md: nextContent,
+          title: saved.title ?? live.title,
+          folder: saved.folder ?? live.folder,
+          version: typeof saved.version === "number" ? saved.version : live.version,
+          pinned: saved.pinned ?? live.pinned,
+          status: saved.status ?? live.status,
+          updated_at: saved.updated_at ?? new Date().toISOString(),
+        };
+        cache.setDetail(noteId, savedDetail);
+        if (openNoteIdRef.current === noteId) {
+          setDetail((cur) => (cur && cur.id === noteId ? { ...cur, ...savedDetail } : cur));
+        }
+        forgetBootFeed();
+        void loadList(searchTermRef.current);
+        return { ok: true };
+      }
+      if (res.status === 409) {
+        const fresh = await fetch(`/api/v1/pages/${encodeURIComponent(noteId)}`, { headers: authHeaders() });
+        if (!fresh.ok) {
+          return {
+            ok: false,
+            message: fresh.status === 404 ? t("error.noteNotFound") : t("attach.failed"),
+          };
+        }
+        const latest = (await fresh.json()) as MemoDetail;
+        cache.setDetail(noteId, latest);
+        if (openNoteIdRef.current === noteId) {
+          setDetail((cur) => (cur && cur.id === noteId ? latest : cur));
+        }
+        continue;
+      }
+      if (res.status === 404) return { ok: false, message: t("error.noteNotFound") };
+      return { ok: false, message: statusMessage(res.status) };
+    }
+    return { ok: false, message: t("note.editConflict") };
+  };
+
+  /**
+   * Read-view paste or drop: upload the pictures, append them to the note body and save — the
+   * picture is on screen from the first tick (a local preview at the end of the note) while the
+   * WebP pass and the upload run; the saved Markdown replaces it in the same place.
+   */
+  const handleReadImageInput = async (
+    input: { files?: File[]; html?: string; uriList?: string },
+    noteId?: string,
+  ): Promise<void> => {
+    const targetId = noteId ?? openNoteIdRef.current;
+    if (!targetId) return;
+    if (demoMode) {
+      showToast(t("attach.disabledDemo"));
+      return;
+    }
+    if (myRole === "read") {
+      showToast(t("note.editDemoNote"));
+      return;
+    }
+    if (!blobEnabled) {
+      showToast(t("attach.unavailable"));
+      return;
+    }
+    const note = cache.detailOf(targetId) ?? (detailNowRef.current?.id === targetId ? detailNowRef.current : null);
+    if (!note || typeof note.content_md !== "string") return;
+
+    type ReadJob =
+      | { id: string; kind: "file"; file: File }
+      | { id: string; kind: "remote"; src: string; name: string };
+    const jobs: ReadJob[] = [];
+    for (const file of input.files ?? []) {
+      if (!isImageFile(file)) continue;
+      if (jobs.length >= 20) break;
+      jobs.push({ id: nextImageJobId("read"), kind: "file", file });
+    }
+    if (jobs.length === 0) {
+      const html = (input.html ?? "").trim();
+      const sources: string[] = [];
+      if (html && htmlHasImage(html)) {
+        try {
+          const converted = await convertHtmlToMarkdown(html);
+          for (const src of converted.imageSources) {
+            if (src && supportsImageSrc(src) && !sources.includes(src)) sources.push(src);
+          }
+        } catch {
+          // An unreadable HTML payload simply falls through to the URL list (if any).
+        }
+      }
+      if (sources.length === 0) {
+        for (const src of imageUrlsFromUriList(input.uriList ?? "")) {
+          if (!sources.includes(src)) sources.push(src);
+        }
+      }
+      for (const src of sources.slice(0, 20)) {
+        jobs.push({ id: nextImageJobId("read"), kind: "remote", src, name: imageNameFromUrl(src) });
+      }
+    }
+    if (jobs.length === 0) return;
+
+    // Immediate previews: local object URLs for files, the same-origin proxy for web images.
+    const previews: ReadUploadPreview[] = [];
+    for (const job of jobs) {
+      let url = "";
+      if (job.kind === "file") {
+        try {
+          if (typeof URL !== "undefined" && typeof URL.createObjectURL === "function") {
+            url = URL.createObjectURL(job.file);
+          }
+        } catch {
+          url = "";
+        }
+      } else {
+        url = /^data:/i.test(job.src) ? job.src : proxyImageUrl(job.src);
+      }
+      if (!url) continue;
+      readPreviewUrlsRef.current.set(job.id, url);
+      previews.push({
+        id: job.id,
+        noteId: targetId,
+        url,
+        name: job.kind === "file" ? job.file.name || "image" : job.name,
+      });
+    }
+    if (previews.length > 0) setReadUploadPreviews((prev) => [...prev, ...previews]);
+    const jobIds = jobs.map((job) => job.id);
+
+    const task = async (): Promise<void> => {
+      try {
+        const uploadedFiles = new Map<string, string>();
+        const uploadedRemote = new Map<string, string>();
+        let failed = 0;
+        let compressedCount = 0;
+        let originalBytes = 0;
+        let bytes = 0;
+        for (const job of jobs) {
+          if (job.kind !== "file") continue;
+          try {
+            const result = await uploadImageBlob(job.file, job.file.name || "image.png");
+            const safeName = (job.file.name || "image").replace(/[[\]]/g, "");
+            uploadedFiles.set(
+              job.id,
+              /^image\//.test(result.content_type) ? `![${safeName}](${result.url})` : `[${safeName}](${result.url})`,
+            );
+            if (result.compressed) {
+              compressedCount += 1;
+              originalBytes += result.originalBytes;
+              bytes += result.bytes;
+            }
+          } catch {
+            failed += 1;
+          }
+        }
+        const remoteJobs = jobs.filter((job): job is Extract<ReadJob, { kind: "remote" }> => job.kind === "remote");
+        if (remoteJobs.length > 0) {
+          const { replacements, failed: remoteFailed } = await runClipUploads(
+            remoteJobs.map((job) => ({ jobId: job.id, src: job.src, alt: job.name })),
+            {
+              upload: async (blob, filename) => {
+                const result = await uploadImageBlob(blob, filename);
+                if (result.compressed) {
+                  compressedCount += 1;
+                  originalBytes += result.originalBytes;
+                  bytes += result.bytes;
+                }
+                return { url: result.url, content_type: result.content_type };
+              },
+            },
+          );
+          failed += remoteFailed;
+          for (const job of remoteJobs) {
+            const markdown = replacements.get(job.id);
+            if (markdown) uploadedRemote.set(job.id, markdown);
+          }
+        }
+        // Keep paste/drop order; a remote target that was not an image is not added as one.
+        const blocks: string[] = [];
+        for (const job of jobs) {
+          const block = job.kind === "file" ? uploadedFiles.get(job.id) : uploadedRemote.get(job.id);
+          if (!block) continue;
+          if (job.kind === "remote" && !block.startsWith("![")) {
+            failed += 1;
+            continue;
+          }
+          blocks.push(block);
+        }
+        if (blocks.length === 0) {
+          showToast(t("attach.failed"));
+          return;
+        }
+        const saved = await appendImagesToNote(targetId, blocks);
+        if (!saved.ok) {
+          showToast(saved.message ?? t("attach.failed"));
+          return;
+        }
+        if (failed > 0) {
+          showToast(t("attach.partial").replace("{n}", String(failed)));
+        } else if (compressedCount > 0) {
+          showToast(`${t("img.compressed")} · ${formatBytes(originalBytes)} → ${formatBytes(bytes)} WebP`);
+        } else {
+          showToast(t("attach.done"));
+        }
+      } catch {
+        showToast(t("attach.failed"));
+      } finally {
+        clearReadPreviews(jobIds);
+      }
+    };
+    // One upload/save at a time, so a second paste reads the version the first one just wrote.
+    readUploadChainRef.current = readUploadChainRef.current.then(task, task);
   };
 
   const handleCreate = async () => {
@@ -3210,7 +3564,7 @@ export function useWorkspace() {
     actorFilter, setActorFilter, activityRows, activityLoading, activityError, lightbox, setLightbox, docPreview,
     setDocPreview, viewerTestRoute, openViewerTest, historyDiff, setHistoryDiff, inviteExpiry, setInviteExpiry, keepOriginal,
     setKeepOriginal, composerFolder, setComposerFolder, composerTab, setComposerTab, editFolder, setEditFolder,
-    setEditFolderBase, editorTab, setEditorTab, uploading, selectedId, detail, detailLoading, detailError,
+    setEditFolderBase, editorTab, setEditorTab, uploading, readUploadPreviews, handleReadImageInput, selectedId, detail, detailLoading, detailError,
     submitting, demoMode, blobEnabled, drawerOpen, setDrawerOpen, dragX, setDragX, dragging, setDragging,
     noteWarnings, dismissWarnings,
     swipeRef, prefetchDetail, detailBodyPending, detailPreview, detailContentRef, commentsFadeRef, outlineWidth,

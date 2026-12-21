@@ -134,7 +134,7 @@ export function App() {
     actorFilter, setActorFilter, activityRows, activityLoading, activityError, lightbox, setLightbox, docPreview,
     setDocPreview, viewerTestRoute, openViewerTest, historyDiff, setHistoryDiff, inviteExpiry, setInviteExpiry, keepOriginal,
     setKeepOriginal, composerFolder, setComposerFolder, composerTab, setComposerTab, editFolder, setEditFolder,
-    setEditFolderBase, editorTab, setEditorTab, uploading, selectedId, detail, detailLoading, detailError,
+    setEditFolderBase, editorTab, setEditorTab, uploading, readUploadPreviews, handleReadImageInput, selectedId, detail, detailLoading, detailError,
     submitting, demoMode, blobEnabled, drawerOpen, setDrawerOpen, dragX, setDragX, dragging, setDragging,
     noteWarnings, dismissWarnings,
     swipeRef, prefetchDetail, detailBodyPending, detailPreview, detailContentRef, commentsFadeRef, outlineWidth,
@@ -806,6 +806,8 @@ export function App() {
                 reloadLatestEdit={reloadLatestEdit}
                 handleEditorPaste={handleEditorPaste}
                 handleEditorDrop={handleEditorDrop}
+                readUploadPreviews={readUploadPreviews}
+                onReadImageInput={(input) => void handleReadImageInput(input, detail.id)}
                 runToolbarAction={runToolbarAction}
                 pickEditorFile={pickEditorFile}
                 showToast={showToast}

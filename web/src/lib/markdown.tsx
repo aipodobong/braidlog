@@ -1,5 +1,6 @@
-import { Suspense, lazy, useMemo, useState } from "react";
+import { Suspense, lazy, useEffect, useMemo, useRef, useState } from "react";
 import type { CSSProperties, ReactNode } from "react";
+import { Check, Copy } from "lucide-react";
 import { isTableDelimiterRow, parseInlineLink, splitTableRow } from "./markdown-inline";
 import { isSafeUrl as isSafeMarkdownUrl } from "./safe-url";
 import { proxiedImageSrc } from "./image-src";
@@ -375,6 +376,88 @@ function renderInline(
   return parts;
 }
 
+function copyWithExecCommand(text: string): boolean {
+  try {
+    if (typeof document === "undefined" || typeof document.execCommand !== "function") return false;
+    const area = document.createElement("textarea");
+    area.value = text;
+    area.setAttribute("readonly", "");
+    area.style.position = "fixed";
+    area.style.top = "-1000px";
+    area.style.opacity = "0";
+    document.body.appendChild(area);
+    area.select();
+    const ok = document.execCommand("copy");
+    document.body.removeChild(area);
+    return ok;
+  } catch {
+    return false;
+  }
+}
+
+/** Clipboard API first; the legacy selection copy is the fallback for a plain-HTTP page. */
+async function writeClipboardText(text: string): Promise<boolean> {
+  try {
+    if (typeof navigator !== "undefined" && navigator.clipboard && typeof navigator.clipboard.writeText === "function") {
+      await navigator.clipboard.writeText(text);
+      return true;
+    }
+  } catch {
+    // Permission denied or an insecure context: try the selection-based copy.
+  }
+  return copyWithExecCommand(text);
+}
+
+/** A fenced code block with a one-press copy button in its top-right corner. */
+function CodeBlock({
+  code,
+  copyLabel,
+  copiedLabel,
+  failedLabel,
+}: {
+  code: string;
+  copyLabel: string;
+  copiedLabel: string;
+  failedLabel: string;
+}) {
+  const [status, setStatus] = useState<"idle" | "copied" | "failed">("idle");
+  const timerRef = useRef<number | null>(null);
+  useEffect(
+    () => () => {
+      if (timerRef.current !== null) window.clearTimeout(timerRef.current);
+    },
+    [],
+  );
+  const copy = async () => {
+    const ok = await writeClipboardText(code);
+    setStatus(ok ? "copied" : "failed");
+    if (timerRef.current !== null) window.clearTimeout(timerRef.current);
+    timerRef.current = window.setTimeout(() => setStatus("idle"), 1600);
+  };
+  const label = status === "copied" ? copiedLabel : status === "failed" ? failedLabel : copyLabel;
+  return (
+    <div className="relative my-1" data-sn2="code-block">
+      <button
+        type="button"
+        onClick={() => void copy()}
+        aria-label={label}
+        aria-live="polite"
+        className="stitch-btn absolute right-1.5 top-1.5 z-10 h-7 gap-1 px-2 text-[11px]"
+        style={{ backgroundColor: "var(--surface)", color: "var(--text)", border: "1px solid var(--border)" }}
+      >
+        {status === "copied" ? <Check className="size-3.5" aria-hidden="true" /> : <Copy className="size-3.5" aria-hidden="true" />}
+        {label}
+      </button>
+      <pre
+        className="stitch-font-mono overflow-x-auto rounded-lg border p-3 pr-20 text-[12px] leading-relaxed"
+        style={{ backgroundColor: "var(--surface-2)", borderColor: "var(--border)" }}
+      >
+        <code>{code}</code>
+      </pre>
+    </div>
+  );
+}
+
 export function MarkdownView({
   content,
   onWikiClick,
@@ -388,6 +471,7 @@ export function MarkdownView({
   d2ErrorLabel,
   d2LoadingLabel,
   htmlLabels,
+  codeLabels,
   allowInlineDataImages,
   compact,
   tableLabel,
@@ -417,6 +501,8 @@ export function MarkdownView({
   d2LoadingLabel?: string;
   /** Labels for the HTML draft preview (`Copy HTML`, `Preview`, …). */
   htmlLabels?: { label: string; copy: string; copied: string; preview: string; source: string };
+  /** Labels for the copy button on every fenced code block. */
+  codeLabels?: { copy: string; copied: string; failed?: string };
   /** Comments keep their photos inline as `data:` URIs; the note body never does. */
   allowInlineDataImages?: boolean;
   /** A discussion card reads at 13px with tighter blocks than a note body. */
@@ -593,13 +679,13 @@ export function MarkdownView({
               );
             }
             return (
-              <pre
+              <CodeBlock
                 key={i}
-                className="stitch-font-mono overflow-x-auto rounded-lg border p-3 text-[12px] leading-relaxed"
-                style={{ backgroundColor: "var(--surface-2)", borderColor: "var(--border)" }}
-              >
-                <code>{block.code}</code>
-              </pre>
+                code={block.code}
+                copyLabel={codeLabels?.copy ?? "Copy"}
+                copiedLabel={codeLabels?.copied ?? "Copied"}
+                failedLabel={codeLabels?.failed ?? "Copy failed"}
+              />
             );
           }
           case "table":

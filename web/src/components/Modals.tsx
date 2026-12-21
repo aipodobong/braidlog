@@ -1333,6 +1333,7 @@ export function Modals({
                       onWikiClick={handleWikiClick}
                       onImageClick={(src, alt) => setLightbox({ src, alt })}
                       externalImageLabel={t("image.loadExternal")}
+                      codeLabels={{ copy: t("code.copy"), copied: t("code.copied"), failed: t("code.copyFailed") }}
                     />
                   )}
                 </div>
