@@ -2,7 +2,7 @@
 // query, inbox ack counts, Korean actor aliases + MCP warnings, lean MCP comments, the auth
 // token cache, agent bootstrap, doc ETag/304, deterministic no-match search, L0 hyphen/backtick
 // preservation, trash paging, non-UI path 404s and the completed OpenAPI document.
-import { readFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createBraidlogApp } from "../src/app.js";
 import { NodeSqliteAdapter } from "../src/storage/sqlite-adapter.js";
@@ -500,12 +500,24 @@ describe("trash pagination + fields, non-UI paths, OpenAPI completion", () => {
     expect(method.status).toBe(405);
     expect(method.headers.get("allow")).toContain("GET");
 
+    const paths = ["/llms-full.txt", "/llm.txt", "/openapi.json", "/mcp", "/health"];
     const config = readFileSync(new URL("../wrangler.jsonc", import.meta.url), "utf8");
-    for (const path of ["/llms-full.txt", "/llm.txt", "/openapi.json", "/mcp", "/health"]) {
+    for (const path of paths) {
       expect(config).toContain(`"${path}"`);
     }
-    const staging = readFileSync(new URL("../wrangler.staging.jsonc", import.meta.url), "utf8");
-    expect(staging).toContain('"/llms-full.txt"');
+    // `wrangler.staging.jsonc` is a deployer's own file and is git-ignored, so CI only has the
+    // committed template. Check the template there, and the local file too when one exists.
+    const stagingExample = readFileSync(new URL("../wrangler.staging.example.jsonc", import.meta.url), "utf8");
+    for (const path of paths) {
+      expect(stagingExample).toContain(`"${path}"`);
+    }
+    const localStaging = new URL("../wrangler.staging.jsonc", import.meta.url);
+    if (existsSync(localStaging)) {
+      const staging = readFileSync(localStaging, "utf8");
+      for (const path of paths) {
+        expect(staging).toContain(`"${path}"`);
+      }
+    }
   });
 
   it("OpenAPI has operationId on every operation, securitySchemes, and the 9 missing paths + bootstrap", async () => {
