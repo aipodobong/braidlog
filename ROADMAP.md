@@ -799,6 +799,52 @@ folder/tags, share `.md` 200/304 + shell alternate link, then purged (200 → 40
 
 ---
 
+## 2026-12-21 — 붙여넣기·드래그 즉시 그림, 읽기 화면 직접 첨부, 코드블럭 복사 버튼
+
+사용자 요청 세 가지: **"그냥 붙여넣으면 바로 그림이 보였으면 하는데 수정누르기 전에도"** ·
+**"그림을 다른 웹이나 폴더에서 드래그해서 떨어뜨려도 바로 뜨게도 되?"** ·
+**"브레이드로그 안에 프롬프트 원문에 코드블럭처럼 복사버튼 넣을 수 있어?"**
+
+- **읽기 화면(`NoteDetail` non-edit) 직접 첨부.** `Ctrl+V`(클립보드 `files`/`items` 이미지, 또는
+  HTML `<img>`)와 드래그&드롭(이미지 파일, `text/html`의 `<img>`, `text/uri-list`)을 받는다.
+  쓰기 권한(`!demoMode && !readOnly && blobEnabled`)이 있고 본문이 그려진 뒤일 때만, 입력칸·댓글창·
+  `aria-modal` 대화상자에 포커스가 없을 때만 동작한다. 드래그 중에는 메모 카드에 점선 하이라이트와
+  `drop.addToNote` 안내를 띄운다(일반 텍스트 드래그는 `text/html`만 있어서 하이라이트하지 않음).
+  붙이면 그 즉시 본문 끝에 로컬 object URL(웹 그림은 동일 출처 프록시 URL) 미리보기를 "업로드 중"
+  배지와 함께 그리고, `compressImage`(원본 유지 옵션 존중) → `POST /api/v1/files` → 기존 저장 API
+  `PUT /api/v1/pages/:id`(`expected_version`, 409면 최신 본문을 다시 읽어 1회 재시도)로
+  `content_md` 끝에 `![name](/api/v1/files/…)`를 붙여 저장한다. 이미지가 연달아 오면 저장 큐가
+  순서대로 처리해 버전 경합을 피한다. 토스트는 첨부 완료 / 이미지 압축 완료 / 부분 실패.
+- **편집 모드·새 글 작성 즉시 미리보기.** `DraftImageStrip`이 textarea 바로 아래에서 초안의 이미지
+  참조(`![alt](src)`)를 썸네일로 그린다(클릭 시 라이트박스, 외부 `https://` 그림은 자동 로드 없이 칩).
+  붙여넣기·드롭과 같은 틱에 `pending://<jobId>` 자리표시자를 본문에 넣고 `pending-previews` 스토어에
+  로컬 object URL(원격 클립은 프록시 URL)을 등록해 "업로드 중" 타일을 먼저 보여 주고, 업로드가 끝나면
+  그 토큰만 최종 Markdown으로 치환한다. 실패하면 깨진 링크 대신 alt/파일명 텍스트를 남긴다.
+- **코드블럭 복사 버튼.** `MarkdownView`의 모든 펜스 코드블럭(`<pre>`) 우측 상단에 `복사`/`복사됨`
+  버튼(`code.copy`/`code.copied`/`code.copyFailed`). `navigator.clipboard.writeText` 우선,
+  거부·미지원이면 textarea 선택 + `document.execCommand("copy")` 폴백, 둘 다 실패하면 `복사 실패`.
+  mermaid/svg/d2/html 블록은 기존 렌더러 그대로. i18n 5개 언어에 `code.*`, `drop.addToNote`,
+  `image.preview`, `attach.partial` 추가.
+- **CSP 보완(`280cafc`).** 배포 CSP의 `connect-src`에 `data:`가 없어 웹에서 끌어온
+  `<img src="data:image/…">`가 `fetch(data:)`로 실패하던 것을 `dataUrlToBlob`(base64 로컬 디코드)으로
+  고쳐 읽기 화면·편집기 클립 양쪽에서 동작하게 했다.
+- **확인한 메모.** `9b5bc23a-1000-4b0a-b560-bbd54caa0375`(프롬프트 원문 가이드, v5)에는
+  ```` ```text ````·```` ```powershell ```` 펜스 18개 = 코드블럭 9개가 있고, 라이브 390×844에서
+  복사 버튼 9개가 렌더링되고 첫 버튼이 `복사` → `복사됨`으로 바뀌며 클립보드에 원문이 들어갔다.
+- **검증.** `npm test` **542/542**(40 파일; +32: `tests/draft-images.test.ts` 14,
+  `tests/qa-image-paste-strip.test.tsx` 17, `tests/clip-core.test.ts` +1), `npm run typecheck` 0,
+  web `tsc --noEmit` 0, web build(graph3d + app + viewer) green (4GB 샌드박스에서는 메인
+  `NODE_OPTIONS=--max-old-space-size=1536`·뷰어 `1024` 필요). 스테이징 배포
+  version `c96afef6-5776-4503-8a21-64b8a43acb49`, `/api/v1/health` → `build_sha 280cafc`,
+  `deployed_at 2026-12-21T09:50:51.141Z`, `blob_enabled true`; `/assets/index-AEq8iLwz.js` 200에
+  `draft-image-strip`·`code-block`, `NoteDetail-B8R-NHpw.js` 200에 `read-drop-overlay`·
+  `read-upload-preview` 확인. 실제 Chromium 390×844 라이브 검증 10/10: 코드블럭 복사+클립보드 값,
+  읽기 화면 Ctrl+V(`v2` 저장), 드래그 하이라이트+드롭(`v3` 저장, 파일 2개), 편집 모드 스트립 썸네일 3,
+  작성창 스트립 썸네일 1. 검증용 임시 메모는 hard delete로, 업로드한 테스트 파일은 `?force=true`로
+  정리(임시 메모 404 확인).
+
+---
+
 ## How to verify a phase
 
 ```bash
