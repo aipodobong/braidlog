@@ -874,6 +874,67 @@ AI 에이전트가 여러 번 검색하기 전에 `위키` 폴더의 고정 메�
 
 ---
 
+## 2026-12-22 — 우하단 RPG 부채꼴 FAB(새 글 · 음성 메모 · 사진·파일 · 빠른 검색)
+
+사용자 지시: "브레이드 로그 오른쪽 아래에 플로팅 버튼 + 누르면 음성메모,새글쓰기 등의 버튼이
+롤플레잉게임 메뉴 펼쳐지듯이 펼쳐지게 만들면 어때?" → "지금해봐 구성은 너가 추천한대로 하고..
+애니메이션은 조사해보고 적절하고 이쁜걸로 골라서 적용하고" (추가: Motion Primitives·React Bits·
+Animate UI·Uiverse·Aceternity UI·Magic UI 등 검증된 모션 패턴 참고, AI 티 없이 절제되게).
+
+- **선정한 모션 — rAF 댐프드 스프링 부채꼴 (4개, 쿼터아크).** 참고: Motion `react-radial-menu`,
+  Stealth UI Speed Dial(열림 스프링 520/38, 35ms 스태거, 라벨 40ms·8px 지연, 닫힘 역순 20ms·ease-in,
+  `+`→`×` 45°, 스크림 200/140ms), Capture Motion radial menu(경계 30–60ms 스태거, 닫힘은 열림의
+  절반·오버슈트 없음), Motion Primitives/Aceternity/Magic UI dock(스프링 물성감·복사 없이 transform/
+  opacity만). 최종 수치: 쿼터아크 268°→184°(위가 0번 새 글, 왼쪽 끝이 3번 빠른 검색), 반지름 128px,
+  버튼 44px·트리거 56px/px. 열림 스프링 stiffness 420·damping 28·mass 1(ζ≈0.68 → 약 5% 오버슈트 후 ~300ms 안착),
+  아이템 스태거 **38ms**(가까운 순), 라벨은 버튼보다 **40ms** 늦게 8px→0px, 스케일 0.8→1, opacity 0→1.
+  닫힘은 역순으로 **20ms** 스태거·**170ms easeInCubic**(오버슈트 없음), `+` 회전은 같은 스프링으로
+  0°→45°(닫힘 180ms easeInCubic), 스크림 `rgba(8,10,18,0.32)` 200ms easeOutCubic in / 140ms easeInQuad out,
+  햅틱 `navigator.vibrate?.(10)`. **`requestAnimationFrame`(JS) 기반**(`lib/fab-menu-core.ts`)이라
+  OS가 `prefers-reduced-motion: reduce`인 사용자 폰에서도 앱 모션 설정 `on`(기본)이면 전체 스프링이
+  재생된다(af64e3f 규약). `fade`(또는 `system`+reduce)는 이동·회전·스태거 없는 150ms(닫힘 120ms)
+  opacity 페이드. 프레임당 쓰기는 `transform`/`opacity`뿐(레이아웃 읽기 없음).
+- **모듈 분리.** `web/src/lib/fab-menu-core.ts`(순수: 스프링·이징·부채꼴 기하·라벨 충돌 보정
+  `fabLabelShiftY`·가시성 `fabVisible`·`appendToDraft`), `web/src/components/FabMenu.tsx`(rAF 엔진·
+  스크림·라벨 알약·키보드), `web/src/components/VoiceMemoModal.tsx` + `web/src/lib/voice-memo.ts`.
+  `App.tsx`는 4개 콜백과 `fabHidden`만 넘긴다(기존 훅·단축키·편집기 무변경). i18n 5개 언어 `fab.*`·`voice.*`.
+- **4개 버튼 실제 동작.**
+  1. **새 글** — 목록 맨 위 작성 카드로 스크롤, `write` 탭으로 전환하고 작성창 textarea에 포커스.
+  2. **음성 메모** — MediaRecorder(opus WebM→Safari MP4 순 후보)·최대 60초·미리듣기 있는 모달. 제목
+     `🎤 음성 메모 · 0:07 · 2026-12-22 23:32` + 링크 `[voice-memo-….webm](/api/v1/files/…)`를 만들어
+     작성창 초안에 추가(기존 텍스트 유지) → 목록 맨 위·포커스·토스트. 서버는 D1 폴백에서도 `audio/*`를
+     허용하고 `INLINE_MIME`/`MIME_BY_EXT`에 audio 타입을 추가해 GET이 inline 오디오로 재생되게 했다
+     (`files.ts`·`constants.ts`·`discovery.ts` 문서). Web Speech 대신 MediaRecorder를 고른 이유: Brave에서
+     Web Speech 인식은 신뢰할 수 없고(Android는 플랫폼 STT) 반면 MediaRecorder는 모든 앱 브라우저에서 동작.
+  3. **사진·파일** — 기존 첨부 흐름 `pickEditorFile("draft")` → `handleEditorFile`(압축→`POST /api/v1/files`
+     →캐럿 위치에 `insertBlockText`). 클릭 핸들러 안에서 동기 호출해 모바일 파일 선택기의 user activation 유지.
+  4. **빠른 검색** — 기존 검색 입력창(`toggleSearch`) 열고 포커스, 목록 맨 위로 스크롤.
+- **자동 숨김·닫힘.** 목록/홈(`feedVisible`)에서만 노출: 노트 열림(`selectedId`)·그래프·활동·통계·문서
+  뷰어 테스트·readOnly·전체화면 작성·드로어·모든 모달(공유/비번/초대/휴지통/히스토리/가져오기/삭제/
+  위키 미리보기/라이트박스/문서/알림/아바타/음성 메모)·테마/계정 드롭다운에서 숨김. 컴포넌트 내부에서
+  입력·textarea·contenteditable 포커스(`focusin/out`)와 `visualViewport` 높이 수축(>120px, ≤767px)을
+  감지해 키보드 상승 시에도 숨긴다. 바깥 탭=스크림 클릭, `ESC`(capture)는 포커스를 트리거로 돌려 닫음,
+  숨김 전환은 종료 애니메이션 없이 즉시 스냅. `safe-area-inset-bottom/right` 반영.
+- **라벨.** 각 원형 버튼 왼쪽 8px에 22px 높이 알약(12px medium, `--surface` 94% + `--border`). 쿼터아크
+  특성상 맨 위 `새 글` 라벨이 아래 `음성 메모` 원과 겹치던 문제를 `fabLabelShiftY()`로 -19.93px 올려
+  해결(나머지 0). 390px 뷰포트 안에 모두 들어가고 라벨-버튼 교차 0을 테스트로 고정.
+- **검증.** `npm test` **580/580**(43파일; 신규 31: `tests/fab-menu-core.test.ts` 16, `tests/voice-memo.test.ts` 8,
+  `tests/qa-fab-menu.test.tsx` 7, `tests/contract.test.ts` D1 폴백 audio 업로드/ inline 서빙 +1).
+  `tsc --noEmit` 루트·웹 0. 웹 빌드(그래프3D+앱+뷰어) green(`NODE_OPTIONS=--max-old-space-size=2600`).
+  스테이징 배포 version `4079efcd-4d11-4b30-b2bc-ceba765ef397`, `/api/v1/health` → `build_sha 2861645`,
+  `deployed_at 2026-12-22T14:29:16.357Z`. Playwright 390×844·`reducedMotion: reduce`·실브라우저
+  (`downloads/braidlog-fab-20261222/`): JS 에러 0·콘솔 에러 0. 접힘 트리거 (318,768) 56×56, 열림 4개 모두
+  128px 안착, 70ms 중간 프레임 거리 `[64.7, 24.5, 0, 0]`(스태거), rAF 표본 38프레임·최대 133.7px(오버슈트
+  5.7px≈4.5%) 후 128 수렴. 라벨 4개 모두 390px 내·겹침 0. ESC 닫힘+트리거 포커스, 스크림 닫힘, `새 글`
+  →textarea 포커스·scrollTop 0, `빠른 검색`→"메모 검색..." 입력 포커스, `사진·파일`→파일 선택기→
+  `![fab-test-390.png](/api/v1/files/…)` 초안 삽입(라이브 200 image/png 70B), `음성 메모`→가짜 마이크로
+  1초 녹음→오디오 미리듣기→초안 `🎤 음성 메모 · 0:01 · 2026-12-22 23:32`+링크(라이브 200 `audio/webm`
+  inline 17,796B WebM), 노트 열면 FAB 사라지고 뒤로 오면 복귀, 밝은 테마 열림 캡처도 확인. 검증 업로드
+  4건(테스트 png 2·webm 2)은 D1 `files`에서 정확히 삭제 후 404 확인.
+- **커밋.** feat `2861645`, chore(build) `4121170`, docs(roadmap) 이 커밋 — 푸시 후 CI는 아래 기록.
+
+---
+
 ## How to verify a phase
 
 ```bash
