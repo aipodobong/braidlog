@@ -1,58 +1,74 @@
 /**
- * Pure model for the bottom-right RPG radial FAB (speed-dial) on Braidlog.
+ * Pure model for the bottom-right hybrid speed-dial FAB on Braidlog.
  *
- * Kept free of React so the timing, the arc geometry and the visibility rule are unit-testable
- * from the contract suite (`tests/fab-menu-core.test.ts`).
+ * Kept free of React so the timing, the stacked-column geometry, the pulse ring and the
+ * visibility rule are unit-testable from the contract suite (`tests/fab-menu-core.test.ts`).
  *
- * Motion reference (researched 2026-12-22): the "Stealth UI speed dial" + "Capture Motion radial
- * menu" + Motion Primitives / Motion `react-radial-menu` patterns agree on the same shape:
- *  - open: a staggered spring, nearest item first, 35–45ms apart, ~5% overshoot then settle;
- *  - close: roughly half the open time, reverse order, ease-in, no overshoot;
- *  - the `+` rotates 45° into `×` on the same spring;
- *  - scrim fades in 200ms and out 140ms; labels trail their button by ~40ms from 8px.
+ * Layout (hybrid — the "jjambbong" speed dial): the four actions stack straight up in one
+ * vertical column above the `+` trigger, on the trigger's centre axis. Each row is a 44px
+ * circular icon with a dark-glass pill label to its left, so labels can never collide with a
+ * neighbouring button (the quarter-arc fan did). Rows are 60px centre-to-centre; the bottom row
+ * (빠른 검색) is nearest the trigger and the top row (새 글) is farthest.
  *
- * The user's phone has the OS "remove animations" setting on (`prefers-reduced-motion: reduce`),
- * so the motion is driven by `requestAnimationFrame` in JS (not CSS transitions gated by that
- * media query). The app's own motion setting (`sn2.motion`, cf. af64e3f) decides: `on` (default)
- * plays the full rAF spring even when the OS asks for reduced motion; `fade` or `system`+reduce
- * gets a short opacity-only crossfade with no travel, scale or rotation (`motionFadeOnly()`).
+ * Motion (JS `requestAnimationFrame`, NOT CSS transitions — the reader's phone keeps the OS
+ * "remove animations" flag on, so a CSS-only menu would snap open). The app's own `sn2.motion`
+ * setting still decides: `on` (default) plays the full motion even under OS reduced motion;
+ * `fade` / `system`+reduce gets a 150ms opacity-only crossfade, no travel, scale, rotation or
+ * pulse (`motionFadeOnly()`).
+ *
+ * Asymmetric feel, approved 2026-12-23:
+ *  - open (~240ms): one spring for every row (stiffness 360, damping 20, mass 1 → ζ≈0.53, a
+ *    springy pop of ~13% overshoot); rows leave nearest-first, 32ms apart; the icon scales
+ *    0.72 → 1.0 on the same spring; the label trails its row by 24ms, sliding in 6px from the
+ *    right while fading in; the `+` turns 0° → 135° on the same spring.
+ *  - close (~130ms per row, no wait): crisp ease-in, no overshoot, reverse order (top row
+ *    folds first, 18ms apart).
+ *  - scrim: rgba(10, 12, 24, 0.62) + backdrop blur 6px, 180ms in / 120ms out.
+ *  - pulse ring: one wave from the trigger on open — scale 0.85 → 1.45, opacity 0.6 → 0.
  */
 
 export const FAB_ITEM_COUNT = 4;
 
-/** Radius from the FAB centre to the item centres (px). 44px items + a comfortable touch gap. */
-export const FAB_RADIUS_PX = 128;
-
-/** The circular action button (px) and the small pill label sits this far left of it. */
+/** The circular action button (px), and the label pill geometry beside it. */
 export const FAB_ITEM_SIZE_PX = 44;
 export const FAB_LABEL_GAP_PX = 8;
-export const FAB_LABEL_HEIGHT_PX = 22;
+export const FAB_LABEL_HEIGHT_PX = 26;
 
-/**
- * A quarter-arc quarter fan in the bottom-right corner: screen angles (0° right, 90° down,
- * 180° left, 270° up). Item 0 sits straight above the FAB and the last one straight to its left,
- * reading clockwise from "new note" up top down to "search" on the left.
- */
-export const FAB_ARC_START_DEG = 268;
-export const FAB_ARC_END_DEG = 184;
+/** Centre-to-centre spacing of the stacked rows (px); row `i` sits `(count - i)` steps above. */
+export const FAB_ITEM_SPACING_PX = 60;
 
-/** Open: spacing between the items leaving, in ms (the 35–45ms sweet spot). */
-export const FAB_OPEN_STAGGER_MS = 38;
-/** Close: tighter reverse stagger, in ms (reverse order). */
-export const FAB_CLOSE_STAGGER_MS = 20;
-/** Labels trail their button by this many ms on open (from 8px to the side). */
-export const FAB_LABEL_DELAY_MS = 40;
+/** The `+` turns this many degrees into an × on the open spring. */
+export const FAB_ROTATE_DEG = 135;
 
-export const FAB_CLOSE_ITEM_MS = 170;
-export const FAB_CLOSE_PLUS_MS = 180;
-export const FAB_SCRIM_IN_MS = 200;
-export const FAB_SCRIM_OUT_MS = 140;
+/** The icon scales from this value up to 1 on the open spring. */
+export const FAB_ITEM_SCALE_FROM = 0.72;
+
+/** Open: spacing between rows leaving, nearest (bottom row) first, in ms. */
+export const FAB_OPEN_STAGGER_MS = 32;
+/** Close: tighter reverse stagger (top row first), in ms. */
+export const FAB_CLOSE_STAGGER_MS = 18;
+/** Labels trail their row by this many ms on open, sliding in from the right. */
+export const FAB_LABEL_DELAY_MS = 24;
+export const FAB_LABEL_SLIDE_PX = 6;
+
+export const FAB_CLOSE_ITEM_MS = 130;
+export const FAB_CLOSE_PLUS_MS = 130;
+export const FAB_SCRIM_IN_MS = 180;
+export const FAB_SCRIM_OUT_MS = 120;
+
+/** The dark blurred scrim behind the open menu — separates the dial from the list (RPG menu). */
+export const FAB_SCRIM_COLOR = "rgba(10, 12, 24, 0.62)";
+export const FAB_SCRIM_BLUR_PX = 6;
+
+/** One-shot pulse ring from the trigger on open: scale 0.85 → 1.45, opacity 0.6 → 0. */
+export const FAB_PULSE_MS = 420;
+export const FAB_PULSE_SCALE_FROM = 0.85;
+export const FAB_PULSE_SCALE_TO = 1.45;
+export const FAB_PULSE_OPACITY = 0.6;
 
 /** Opacity-only timeline for `motionFadeOnly()` (matches motion.ts's 150ms fade). */
 export const FAB_FADE_OPEN_MS = 150;
 export const FAB_FADE_CLOSE_MS = 120;
-
-export const FAB_ROTATE_DEG = 45;
 
 export interface SpringConfig {
   stiffness: number;
@@ -61,11 +77,11 @@ export interface SpringConfig {
 }
 
 /**
- * Damped spring for the open move — stiffness 420, damping 28, mass 1.
- * ω₀ ≈ 20.5 rad/s, ζ ≈ 0.68 → a ≈5.3% overshoot and a settle around 300ms: a visible pop that
- * does not wobble on a tight arc. (Motion / Stealth UI use the same "snappy" family.)
+ * Damped spring for the open move — stiffness 360, damping 20, mass 1.
+ * ω₀ ≈ 19.0 rad/s, ζ ≈ 0.53 → ~13% overshoot and a visibly settled pose within ~300ms:
+ * a lively pop (the approved hybrid dial), not the tight 5% spring of the old arc.
  */
-export const FAB_OPEN_SPRING: SpringConfig = { stiffness: 420, damping: 28, mass: 1 };
+export const FAB_OPEN_SPRING: SpringConfig = { stiffness: 360, damping: 20, mass: 1 };
 
 export interface SpringState {
   x: number;
@@ -104,7 +120,7 @@ export function springSettled(state: SpringState, target = 1): boolean {
   return Math.abs(state.x - target) < 0.0015 && Math.abs(state.v) < 0.02;
 }
 
-/** Ease-out cubic: scrim fade-in, fade-only open. */
+/** Ease-out cubic: scrim fade-in, fade-only open, pulse spread. */
 export function easeOutCubic(t: number): number {
   const c = clamp01(t);
   return 1 - (1 - c) ** 3;
@@ -116,70 +132,56 @@ export function easeInQuad(t: number): number {
   return c * c;
 }
 
-/** Ease-in cubic: the quick fold-back of the items and the `×` rotation. */
+/** Ease-in cubic: the crisp fold-back of the rows and the `×` rotation. */
 export function easeInCubic(t: number): number {
   const c = clamp01(t);
   return c * c * c;
 }
 
-/** Angle (degrees) of item `index` on the fan arc. */
-export function fabItemAngle(index: number, count = FAB_ITEM_COUNT): number {
-  if (count <= 1) return FAB_ARC_START_DEG;
+/**
+ * Offset from the trigger centre to row `index`, in CSS pixels (screen coords: +y is down).
+ *
+ * One vertical column on the trigger's centre axis (`x === 0`): index 0 (새 글) is the top row,
+ * the last index (빠른 검색) sits one step (60px) above the trigger centre.
+ */
+export function fabItemOffset(index: number, count = FAB_ITEM_COUNT): { x: number; y: number } {
   const clamped = Math.max(0, Math.min(count - 1, index));
-  return FAB_ARC_START_DEG + ((FAB_ARC_END_DEG - FAB_ARC_START_DEG) * clamped) / (count - 1);
+  return { x: 0, y: -(count - clamped) * FAB_ITEM_SPACING_PX };
 }
 
-/** Offset from the FAB centre to item `index` in CSS pixels (screen coords: +y is down). */
-export function fabItemOffset(
-  index: number,
-  radius = FAB_RADIUS_PX,
-  count = FAB_ITEM_COUNT,
-): { x: number; y: number } {
-  const rad = (fabItemAngle(index, count) * Math.PI) / 180;
-  return { x: Math.cos(rad) * radius, y: Math.sin(rad) * radius };
+/** Open delay for row `index` (ms): the bottom row nearest the trigger leaves first. */
+export function fabOpenDelay(index: number, count = FAB_ITEM_COUNT): number {
+  return (count - 1 - Math.max(0, Math.min(count - 1, index))) * FAB_OPEN_STAGGER_MS;
 }
 
-/** Item opacity from its spring progress: fully visible a little past halfway out. */
+/** Close delay for row `index` (ms): the reverse of the open order — the top row folds first. */
+export function fabCloseDelay(index: number, count = FAB_ITEM_COUNT): number {
+  return Math.max(0, Math.min(count - 1, index)) * FAB_CLOSE_STAGGER_MS;
+}
+
+/** Row opacity from its spring progress: fully visible a little past halfway out. */
 export function fabItemOpacity(x: number): number {
   return clamp01(x / 0.55);
 }
 
-/** Item scale from its spring progress: 0.8 at the centre → 1 on the arc (slight pop past 1). */
+/** Row scale from its spring progress: 0.72 at the trigger centre → 1 in the column (pops past 1). */
 export function fabItemScale(x: number): number {
-  return 0.8 + 0.2 * x;
+  return FAB_ITEM_SCALE_FROM + (1 - FAB_ITEM_SCALE_FROM) * x;
 }
 
-/**
- * Vertical nudge (px) for each item's left-hand label pill.
- *
- * On a quarter fan the top two buttons sit only ~17px apart vertically, so the top item's label
- * (which runs left from its own circle) would be hidden behind the button below-left. This
- * returns the offset that lifts that pill clear of the neighbour (all other items get 0). The
- * pill is anchored at the button's vertical centre + this shift; `paint` applies it together with
- * the `-50%` centring translate.
- */
-export function fabLabelShiftY(index: number, count = FAB_ITEM_COUNT, radius = FAB_RADIUS_PX): number {
-  const me = fabItemOffset(index, radius, count);
-  const half = FAB_ITEM_SIZE_PX / 2;
-  const labelRight = me.x - half - FAB_LABEL_GAP_PX;
-  let shift = 0;
-  for (let j = 0; j < count; j += 1) {
-    if (j === index) continue;
-    const other = fabItemOffset(j, radius, count);
-    const otherLeft = other.x - half;
-    const otherRight = other.x + half;
-    // The pill is 45–90px wide depending on locale and runs left from `labelRight`; it can only
-    // cross a neighbour that sits to the left of this button horizontally.
-    if (labelRight > otherLeft + 1 && labelRight - 200 < otherRight) {
-      const top = me.y + shift - FAB_LABEL_HEIGHT_PX / 2;
-      const bottom = me.y + shift + FAB_LABEL_HEIGHT_PX / 2;
-      if (bottom > other.y - half && top < other.y + half) {
-        // Lift just enough to clear the neighbour with a 4px gap.
-        shift -= bottom - (other.y - half) + 4;
-      }
-    }
-  }
-  return shift;
+/** Label offset from its resting spot (px): starts 6px to the right and slides left to 0. */
+export function fabLabelSlideX(q: number): number {
+  return (1 - clamp01(q)) * FAB_LABEL_SLIDE_PX;
+}
+
+/** Pulse ring scale for progress 0→1: 0.85 → 1.45, quick at first then easing out. */
+export function fabPulseScale(progress: number): number {
+  return FAB_PULSE_SCALE_FROM + (FAB_PULSE_SCALE_TO - FAB_PULSE_SCALE_FROM) * easeOutCubic(progress);
+}
+
+/** Pulse ring opacity for progress 0→1: 0.6 → 0 (linear fade while the ring spreads). */
+export function fabPulseOpacity(progress: number): number {
+  return FAB_PULSE_OPACITY * (1 - clamp01(progress));
 }
 
 /** Add an action to the composer draft, separated from any text already typed. */

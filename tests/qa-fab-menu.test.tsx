@@ -1,13 +1,16 @@
 // @vitest-environment jsdom
 /**
- * 2026-12-22 — the bottom-right RPG radial FAB (rendered behaviour).
+ * 2026-12-23 — the bottom-right hybrid speed-dial FAB (rendered behaviour).
  *
- * 1. One round trigger; opening renders 4 labelled menuitems (새 글 · 음성 메모 · 사진·파일 · 빠른 검색).
+ * 1. One round trigger; opening renders 4 labelled menuitems (새 글 · 음성 메모 · 사진·파일 · 빠른 검색)
+ *    stacked in one vertical column on the trigger's centre axis (60px apart, labels to the left).
  * 2. With OS `prefers-reduced-motion: reduce` and the app's default motion setting (`on`), the
- *    fan still animates on requestAnimationFrame: items travel from the centre to the arc over
- *    frames instead of snapping.
- * 3. `fade` mode is opacity-only: items appear at their arc spot with no travel.
- * 4. Escape closes and returns focus to the trigger; choosing an action runs it and closes.
+ *    dial still animates on requestAnimationFrame: nearest row (빠른 검색) leaves first, the top
+ *    row waits its 96ms turn, a dark blurred scrim fades in and a single pulse ring spreads out.
+ * 3. `fade` mode is opacity-only: rows appear at their column spot with no travel, scale,
+ *    rotation or pulse.
+ * 4. Escape closes in reverse order (top row first) and returns focus to the trigger; tapping the
+ *    scrim closes; choosing an action runs it and closes.
  * 5. `hidden` and an input holding focus take the FAB off screen at once.
  */
 import { act } from "react";
@@ -17,7 +20,6 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { FabMenu } from "../web/src/components/FabMenu";
 import { createTranslator } from "../web/src/i18n";
 import { applyMotionSetting } from "../web/src/lib/motion";
-import { FAB_RADIUS_PX, fabItemOffset } from "../web/src/lib/fab-menu-core";
 
 declare global {
   // eslint-disable-next-line no-var
@@ -101,16 +103,40 @@ function triggerOf(container: HTMLElement): HTMLButtonElement {
   return el;
 }
 
+function slotOf(container: HTMLElement, id: string): HTMLElement {
+  const el = container.querySelector<HTMLElement>(`[data-braidlog-fab-slot="${id}"]`);
+  if (!el) throw new Error(`FAB slot not rendered: ${id}`);
+  return el;
+}
+
+function scaleOf(container: HTMLElement, id: string): HTMLElement {
+  const el = container.querySelector<HTMLElement>(`[data-braidlog-fab-scale="${id}"]`);
+  if (!el) throw new Error(`FAB scale wrapper not rendered: ${id}`);
+  return el;
+}
+
+function btnOf(container: HTMLElement, id: string): HTMLButtonElement {
+  const el = container.querySelector<HTMLButtonElement>(`[data-braidlog-fab-action="${id}"]`);
+  if (!el) throw new Error(`FAB action not rendered: ${id}`);
+  return el;
+}
+
 function click(el: Element) {
   act(() => {
     el.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true }));
   });
 }
 
-function transformDistance(el: HTMLElement): number {
-  const m = /translate3d\((-?[\d.]+)px, *(-?[\d.]+)px/.exec(el.style.transform);
+/** The y translation (px, negative = above the trigger) the rAF engine wrote on the slot. */
+function translateY(el: HTMLElement): number {
+  const m = /translate3d\(\s*(-?[\d.]+)px,\s*(-?[\d.]+)px/.exec(el.style.transform);
   if (!m) return 0;
-  return Math.hypot(Number(m[1]), Number(m[2]));
+  return Number(m[2]);
+}
+
+function scaleValue(el: HTMLElement): number {
+  const m = /scale\(([\d.]+)\)/.exec(el.style.transform);
+  return m ? Number(m[1]) : NaN;
 }
 
 function settleOpen() {
@@ -131,8 +157,8 @@ afterEach(() => {
   localStorage.clear();
 });
 
-describe("Braidlog radial FAB — rendered behaviour", () => {
-  it("shows a round trigger and opens 4 labelled menu items", () => {
+describe("Braidlog hybrid speed-dial FAB — rendered behaviour", () => {
+  it("shows a round trigger and opens 4 labelled items stacked in one vertical column", () => {
     const { container } = renderFab();
     const trigger = triggerOf(container);
     expect(trigger.getAttribute("aria-expanded")).toBe("false");
@@ -148,48 +174,102 @@ describe("Braidlog radial FAB — rendered behaviour", () => {
     expect(items.map((el) => (el.textContent || "").trim())).toEqual(["새 글", "음성 메모", "사진·파일", "빠른 검색"]);
     // icons are decorative; the label text names each item
     expect(items[1].getAttribute("data-braidlog-fab-action")).toBe("voice");
+
+    settleOpen();
+
+    // one vertical column on the `+` centre axis: x=0, 60px apart, bottom row nearest the trigger
+    const ids = ["new", "voice", "attach", "search"];
+    expect(ids.map((id) => translateY(slotOf(container, id)))).toEqual([-240, -180, -120, -60]);
+    for (const id of ids) {
+      expect(slotOf(container, id).style.transform).toMatch(/^translate3d\(0px, -/);
+      const scale = scaleOf(container, id);
+      expect(Number(scale.style.opacity)).toBeCloseTo(1, 2);
+      expect(scale.style.transform).toBe("scale(1.0000)");
+      // label slid home (0px) and is visible, sitting left of its circle
+      const label = btnOf(container, id).querySelector("span") as HTMLElement;
+      expect(Number(label.style.opacity)).toBeCloseTo(1, 2);
+      expect(label.style.transform).toContain("translate3d(0.00px, 0px, 0) translateY(-50%)");
+      expect(label.style.right).toBe("100%");
+    }
+    // the + has turned 135° into a close glyph on the same spring
+    const plus = trigger.firstElementChild as HTMLElement;
+    expect(plus.style.transform).toMatch(/rotate\((13[0-9]\.\d+|135\.0+)deg\)/);
+    expect(trigger.getAttribute("aria-expanded")).toBe("true");
   });
 
-  it("plays the rAF spring even when the OS reduced-motion flag is on (default setting = on)", () => {
+  it("plays the rAF spring nearest-first even when the OS reduced-motion flag is on (setting = on)", () => {
     const { container } = renderFab();
     const trigger = triggerOf(container);
     click(trigger);
     expect(rafCbs.length).toBeGreaterThan(0); // scheduled on rAF, not a CSS/snap switch
 
     step(16);
-    const wrap0 = container.querySelector<HTMLElement>('[role="menuitem"]')!.closest("div") as HTMLElement;
-    const early = transformDistance(wrap0);
-    expect(early).toBeGreaterThan(0.5); // already moving on the first frame
-    expect(early).toBeLessThan(40); // …but far from the 128px arc: it travels over frames
+    const searchEarly = translateY(slotOf(container, "search"));
+    expect(searchEarly).toBeLessThan(-0.5); // the bottom row is already moving on the first frame
+    expect(searchEarly).toBeGreaterThan(-40); // …but far from its -60px resting spot
+    expect(translateY(slotOf(container, "new"))).toBe(0); // the top row waits its 96ms turn
+
+    step(16);
+    step(16); // t = 48ms (uniform 16ms frames)
+    const d3 = Math.abs(translateY(slotOf(container, "search")));
+    const d2 = Math.abs(translateY(slotOf(container, "attach")));
+    const d1 = Math.abs(translateY(slotOf(container, "voice")));
+    const d0 = Math.abs(translateY(slotOf(container, "new")));
+    expect(d3).toBeGreaterThan(d2); // nearer row leads
+    expect(d2).toBeGreaterThan(0.5); // 32ms-delayed row has left too
+    expect(d3).toBeGreaterThan(d2 * 2);
+    expect(d1).toBe(0); // 64ms delay not reached yet
+    expect(d0).toBe(0);
+
+    // the icon scale springs from 0.72 toward 1 (it pops past 1 before settling)
+    const midScale = scaleValue(scaleOf(container, "search"));
+    expect(midScale).toBeGreaterThan(0.72);
+    expect(midScale).toBeLessThan(1.2);
 
     settleOpen();
-    const off = fabItemOffset(0);
-    const finalDist = transformDistance(wrap0);
-    expect(finalDist).toBeCloseTo(FAB_RADIUS_PX, 0);
-    expect(wrap0.style.transform).toContain(`${off.x.toFixed(2)}px`);
-    // the + has rotated 45° into an × on the same spring
-    const plus = trigger.firstElementChild as HTMLElement;
-    expect(plus.style.transform).toMatch(/rotate\((44\.\d+|45\.0+)deg\)/);
-    expect(trigger.getAttribute("aria-expanded")).toBe("true");
+    expect(translateY(slotOf(container, "search"))).toBeCloseTo(-60, 0);
+    expect(translateY(slotOf(container, "new"))).toBeCloseTo(-240, 0);
+    expect(scaleValue(scaleOf(container, "search"))).toBeCloseTo(1, 3);
   });
 
-  it("fade mode is opacity-only: no travel or rotation", () => {
-    applyMotionSetting("fade");
+  it("opens with a dark blurred scrim and a single pulse ring spreading from the trigger", () => {
     const { container } = renderFab();
     const trigger = triggerOf(container);
     click(trigger);
-    step(16);
-    const wrap0 = container.querySelector<HTMLElement>('[role="menuitem"]')!.closest("div") as HTMLElement;
-    expect(transformDistance(wrap0)).toBeCloseTo(FAB_RADIUS_PX, 0);
-    const btn0 = container.querySelector<HTMLElement>('[role="menuitem"]')!;
-    const op = Number(btn0.style.opacity);
-    expect(op).toBeGreaterThan(0);
-    expect(op).toBeLessThan(1);
-    step(200);
-    expect(Number(btn0.style.opacity)).toBeCloseTo(1, 2);
+
+    const scrim = container.querySelector<HTMLElement>("[data-braidlog-fab-scrim]")!;
+    expect(scrim).toBeTruthy();
+    expect(scrim.style.backgroundColor).toBe("rgba(10, 12, 24, 0.62)");
+    expect(scrim.style.backdropFilter).toBe("blur(6px)");
+    const pulse = container.querySelector<HTMLElement>("[data-braidlog-fab-pulse]")!;
+    expect(pulse).toBeTruthy();
+    expect(pulse.getAttribute("aria-hidden")).toBe("true");
+
+    step(60); // 60ms into the open
+    const scrimMid = Number(scrim.style.opacity);
+    expect(scrimMid).toBeGreaterThan(0);
+    expect(scrimMid).toBeLessThan(1);
+    const pulseMidOpacity = Number(pulse.style.opacity);
+    expect(pulseMidOpacity).toBeGreaterThan(0.2);
+    expect(pulseMidOpacity).toBeLessThan(0.6);
+    const pulseMidScale = scaleValue(pulse);
+    expect(pulseMidScale).toBeGreaterThan(0.85); // the ring is spreading
+    expect(pulseMidScale).toBeLessThan(1.45);
+
+    settleOpen();
+    expect(Number(scrim.style.opacity)).toBeCloseTo(1, 2);
+    expect(Number(pulse.style.opacity)).toBeCloseTo(0, 3); // one wave only: gone when open lands
+    expect(scaleValue(pulse)).toBeCloseTo(1.45, 2);
+
+    // tapping the scrim closes the dial
+    click(scrim);
+    expect(trigger.getAttribute("aria-expanded")).toBe("false");
+    for (let i = 0; i < 30; i += 1) step(16);
+    expect(container.querySelector('[role="menu"]')).toBeNull();
+    expect(container.querySelector("[data-braidlog-fab-scrim]")).toBeNull();
   });
 
-  it("Escape closes the fan and hands focus back to the trigger", () => {
+  it("Escape folds the dial in reverse order (top row first, ease-in) and hands focus back", () => {
     const { container } = renderFab();
     const trigger = triggerOf(container);
     click(trigger);
@@ -202,6 +282,16 @@ describe("Braidlog radial FAB — rendered behaviour", () => {
     expect(trigger.getAttribute("aria-expanded")).toBe("false");
     expect(document.activeElement).toBe(trigger);
     expect(rafCbs.length).toBeGreaterThan(0); // closing animates
+
+    step(40); // 40ms into the close
+    expect(Math.abs(translateY(slotOf(container, "new")))).toBeLessThan(240 - 2); // top row folding
+    expect(Math.abs(translateY(slotOf(container, "search")))).toBeCloseTo(60, 1); // bottom waits 54ms
+    // the + is turning back from 135° (never past it)
+    const plus = trigger.firstElementChild as HTMLElement;
+    const angle = Number(/rotate\((-?[\d.]+)deg\)/.exec(plus.style.transform)![1]);
+    expect(angle).toBeGreaterThan(0);
+    expect(angle).toBeLessThan(135);
+
     for (let i = 0; i < 30; i += 1) step(16);
     expect(container.querySelector('[role="menu"]')).toBeNull();
   });
@@ -211,7 +301,7 @@ describe("Braidlog radial FAB — rendered behaviour", () => {
     const trigger = triggerOf(container);
     click(trigger);
     settleOpen();
-    const attach = container.querySelector<HTMLButtonElement>('[data-braidlog-fab-action="attach"]')!;
+    const attach = btnOf(container, "attach");
     click(attach);
     expect(handlers.onAttach).toHaveBeenCalledTimes(1);
     expect(handlers.onNewNote).not.toHaveBeenCalled();
@@ -220,7 +310,48 @@ describe("Braidlog radial FAB — rendered behaviour", () => {
     expect(container.querySelector('[role="menu"]')).toBeNull();
   });
 
-  it("hidden removes the FAB at once and snaps an open fan shut", () => {
+  it("tapping a pill label runs its row's action too", () => {
+    const { container, handlers } = renderFab();
+    const trigger = triggerOf(container);
+    click(trigger);
+    settleOpen();
+    const label = btnOf(container, "voice").querySelector("span") as HTMLElement;
+    click(label);
+    expect(handlers.onVoiceMemo).toHaveBeenCalledTimes(1);
+    expect(handlers.onNewNote).not.toHaveBeenCalled();
+    expect(trigger.getAttribute("aria-expanded")).toBe("false");
+    for (let i = 0; i < 30; i += 1) step(16);
+    expect(container.querySelector('[role="menu"]')).toBeNull();
+  });
+
+  it("fade mode is opacity-only: no travel, scale, rotation or pulse", () => {
+    applyMotionSetting("fade");
+    const { container } = renderFab();
+    const trigger = triggerOf(container);
+    click(trigger);
+    step(16);
+    // rows are already at their resting column spots
+    expect(translateY(slotOf(container, "new"))).toBeCloseTo(-240, 1);
+    expect(translateY(slotOf(container, "search"))).toBeCloseTo(-60, 1);
+    const scale = scaleOf(container, "new");
+    const op = Number(scale.style.opacity);
+    expect(op).toBeGreaterThan(0);
+    expect(op).toBeLessThan(1);
+    expect(scale.style.transform).toBe("scale(1.0000)");
+    // no pulse ring in fade mode
+    expect(Number(container.querySelector<HTMLElement>("[data-braidlog-fab-pulse]")!.style.opacity)).toBe(0);
+    // the + snaps to its open angle with no spring
+    const plus = trigger.firstElementChild as HTMLElement;
+    expect(plus.style.transform).toContain("rotate(135.00deg)");
+    // the label fades with its row, no slide
+    const label = btnOf(container, "new").querySelector("span") as HTMLElement;
+    expect(label.style.transform).toContain("translate3d(0.00px, 0px, 0) translateY(-50%)");
+
+    step(200);
+    expect(Number(scale.style.opacity)).toBeCloseTo(1, 2);
+  });
+
+  it("hidden removes the FAB at once and snaps an open dial shut", () => {
     const { container, root } = renderFab();
     click(triggerOf(container));
     settleOpen();

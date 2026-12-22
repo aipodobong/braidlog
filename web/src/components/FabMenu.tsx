@@ -1,14 +1,22 @@
 /**
- * Bottom-right RPG radial speed-dial FAB.
+ * Bottom-right hybrid speed-dial FAB ("jjambbong" dial).
  *
- * Four actions fan out of the corner button on a quarter arc (up → left):
- *   새 글 · 음성 메모 · 사진·파일 · 빠른 검색
+ * Four actions stack straight up in one vertical column above the corner trigger
+ * (새 글 · 음성 메모 · 사진·파일 · 빠른 검색): a 44px glass circle on the trigger's centre axis
+ * with a dark-glass pill label to its left, 60px centre-to-centre, so no label can collide with
+ * another row. Rows are closest-to-the-trigger at the bottom, farthest (새 글) at the top.
  *
  * The motion runs on `requestAnimationFrame` with a damped spring (see `lib/fab-menu-core.ts`)
  * instead of CSS transitions: the reader's phone keeps the OS "remove animations" flag on, and a
- * CSS-only fan would snap open. The app's own `sn2.motion` setting still decides — `on` (default)
- * plays the full spring even under OS reduced motion; `fade` / `system`+reduce gets a 150ms
- * opacity-only crossfade. Only `transform` / `opacity` are written per frame (no layout reads).
+ * CSS-only dial would snap open. The app's own `sn2.motion` setting still decides — `on` (default)
+ * plays the full motion even under OS reduced motion; `fade` / `system`+reduce gets a 150ms
+ * opacity-only crossfade with no travel, scale, rotation or pulse. Only `transform` / `opacity`
+ * are written per frame (no layout reads).
+ *
+ * Open: spring 360/20/1 (~13% overshoot), nearest row first 32ms apart, scale 0.72 → 1.0, labels
+ * trail by 24ms sliding in 6px from the right, the `+` turns 0° → 135°, and a single accent pulse
+ * ring spreads out of the trigger (scale 0.85 → 1.45, opacity 0.6 → 0). Close: reverse order,
+ * 18ms stagger, 130ms ease-in with no overshoot. Scrim: dark blur, 180ms in / 120ms out.
  *
  * The component owns no workspace state: App passes the four action callbacks and a `hidden`
  * flag. Visibility (list/home only, never over a modal, never under the keyboard) is combined
@@ -21,24 +29,31 @@ import { motionFadeOnly } from "../lib/motion";
 import {
   FAB_CLOSE_ITEM_MS,
   FAB_CLOSE_PLUS_MS,
-  FAB_CLOSE_STAGGER_MS,
   FAB_FADE_CLOSE_MS,
   FAB_FADE_OPEN_MS,
   FAB_ITEM_COUNT,
   FAB_LABEL_DELAY_MS,
+  FAB_LABEL_GAP_PX,
+  FAB_LABEL_SLIDE_PX,
   FAB_OPEN_SPRING,
-  FAB_OPEN_STAGGER_MS,
+  FAB_PULSE_MS,
   FAB_ROTATE_DEG,
+  FAB_SCRIM_BLUR_PX,
+  FAB_SCRIM_COLOR,
   FAB_SCRIM_IN_MS,
   FAB_SCRIM_OUT_MS,
   clamp01,
   easeInCubic,
   easeInQuad,
   easeOutCubic,
-  fabItemOpacity,
+  fabCloseDelay,
   fabItemOffset,
+  fabItemOpacity,
   fabItemScale,
-  fabLabelShiftY,
+  fabLabelSlideX,
+  fabOpenDelay,
+  fabPulseOpacity,
+  fabPulseScale,
   fabVisible,
   springSettled,
   stepSpring,
@@ -74,6 +89,8 @@ interface Engine {
   scrimFrom: number;
   opacity: number;
   opacityFrom: number;
+  /** Pulse ring progress 0 → 1 (1 = finished / hidden). */
+  pulse: number;
 }
 
 type Phase = "closed" | "opening" | "open" | "closing";
@@ -89,6 +106,7 @@ function makeEngine(): Engine {
     scrimFrom: 0,
     opacity: 0,
     opacityFrom: 0,
+    pulse: 1,
   };
 }
 
@@ -169,8 +187,10 @@ export function FabMenu({ t, hidden, onNewNote, onVoiceMemo, onAttach, onQuickSe
 
   const triggerRef = useRef<HTMLButtonElement | null>(null);
   const plusRef = useRef<HTMLSpanElement | null>(null);
+  const pulseRef = useRef<HTMLSpanElement | null>(null);
   const scrimRef = useRef<HTMLDivElement | null>(null);
-  const itemWrapRefs = useRef<Array<HTMLDivElement | null>>([]);
+  const slotRefs = useRef<Array<HTMLDivElement | null>>([]);
+  const scaleRefs = useRef<Array<HTMLDivElement | null>>([]);
   const itemBtnRefs = useRef<Array<HTMLButtonElement | null>>([]);
   const labelRefs = useRef<Array<HTMLSpanElement | null>>([]);
   const phaseRef = useRef<Phase>("closed");
@@ -183,29 +203,32 @@ export function FabMenu({ t, hidden, onNewNote, onVoiceMemo, onAttach, onQuickSe
     const eng = engineRef.current;
     for (let i = 0; i < FAB_ITEM_COUNT; i += 1) {
       const item = eng.items[i];
-      const wrap = itemWrapRefs.current[i];
-      const btn = itemBtnRefs.current[i];
+      const slot = slotRefs.current[i];
+      const scaleWrap = scaleRefs.current[i];
       const label = labelRefs.current[i];
       const off = fabItemOffset(i);
-      if (wrap) {
-        wrap.style.transform = `translate3d(${(off.x * item.x).toFixed(2)}px, ${(off.y * item.x).toFixed(2)}px, 0)`;
+      if (slot) {
+        slot.style.transform = `translate3d(0px, ${(off.y * item.x).toFixed(2)}px, 0)`;
       }
-      if (btn) {
+      if (scaleWrap) {
         const opacity = eng.fadeOnly ? eng.opacity : fabItemOpacity(item.x);
-        btn.style.opacity = clamp01(opacity).toFixed(3);
-        btn.style.transform = `scale(${(eng.fadeOnly ? 1 : fabItemScale(item.x)).toFixed(4)})`;
+        scaleWrap.style.opacity = clamp01(opacity).toFixed(3);
+        scaleWrap.style.transform = `scale(${(eng.fadeOnly ? 1 : fabItemScale(item.x)).toFixed(4)})`;
       }
       if (label) {
         const q = eng.fadeOnly ? eng.opacity : item.labelX;
         const labelOpacity = eng.fadeOnly ? eng.opacity : clamp01(q * 1.6);
-        const tx = eng.fadeOnly ? 0 : (1 - q) * 8;
-        const shiftY = fabLabelShiftY(i);
+        const tx = eng.fadeOnly ? 0 : fabLabelSlideX(q);
         label.style.opacity = clamp01(labelOpacity).toFixed(3);
-        label.style.transform = `translate3d(${tx.toFixed(2)}px, ${shiftY.toFixed(2)}px, 0) translateY(-50%)`;
+        label.style.transform = `translate3d(${tx.toFixed(2)}px, 0px, 0) translateY(-50%)`;
       }
     }
     if (plusRef.current) plusRef.current.style.transform = `rotate(${eng.angle.x.toFixed(2)}deg)`;
     if (scrimRef.current) scrimRef.current.style.opacity = clamp01(eng.fadeOnly ? eng.opacity : eng.scrim).toFixed(3);
+    if (pulseRef.current) {
+      pulseRef.current.style.opacity = fabPulseOpacity(eng.pulse).toFixed(3);
+      pulseRef.current.style.transform = `scale(${fabPulseScale(eng.pulse).toFixed(4)})`;
+    }
   }, []);
 
   const schedule = useCallback(() => {
@@ -237,8 +260,7 @@ export function FabMenu({ t, hidden, onNewNote, onVoiceMemo, onAttach, onQuickSe
     } else if (phase === "opening") {
       for (let i = 0; i < FAB_ITEM_COUNT; i += 1) {
         const item = eng.items[i];
-        const delay = i * FAB_OPEN_STAGGER_MS;
-        const e = elapsed - delay;
+        const e = elapsed - fabOpenDelay(i);
         if (e <= 0) {
           if (!springSettled(item, 1)) allDone = false;
           if (!springSettled({ x: item.labelX, v: item.labelV }, 1)) allDone = false;
@@ -283,12 +305,13 @@ export function FabMenu({ t, hidden, onNewNote, onVoiceMemo, onAttach, onQuickSe
       const st = clamp01(elapsed / FAB_SCRIM_IN_MS);
       eng.scrim = eng.scrimFrom + (1 - eng.scrimFrom) * easeOutCubic(st);
       if (st < 1) allDone = false;
+      eng.pulse = clamp01(elapsed / FAB_PULSE_MS);
+      if (eng.pulse < 1) allDone = false;
     } else {
-      // closing: fast reverse ease-in, reverse stagger, no overshoot.
+      // closing: fast reverse ease-in, reverse stagger (top row first), no overshoot.
       for (let i = 0; i < FAB_ITEM_COUNT; i += 1) {
         const item = eng.items[i];
-        const delay = (FAB_ITEM_COUNT - 1 - i) * FAB_CLOSE_STAGGER_MS;
-        const tl = clamp01((elapsed - delay) / FAB_CLOSE_ITEM_MS);
+        const tl = clamp01((elapsed - fabCloseDelay(i)) / FAB_CLOSE_ITEM_MS);
         item.x = item.from * (1 - easeInCubic(tl));
         item.labelX = item.labelFrom * (1 - easeInQuad(tl));
         if (tl < 1) allDone = false;
@@ -316,6 +339,7 @@ export function FabMenu({ t, hidden, onNewNote, onVoiceMemo, onAttach, onQuickSe
         eng.angle.v = 0;
         eng.scrim = 1;
         eng.opacity = 1;
+        eng.pulse = 1;
         phaseRef.current = "open";
         paint();
       } else {
@@ -329,6 +353,7 @@ export function FabMenu({ t, hidden, onNewNote, onVoiceMemo, onAttach, onQuickSe
         eng.angle.v = 0;
         eng.scrim = 0;
         eng.opacity = 0;
+        eng.pulse = 1;
         phaseRef.current = "closed";
         paint();
         setOpen(false);
@@ -357,6 +382,9 @@ export function FabMenu({ t, hidden, onNewNote, onVoiceMemo, onAttach, onQuickSe
       eng.angle.x = FAB_ROTATE_DEG;
       eng.angle.v = 0;
       eng.scrim = 1;
+      eng.pulse = 1;
+    } else {
+      eng.pulse = 0;
     }
     phaseRef.current = "opening";
     setMounted(true);
@@ -365,7 +393,7 @@ export function FabMenu({ t, hidden, onNewNote, onVoiceMemo, onAttach, onQuickSe
     try {
       navigator.vibrate?.(10);
     } catch {
-      // Vibration is a nicety; a browser without it still opens the fan.
+      // Vibration is a nicety; a browser without it still opens the dial.
     }
     paint();
     schedule();
@@ -385,6 +413,7 @@ export function FabMenu({ t, hidden, onNewNote, onVoiceMemo, onAttach, onQuickSe
     }
     eng.angle.from = eng.angle.x;
     eng.scrimFrom = eng.scrim;
+    eng.pulse = 1;
     if (eng.fadeOnly) {
       for (const item of eng.items) {
         item.x = 1;
@@ -415,6 +444,7 @@ export function FabMenu({ t, hidden, onNewNote, onVoiceMemo, onAttach, onQuickSe
     eng.angle.x = 0;
     eng.angle.v = 0;
     eng.angle.from = 0;
+    eng.pulse = 1;
     for (const item of eng.items) {
       item.x = 0;
       item.v = 0;
@@ -434,7 +464,7 @@ export function FabMenu({ t, hidden, onNewNote, onVoiceMemo, onAttach, onQuickSe
     if (hidden && phaseRef.current !== "closed") snapClosed();
   }, [hidden, snapClosed]);
 
-  // Escape closes the fan and hands focus back to the trigger.
+  // Escape closes the dial and hands focus back to the trigger.
   useEffect(() => {
     if (!open) return;
     const onKey = (event: KeyboardEvent) => {
@@ -493,10 +523,13 @@ export function FabMenu({ t, hidden, onNewNote, onVoiceMemo, onAttach, onQuickSe
         <div
           ref={scrimRef}
           aria-hidden="true"
+          data-braidlog-fab-scrim=""
           onClick={() => beginClose()}
           className="fixed inset-0 z-30"
           style={{
-            backgroundColor: "rgba(8, 10, 18, 0.32)",
+            backgroundColor: FAB_SCRIM_COLOR,
+            backdropFilter: `blur(${FAB_SCRIM_BLUR_PX}px)`,
+            WebkitBackdropFilter: `blur(${FAB_SCRIM_BLUR_PX}px)`,
             opacity: 0,
             pointerEvents: open ? "auto" : "none",
             willChange: "opacity",
@@ -511,6 +544,19 @@ export function FabMenu({ t, hidden, onNewNote, onVoiceMemo, onAttach, onQuickSe
           bottom: "calc(20px + env(safe-area-inset-bottom, 0px))",
         }}
       >
+        <span
+          ref={pulseRef}
+          aria-hidden="true"
+          data-braidlog-fab-pulse=""
+          className="pointer-events-none absolute inset-0 rounded-full"
+          style={{
+            border: "2px solid color-mix(in srgb, var(--accent) 78%, white)",
+            boxShadow: "0 0 22px 2px color-mix(in srgb, var(--accent) 52%, transparent)",
+            opacity: 0,
+            transform: "scale(0.85)",
+            willChange: "transform, opacity",
+          }}
+        />
         <button
           ref={triggerRef}
           type="button"
@@ -520,7 +566,7 @@ export function FabMenu({ t, hidden, onNewNote, onVoiceMemo, onAttach, onQuickSe
           aria-controls={menuId}
           data-braidlog-fab-trigger=""
           onClick={onTriggerClick}
-          className="grid h-14 w-14 cursor-pointer place-items-center rounded-full text-white transition-transform duration-150 ease-out active:scale-95"
+          className="grid h-14 w-14 cursor-pointer place-items-center rounded-full text-white transition-transform duration-150 ease-out active:scale-90"
           style={{
             backgroundColor: "var(--accent)",
             border: "1px solid color-mix(in srgb, var(--accent) 72%, white)",
@@ -548,13 +594,13 @@ export function FabMenu({ t, hidden, onNewNote, onVoiceMemo, onAttach, onQuickSe
           >
             {actions.map((action, index) => {
               const Icon = action.Icon;
-              const labelShiftY = fabLabelShiftY(index);
               return (
                 <div
                   key={action.id}
                   ref={(el) => {
-                    itemWrapRefs.current[index] = el;
+                    slotRefs.current[index] = el;
                   }}
+                  data-braidlog-fab-slot={action.id}
                   className="absolute left-1/2 top-1/2 h-11 w-11"
                   style={{
                     marginLeft: -22,
@@ -563,48 +609,63 @@ export function FabMenu({ t, hidden, onNewNote, onVoiceMemo, onAttach, onQuickSe
                     willChange: "transform",
                   }}
                 >
-                  <button
+                  <div
                     ref={(el) => {
-                      itemBtnRefs.current[index] = el;
+                      scaleRefs.current[index] = el;
                     }}
-                    type="button"
-                    role="menuitem"
-                    tabIndex={open ? 0 : -1}
-                    data-braidlog-fab-action={action.id}
-                    onClick={() => runAction(index)}
-                    className="relative grid h-11 w-11 cursor-pointer place-items-center rounded-full border transition-transform duration-150 ease-out active:scale-95"
+                    data-braidlog-fab-scale={action.id}
+                    className="h-11 w-11"
                     style={{
-                      backgroundColor: "var(--surface)",
-                      borderColor: "var(--border)",
-                      color: "var(--text)",
-                      boxShadow: "0 8px 18px -8px rgba(0,0,0,0.45), 0 2px 5px rgba(0,0,0,0.18)",
-                      pointerEvents: open ? "auto" : "none",
+                      transform: "scale(0.72)",
                       opacity: 0,
-                      transform: "scale(0.8)",
                       willChange: "transform, opacity",
                     }}
                   >
-                    <Icon className="size-[18px]" strokeWidth={2} aria-hidden="true" />
-                    <span
+                    <button
                       ref={(el) => {
-                        labelRefs.current[index] = el;
+                        itemBtnRefs.current[index] = el;
                       }}
-                      className="pointer-events-none absolute top-1/2 whitespace-nowrap rounded-full border px-2.5 py-1 text-[12px] font-medium leading-none"
+                      type="button"
+                      role="menuitem"
+                      tabIndex={open ? 0 : -1}
+                      data-braidlog-fab-action={action.id}
+                      onClick={() => runAction(index)}
+                      className="relative grid h-11 w-11 cursor-pointer place-items-center rounded-full border transition-transform duration-150 ease-out hover:scale-[1.06] active:scale-[0.92]"
                       style={{
-                        right: "100%",
-                        marginRight: 8,
-                        backgroundColor: "color-mix(in srgb, var(--surface) 94%, transparent)",
-                        borderColor: "var(--border)",
+                        backgroundColor: "color-mix(in srgb, var(--surface) 82%, transparent)",
+                        borderColor: "color-mix(in srgb, var(--accent) 48%, var(--border))",
                         color: "var(--text)",
-                        boxShadow: "0 4px 12px -6px rgba(0,0,0,0.35)",
-                        opacity: 0,
-                        transform: `translate3d(8px, ${labelShiftY.toFixed(2)}px, 0) translateY(-50%)`,
-                        willChange: "transform, opacity",
+                        boxShadow:
+                          "0 10px 22px -10px color-mix(in srgb, var(--accent) 58%, transparent), 0 3px 8px rgba(0,0,0,0.36), inset 0 1px 0 rgba(255,255,255,0.08)",
+                        backdropFilter: "blur(10px)",
+                        WebkitBackdropFilter: "blur(10px)",
+                        pointerEvents: open ? "auto" : "none",
                       }}
                     >
-                      {action.label}
-                    </span>
-                  </button>
+                      <Icon className="size-[18px]" strokeWidth={2} aria-hidden="true" />
+                      <span
+                        ref={(el) => {
+                          labelRefs.current[index] = el;
+                        }}
+                        className="absolute top-1/2 whitespace-nowrap rounded-full px-3 py-1.5 text-[12.5px] font-medium leading-none"
+                        style={{
+                          right: "100%",
+                          marginRight: FAB_LABEL_GAP_PX,
+                          backgroundColor: "rgba(13, 16, 32, 0.86)",
+                          border: "1px solid rgba(158, 148, 255, 0.30)",
+                          color: "#eef0ff",
+                          boxShadow: "0 6px 16px -6px rgba(0,0,0,0.55), inset 0 1px 0 rgba(255,255,255,0.06)",
+                          backdropFilter: "blur(8px)",
+                          WebkitBackdropFilter: "blur(8px)",
+                          opacity: 0,
+                          transform: `translate3d(${FAB_LABEL_SLIDE_PX}px, 0px, 0) translateY(-50%)`,
+                          willChange: "transform, opacity",
+                        }}
+                      >
+                        {action.label}
+                      </span>
+                    </button>
+                  </div>
                 </div>
               );
             })}
