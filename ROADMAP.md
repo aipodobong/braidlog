@@ -936,6 +936,56 @@ Animate UI·Uiverse·Aceternity UI·Magic UI 등 검증된 모션 패턴 참고,
 
 ---
 
+## 2026-12-22 (후속) — 1단계 댓글 답글(`parent_id`) · 0원 Web Speech 음성메모(ko-KR)
+
+같은 날 후속 지시 2건(댓글 답글 · 음성메모를 Web Speech 0원 방식으로)을 같은 배포 `95dfd60`에 담았다.
+
+- **스키마/마이그레이션.** `migrations/0015_comment_replies.sql` — `ALTER TABLE comments ADD COLUMN
+  parent_id TEXT NULL;` + `CREATE INDEX IF NOT EXISTS idx_comments_parent ON comments(parent_id);`.
+  스테이징 D1에 `wrangler d1 migrations apply supernote-v2-staging-apac --remote`로 적용(0015 ✅,
+  `PRAGMA table_info(comments)`에 `parent_id` 확인). 런타임 가드(배포 전용 API 토큰 대비): `src/storage/schema.ts`
+  `COMMENT_COLUMNS` + `ensureCommentColumns(storage)`(PRAGMA 후 부재 시에만 ALTER), Node 어댑터
+  `ensureCollabSchema` 블록, Worker `ensureCommentColumnsSafe`(isolate당 1회, `fetch`에서 호출).
+- **API — 1단계 평탄화.** `src/app/notes/comment-thread.ts`(`resolveCommentParent`·`withReplyMention`).
+  `POST /api/v1/pages/:id/comments`에 선택 `parent_id`: 같은 노트의 댓글만 허용(미존재·다른 노트·비문자열
+  → `400 ERR|invalid_parent`); 답글에 답글을 달면 최상위 루트 id로 저장하고 대상 작성자를 본문 앞
+  `@작성자 ` 멘션으로 보존한다(기존 `syncMentions`로 그 작성자 인박스에도 도달). 목록·단일·POST 응답에
+  `parent_id`·`parent_author` 추가(기존 필드·`since`/`limit`/`view=summary` 호환). 루트 댓글 삭제 시 답글
+  연쇄 삭제(`deleted_replies`). MCP `add_comment`(parent_id)·`list_comments`(parent_id/parent_author) 동일
+  규칙, export/import(`transfer.ts`)에도 `parent_id` 포함. `llms.txt`·`AGENT_GUIDE`·OpenAPI에 선택
+  `parent_id` 한 줄 반영(가이드 줄 수 유지).
+- **UI.** `web/src/components/CommentsSection.tsx`(+`useWorkspace.ts`·`NoteDetail.tsx`·`App.tsx`·`types.ts`):
+  답글은 루트 아래 그룹으로 `marginLeft 18px · paddingLeft 10px · borderLeft 2px solid var(--border)`,
+  답글마다 `↪ @작성자` 알약 배지(평탄화된 답글은 본문 선두 @멘션 대상 우선), 각 댓글에 작은 `↪ 답글` 버튼,
+  작성창 위 배너 `↪ @작성자님에게 답글 작성 중 [×]`(×·성공 전송 시 해제, placeholder `답글을 입력하세요...`),
+  루트 삭제 시 화면·캐시에서도 답글 동반 제거. i18n 5개 언어(`comments.reply*`).
+- **0원 Web Speech 음성메모(ko-KR).** FAB 「음성 메모」가 `web/src/components/SpeechMemoModal.tsx`를 연다
+  (MediaRecorder 오디오 모달은 폴백으로 유지). `web/src/lib/speech-memo.ts`: `getSpeechRecognitionCtor`
+  (`SpeechRecognition || webkitSpeechRecognition`), `buildSpeechMemoTitle`(`🎙️ 음성메모 · 2026-12-22 23:40`),
+  `buildSpeechMemoPayload`(첫 줄 제목·본문·태그 `음성메모`·폴더=작성창 폴더→현재 폴더→`음성메모`),
+  `appendTranscript`/`composeTranscript`, `speechErrorKey`(not-allowed→`voice.denied`, network→`voice.network`,
+  no-speech→`voice.noSpeech`, audio-capture→`voice.noMic`, language-not-supported→`voice.langUnsupported`).
+  모달: `lang=ko-KR`, `continuous`, `interimResults`, 실시간 타이머, 확정/임시 텍스트 구분, `말하기 시작`→
+  `듣기 중지`→`새 메모로 저장`/`이어 말하기`/`다시 듣기`, 저장은 `POST /api/v1/ingest` 후 새 노트 열기(외부 API
+  키·비용 0). 미지원 브라우저는 한국어 안내 + `텍스트로 작성하기`(작성창 포커스) / `대신 오디오로 녹음`,
+  오류는 `다시 시도`와 함께 한국어 메시지.
+- **테스트.** `tests/qa-comment-replies.test.ts`(7) · `tests/qa-comment-thread-ui.test.tsx`(3) ·
+  `tests/speech-memo.test.ts`(7) · `tests/qa-speech-memo.test.tsx`(5) 추가 → 전체 **602/602 (47파일)**,
+  루트·웹 `tsc --noEmit` 0오류.
+- **배포·검증.** feature `95dfd60` → chore(build) `869ae22` → `wrangler deploy -c wrangler.staging.jsonc`
+  버전 `31f649d7-e8de-4e0f-ba84-ee652587c08a`. 라이브 `/api/v1/health` `build_sha: 95dfd60`·
+  `deployed_at: 2026-12-22T14:46:32.026Z`. (이번 컨테이너에서 메인 vite 빌드의 gzip 크기 계산 단계가 V8 OOM으로
+  죽어 `reportCompressedSize`만 임시로 끈 설정으로 빌드하고 파일은 원복·미커밋.) 실 API로 루트/답글/답글의답글
+  평탄화(`@rina …`)·잘못된 parent `400 ERR|invalid_parent` 확인 후 임시 노트·댓글·멘션 D1에서 삭제(재조회 404).
+- **390px 실물 캡처**(Playwright, `reducedMotion: reduce`, DPR3, `downloads/braidlog-fab-20261222/`):
+  `braidlog-fab-390-collapsed-95dfd60.png` · `-open-95dfd60.png`(4개 거리 128px·뷰포트 내) ·
+  `braidlog-fab-390-speech-idle.png`(`말할 준비됨 0:00`) · `braidlog-fab-390-speech-after-start.png`
+  (`듣는 중… 0:02`) · `braidlog-fab-390-speech-unsupported.png`(미지원 안내+버튼) ·
+  `braidlog-fab-390-speech-fallback-focus.png`(텍스트 폴백→textarea 포커스) ·
+  `braidlog-comments-390-thread.png`(들여쓰기 18px·연결선 2px·`↪ @rina` 배지) ·
+  `braidlog-comments-390-reply-banner.png`(`↪ @rina님에게 답글 작성 중`) · `results2.json`. JS/콘솔 에러 0,
+  FAB은 노트 열림에서 숨김·뒤로에서 복귀.
+
 ## How to verify a phase
 
 ```bash
