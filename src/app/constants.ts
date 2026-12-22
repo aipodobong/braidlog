@@ -57,6 +57,7 @@ const AGENT_GUIDE = [
   "52. ETags are per representation: GET /pages/:id names view + since_version + format in the ETag, and ?format=toon answers ETag/304; /llms.txt, /api/v1/openapi.json, /api/v1/agent/guide and MCP tools/list answer ETag/304 with Cache-Control (tools/list also Vary: Mcp-Method, Mcp-Name).",
   "53. MCP parity: query_notes runs REST /query (same ranking, cursor/status/folder/actor/tag/sort_by/fields/max_tokens/format=toon; total/has_more/next_cursor/limit_clamped); list_comments takes limit/since/view=summary|full (lean by default); add_comment and ingest_note (dedup included) return warnings; ingest_note syncs mentions.",
   "54. Trash paging: GET /api/v1/trash?limit=20&cursor=off|<n>&fields=id,title (has_more/next_cursor). Unknown non-UI paths (/health, /openapi.json, /mcp, /llms-full.txt, /llm.txt) answer 404, not the SPA HTML.",
+  "55. Wiki index first: GET /api/v1/query?folder=위키&pinned=1&fields=id,title,version (or read the pinned note `📚 LLM 위키 인덱스`) before repeated searches — one compact map of the workspace; compiling wiki summaries never modifies raw notes, and the `위키` folder refreshes daily via GET /api/v1/changes?since=<iso>&since_id=<id> (weak ETag → 304 when unchanged).",
 ].join("\n");
 
 /**

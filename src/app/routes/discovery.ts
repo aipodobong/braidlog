@@ -19,6 +19,7 @@ export function registerDiscoveryRoutes(app: App): void {
       "- Comments incremental: GET /api/v1/pages/<id>/comments?limit=&since=<iso|created_at|id>&view=summary (200-char content) · GET /api/v1/comments/<cid> for one comment",
       "- Public Markdown twin: /p/<slug>.md and /blog/<slug>.md (and /p/shr_<token>.md) return `text/markdown; charset=utf-8` with ETag/304; the HTML pages link it with `<link rel=\"alternate\" type=\"text/markdown\">`", 
       "- `/.well-known/*` answers 404 (never the SPA HTML)",
+      "- Wiki index first: GET /api/v1/query?folder=위키&pinned=1&fields=id,title,version (or read the pinned note `📚 LLM 위키 인덱스`) before broad multi-search — one compact map of the whole workspace; raw notes stay immutable while the `위키` folder refreshes daily via `/api/v1/changes` (since + since_id, weak ETag/304)",
       "- Cheap search: GET /api/v1/query?q=<keyword>&limit=5 (L0 summaries)",
       "- Compact wire format: GET /api/v1/query?q=<keyword>&format=toon (also works for list mode without q)",
       "- Layered read: GET /api/v1/pages/<id>?view=summary|outline|full (ETag per view+since_version+format, so a summary ETag never 304s a full read; `?format=toon` returns compact text with its own ETag/304; any unique short id prefix of 4–35 hex chars works, hyphens optional; outline headings carry `block_id`)",

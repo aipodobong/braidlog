@@ -97,6 +97,13 @@ the plain `ERR|<code>` text stays the default. A `409 version_conflict` always c
 `X-Current-Version` header and, in JSON mode, `current_version`, `last_actor` and `changed_block_ids`.
 An invalid `cursor` answers `400 ERR|invalid_cursor`; a clamped `limit` adds `limit_clamped: true`.
 
+### 1h. Wiki Index First (Orientation)
+
+Before running several searches for workspace-wide context, read the orientation map first:
+`GET /api/v1/query?folder=위키&pinned=1&fields=id,title,version` returns the pinned `📚 LLM 위키 인덱스`
+note — one compact map of every note in the workspace. Raw notes stay immutable while the `위키` folder
+is refreshed daily from `GET /api/v1/changes?since=<iso>&since_id=<id>` (weak `ETag` → `304`).
+
 ## 2. Deterministic Script First
 
 Do not write ad-hoc `curl` or Python one-liners for routine operations. Run the included zero-dependency helper (`scripts/sn.mjs`) using Node 22+:

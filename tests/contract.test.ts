@@ -91,12 +91,15 @@ describe("Braidlog Contract Suite (48 checks)", () => {
     // Phase 4 added lines 36–41; 23b is the update-a-note line the guide used to lack; 42–49 add
     // the inbox, catch-up paths, mention particles, JSON errors, comment incremental, outline and
     // Markdown twin, and the stateless MCP tools. 50–54 add the one-call bootstrap, Korean actor
-    // aliases, per-representation ETags, MCP query/list_comments parity and trash paging.
-    expect(guideText.split("\n").length).toBe(56);
+    // aliases, per-representation ETags, MCP query/list_comments parity and trash paging; 55 adds
+    // the 위키 folder's pinned LLM wiki index as the orientation read before repeated searches.
+    expect(guideText.split("\n").length).toBe(57);
     expect(guideText).toContain("GET /api/v1/sync");
     expect(guideText).toContain("write_budget");
     expect(guideText).toContain("/api/v1/tokens");
     expect(guideText).toContain("GET /api/v1/trash");
+    expect(guideText).toContain("folder=위키&pinned=1");
+    expect(guideText).toContain("LLM 위키 인덱스");
 
     const spec = await app.request("/api/v1/openapi.json");
     expect(spec.status).toBe(200);
@@ -118,6 +121,8 @@ describe("Braidlog Contract Suite (48 checks)", () => {
     expect(llmsText.split("\n").length).toBeLessThanOrEqual(50);
     expect(llmsText).toContain("/api/v1/sync");
     expect(llmsText).toContain("/api/v1/push/settings");
+    expect(llmsText).toContain("folder=위키&pinned=1");
+    expect(llmsText).toContain("LLM 위키 인덱스");
   });
 
   it("2. Scoped auth enforces read-only vs write tokens with ERR| codes", async () => {
