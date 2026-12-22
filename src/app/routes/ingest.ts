@@ -1,7 +1,8 @@
 // Creating a note from Markdown or TOON (`POST /{prefix}/ingest`).
 import { MAX_TAGS, MAX_INGEST_BYTES } from "../constants.js";
-import { errText } from "../errors.js";
+import { errText, errWithHint, receivedFields } from "../errors.js";
 import { readTextWithLimit } from "../http/body.js";
+import { noteWebUrl } from "../http/note-url.js";
 import { tagsTooLong, parseMemoMeta } from "../notes/meta.js";
 import { extractHeadingsL1, extractSummaryL0, extractTags, extractTitle, isJunkTag, normalizeTags, parseToonPayload, sha256Hex, stripFrontmatter } from "../../lib/note-utils.js";
 import { checkTokenWrite, knownMentionActors, syncMentions } from "../notes/guardrails.js";
@@ -38,26 +39,50 @@ export function registerIngestRoute(app: App, prefix: ApiPrefix, ctx: AppContext
         try {
           const body = JSON.parse(rawBody) as Record<string, unknown>;
           if (!body || typeof body !== "object" || Array.isArray(body)) {
-            return c.text(errText("invalid_ingest_payload", 400).body, 400);
+            return errWithHint(c, "invalid_ingest_payload", 400, "Body must be a JSON object; required field: 'content' (string).", {
+              missing: "content",
+              allowed_fields: ["content", "toon", "tags", "folder", "pinned", "status"],
+            });
           }
           if (body.tags !== undefined && (!Array.isArray(body.tags) || !body.tags.every((t) => typeof t === "string"))) {
-            return c.text(errText("invalid_tags", 400).body, 400);
+            return errWithHint(c, "invalid_tags", 400, "'tags' must be an array of strings.", {
+              field: "tags",
+              received_fields: receivedFields(body),
+            });
           }
           const validatedMeta = parseMemoMeta(body);
           if (!validatedMeta.ok) return c.text(errText(validatedMeta.code, 400).body, 400);
           meta = { folder: validatedMeta.folder, pinned: validatedMeta.pinned, status: validatedMeta.status };
           explicitTags = normalizeTags(body.tags);
           if (body.toon !== undefined) {
-            if (typeof body.toon !== "string") return c.text(errText("invalid_ingest_payload", 400).body, 400);
+            if (typeof body.toon !== "string") {
+              return errWithHint(c, "invalid_ingest_payload", 400, "'toon' must be a string; or send 'content' (Markdown string).", {
+                field: "toon",
+                received_fields: receivedFields(body),
+                allowed_fields: ["content", "toon", "tags", "folder", "pinned", "status"],
+              });
+            }
             const parsed = parseToonPayload(body.toon);
             content = parsed.content;
             explicitTags = [...explicitTags, ...(parsed.tags ?? [])];
           } else {
-            if (typeof body.content !== "string") return c.text(errText("invalid_ingest_payload", 400).body, 400);
+            if (typeof body.content !== "string") {
+              return errWithHint(
+                c,
+                "invalid_ingest_payload",
+                400,
+                "Required field 'content' (Markdown string) is missing. Ingest takes { content } (or { toon }) — 'content_md' is the read/PUT name, not the ingest field.",
+                {
+                  missing: "content",
+                  received_fields: receivedFields(body),
+                  allowed_fields: ["content", "toon", "tags", "folder", "pinned", "status"],
+                },
+              );
+            }
             content = body.content;
           }
         } catch {
-          return c.text(errText("invalid_json", 400).body, 400);
+          return errWithHint(c, "invalid_json", 400, "Body is not valid JSON. Send a JSON object with 'content' (or inline TOON text).");
         }
       } else {
         const parsed = parseToonPayload(rawBody);
@@ -67,7 +92,7 @@ export function registerIngestRoute(app: App, prefix: ApiPrefix, ctx: AppContext
 
       const cleanContent = stripFrontmatter(content);
       if (!cleanContent) {
-        return c.text(errText("empty_content", 400).body, 400);
+        return errWithHint(c, "empty_content", 400, "Body is empty after frontmatter removal — send a non-empty 'content' string.");
       }
       // A comment-only token creates nothing; a scoped token may only create inside its folders.
       const guarded = checkTokenWrite(auth, { targetFolder: meta.folder ?? "", bodyWrite: true });
@@ -115,11 +140,11 @@ export function registerIngestRoute(app: App, prefix: ApiPrefix, ctx: AppContext
           await emitChange(c, "note.restored", { id: existing.id, title: extractTitle(existing.content), version: existing.version }, actor, {
             via: "ingest_dedup_restore",
           });
-          return c.json({ ok: true, id: existing.id, version: existing.version, dedup: 1, restored: 1, ...tagPatch });
+          return c.json({ ok: true, id: existing.id, version: existing.version, dedup: 1, restored: 1, url: noteWebUrl(existing.id), ...tagPatch });
         }
         // Keep the graph honest even when dedup short-circuits the insert.
         await safeSyncWikilinkEdges(existing.id, existing.content);
-        return c.json({ ok: true, id: existing.id, version: existing.version, dedup: 1, ...tagPatch });
+        return c.json({ ok: true, id: existing.id, version: existing.version, dedup: 1, url: noteWebUrl(existing.id), ...tagPatch });
       }
 
       const id = crypto.randomUUID();
@@ -163,7 +188,7 @@ export function registerIngestRoute(app: App, prefix: ApiPrefix, ctx: AppContext
           "SELECT id, version FROM memos WHERE ingest_hash = ?",
           [ingestHash],
         );
-        if (race) return c.json({ ok: true, id: race.id, version: race.version, dedup: 1 });
+        if (race) return c.json({ ok: true, id: race.id, version: race.version, dedup: 1, url: noteWebUrl(race.id) });
         return c.text(errText("ingest_failed", 500).body, 500);
       }
 
@@ -190,7 +215,7 @@ export function registerIngestRoute(app: App, prefix: ApiPrefix, ctx: AppContext
       await emitChange(c, "note.created", { id, title, version: 1 }, actor, { folder: meta.folder ?? "", tags });
       logWriteTiming("ingest", id, timer, { phase: "response" });
       return c.json(
-        { ok: true, id, version: 1, title, dedup: 0, ...(lint.warnings.length ? { warnings: lint.warnings } : {}) },
+        { ok: true, id, version: 1, title, dedup: 0, url: noteWebUrl(id), ...(lint.warnings.length ? { warnings: lint.warnings } : {}) },
         201,
       );
     });

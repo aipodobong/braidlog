@@ -135,7 +135,7 @@ export function matchesEtag(ifNoneMatch: string | undefined, etag: string): bool
 
 /** The columns a lean sync row carries; `full` adds the L0 summary and `created_at`. */
 export const CHANGE_LEAN_COLUMNS = "id, title, tags_json, version, last_actor, updated_at, folder, pinned, status";
-export const CHANGE_FULL_COLUMNS = `${CHANGE_LEAN_COLUMNS}, summary_l0, deleted_at, created_at`;
+export const CHANGE_FULL_COLUMNS = `${CHANGE_LEAN_COLUMNS}, summary_l0, deleted_at, created_at, superseded_by`;
 
 export function registerChangesRoute(app: App, prefix: ApiPrefix, ctx: AppContext): void {
   const { deps, actorSet, authenticate } = ctx;

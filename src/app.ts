@@ -145,6 +145,24 @@ export function createBraidlogApp(deps: AppDeps) {
   // 404 so the SPA fallback in worker.ts / node.ts still decides what the browser sees.
   app.notFound((c) => {
     if (c.req.path === "/api" || c.req.path.startsWith("/api/")) {
+      // vooy QA #2: "no such API route" (ERR|not_found) and "no such note" (ERR|page_not_found)
+      // are different failures. The plain wire format stays `ERR|not_found`; a JSON caller also
+      // gets the hint and the method/path it actually called.
+      const wantsJson =
+        (c.req.query("format") ?? "").trim().toLowerCase() === "json" ||
+        /application\/json/i.test(c.req.header("accept") ?? "");
+      if (wantsJson) {
+        return c.json(
+          {
+            ok: false,
+            error: "ERR|not_found",
+            hint: `Unknown API route or unsupported method: ${c.req.method} ${c.req.path} has no handler. A missing note is 404 ERR|page_not_found (reads: GET /api/v1/pages/:id). Routes: GET /api/v1/openapi.json.`,
+            method: c.req.method,
+            path: c.req.path,
+          },
+          404,
+        );
+      }
       return c.text("ERR|not_found", 404);
     }
     // A share link is the SPA's page. `/p/shr_<token>/` (a trailing slash a chat client adds)

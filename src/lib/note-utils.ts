@@ -856,3 +856,40 @@ export async function buildZip(files: Array<{ name: string; data: Uint8Array }>)
   }
   return { data: out, method, entries: files.length, raw_bytes: rawBytes, compressed_bytes: compressedBytes };
 }
+
+/**
+ * Fold large fenced blocks into a one-line placeholder (vooy QA #5/#8).
+ *
+ * A note with a big inline ```svg diagram (or a long code dump) is tens of thousands of
+ * characters in a single read; an agent that only needs the prose can ask for `?fold=svg` (or
+ * `fold=code`, `fold=all`) and get `[svg 3.2KB]` instead of the block. Nothing is stored — the
+ * option is applied at read time only, and only to blocks at or above `minBytes`.
+ */
+export interface FoldedBlock {
+  lang: string;
+  bytes: number;
+  placeholder: string;
+}
+
+export function foldLargeBlocks(
+  markdown: string,
+  opts: { svg?: boolean; code?: boolean; minBytes?: number },
+): { content: string; folded: FoldedBlock[] } {
+  const minBytes = opts.minBytes ?? 512;
+  const encoder = new TextEncoder();
+  const folded: FoldedBlock[] = [];
+  const content = (markdown ?? "").replace(/```([^\n`]*)\n([\s\S]*?)```/g, (whole, info: string, body: string) => {
+    const infoText = String(info).trim();
+    const lang = (infoText.split(/\s+/)[0] ?? "").toLowerCase();
+    const isSvg = lang === "svg";
+    const wanted = isSvg ? Boolean(opts.svg) : Boolean(opts.code);
+    if (!wanted) return whole;
+    const bytes = encoder.encode(body).byteLength;
+    if (bytes < minBytes) return whole;
+    const label = isSvg ? "svg" : "code";
+    const placeholder = `[${label} ${(bytes / 1024).toFixed(1)}KB]`;
+    folded.push({ lang: label, bytes, placeholder });
+    return placeholder;
+  });
+  return { content, folded };
+}

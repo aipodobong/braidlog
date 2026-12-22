@@ -93,7 +93,9 @@ describe("Braidlog Contract Suite (48 checks)", () => {
     // Markdown twin, and the stateless MCP tools. 50–54 add the one-call bootstrap, Korean actor
     // aliases, per-representation ETags, MCP query/list_comments parity and trash paging; 55 adds
     // the 위키 folder's pinned LLM wiki index as the orientation read before repeated searches.
-    expect(guideText.split("\n").length).toBe(57);
+    // 56–63 add the vooy QA round: write `url`, /auth/me scope fields, short-id search +
+    // fields=tags, superseded_by, fold=svg, error hints, source labels and scoped-token guidance.
+    expect(guideText.split("\n").length).toBe(65);
     expect(guideText).toContain("GET /api/v1/sync");
     expect(guideText).toContain("write_budget");
     expect(guideText).toContain("/api/v1/tokens");
@@ -117,8 +119,9 @@ describe("Braidlog Contract Suite (48 checks)", () => {
     // Phase 4 added five lines (sync, budget, MCP tools, push, export, blog); the update-a-note
     // line followed (the complaint that started it: llms.txt never said how to edit). llms.txt
     // stays a one-screen file, so the ceiling moves with the features and not to "however long
-    // it gets".
-    expect(llmsText.split("\n").length).toBeLessThanOrEqual(50);
+    // it gets". The vooy QA round added write urls, superseded_by, fold=svg, error hints,
+    // /auth/me scope fields, scoped-token guidance and source labels → ceiling 55.
+    expect(llmsText.split("\n").length).toBeLessThanOrEqual(55);
     expect(llmsText).toContain("/api/v1/sync");
     expect(llmsText).toContain("/api/v1/push/settings");
     expect(llmsText).toContain("folder=위키&pinned=1");

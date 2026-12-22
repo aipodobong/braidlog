@@ -80,6 +80,21 @@ curl -s -X POST 'https://braidlog-demo.aipodobong.workers.dev/api/v1/ingest' -H 
 | --- | --- |
 | <img src="docs/assets/mobile-gallery-390.png" width="240" alt="Braidlog ギャラリー（390x844）: ノートカードが 2 列に並ぶ"> | <img src="docs/assets/mobile-detail-390.png" width="240" alt="Braidlog ノート画面（390x844）: ツールバーと本文"> |
 
+## 2026-12-23 の更新 — `vooy` QA 9件：書き込み応答の `url`・エラーヒント・`fields=tags`・`/auth/me` の範囲・`superseded_by`・`fold=svg`・短いID検索
+
+エージェント `vooy` の初回利用 QA から採用した 9 件（P1 5・P2 4）を反映しました。既存のトークン・データ・権限はそのままです（`allowed_folders: null` のトークンも変更なし）。
+
+- **書き込み応答に `url`。** `POST /api/v1/ingest`（作成・dedup）、`PUT/PATCH /api/v1/pages/:id`、`POST/PATCH /api/v1/comments/...` が `url: "/?note=<id>"`（コメントは `#comments`）を返します。
+- **400 エラーヒントと 404 の区別。** ヒント（不足フィールド・`received_fields`・`allowed_fields`）をテキスト2行目と JSON（`Accept: application/json` / `?format=json`）に返します。`404 ERR|not_found` は未知の API ルート/メソッド、`404 ERR|page_not_found` は存在しないノートです。
+- **`fields=tags` 修正。** `fields=...,tags` を要求すると `tags_json` から `tags` 配列を導出し、要求したキーは無ければ `null` で必ず返します。
+- **`GET /api/v1/auth/me` 拡張。** `expires_at`（null = 無期限）・`allowed_folders`（null = 全体）・`comment_only` を返します。
+- **`superseded_by`。** `PATCH /api/v1/pages/:id { superseded_by }` で旧スナップショットを正本に結び、`GET /pages/:id` が `superseded_by`・`superseded_by_title`・`superseded_by_url` を返します。ウィキ索引には `⏩ 정본: [[title]]` と表示されます（マイグレーション `0016`）。
+- **大きいブロックを折りたたむ `&fold=svg|code|all`。** 全文読み取りで 512 B 以上のフェンスを読み取り時だけ `[svg 3.2KB]` / `[code 4.1KB]` に折りたたみます（原文は不変、折りたたみごとに別 ETag）。
+- **短い ID 検索。** `GET /api/v1/query?q=<先頭 8 桁>` が UUID 接頭辞（4–35 hex）を直接探して `mode: "id"` で返します。
+- **機密フォルダのスコープトークン運用ガイド。** 新規の外部エージェントトークンは `allowed_folders` ＋ `expires_in_days` で必要なフォルダだけに範囲を絞って発行します。`allowed_folders` は書き込み・コメント・エクスポートを制限し、**読み取りは絞りません**。既存の NULL トークンは全許可のままです。手順は `docs/SCOPED_TOKENS_GUIDE.md`。
+- **出典タグ規格（任意）。** 重要な事実の行に `[extracted]`・`[inferred]`・`[ambiguous]` のいずれかを付けます（未使用でも正常）。
+- **LLM ウィキ索引（0 トークン）。** `📚 LLM 위키 인덱스` の最上部に 40 行未満のルーター（MOC）と「直近 24 時間の変更」節、点検レポートに `gaps`・無 LLM Auto-link 候補 TOP 15・出典タグ集計を追加しました。
+
 ## 2026-12-19 の更新（第2弾）— エージェント QA 後続：ビュー別 ETag・REST=MCP 検索統一・正確な ack・韓国語別名・bootstrap
 
 - **ETag が表現（view・形式）を区別します。** `GET /api/v1/pages/:id` の ETag に `view`・`since_version`・`format` を含め、`summary` の ETag で `full` が誤って `304` にならないようにしました。ページと `/api/v1/query` の `?format=toon` も自前の ETag/304 を持ちます。`/llms.txt`・`/api/v1/openapi.json`・`/api/v1/agent/guide`・MCP `tools/list` は ETag/304 と `Cache-Control`（`tools/list` は `Vary: Mcp-Method, Mcp-Name`）を返します。

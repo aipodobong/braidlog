@@ -52,6 +52,11 @@ export function registerIdentityRoutes(app: App, prefix: ApiPrefix, ctx: AppCont
         role: auth.role,
         ...(auth.username ? { username: auth.username, auth_kind: "human" as const } : { auth_kind: "agent" as const }),
         read_only_demo: Boolean(deps.readOnlyDemo),
+        // vooy QA #8/#12: a caller can see when its credential stops working and which folders
+        // it is scoped to (`null` = every folder, the default for every existing token).
+        expires_at: auth.expiresAt ?? null,
+        allowed_folders: auth.allowedFolders ?? null,
+        comment_only: auth.commentOnly === true,
       });
     });
 

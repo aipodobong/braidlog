@@ -102,6 +102,8 @@ interface MemoRow {
   locked?: number | null;
   locked_by?: string | null;
   locked_at?: string | null;
+  // Canonical pointer (migration 0016): the id of the note that supersedes this one, or NULL.
+  superseded_by?: string | null;
   // Public blog snapshot columns added after 0011 (Phase 4 · 9-B). Absent on a database that has
   // not run the additive path yet.
   draft_html?: string | null;
@@ -127,6 +129,8 @@ interface AuthIdentity {
    */
   allowedFolders?: string[] | null;
   commentOnly?: boolean;
+  /** Token / session expiry (ISO). `null` = never expires (the default for an agent token). */
+  expiresAt?: string | null;
 }
 
 type Variables = {

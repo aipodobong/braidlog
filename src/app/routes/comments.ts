@@ -1,6 +1,7 @@
 // Comments and public sharing of a single note.
 import { MAX_COMMENT_BYTES } from "../constants.js";
-import { errText } from "../errors.js";
+import { errText, errWithHint, receivedFields } from "../errors.js";
+import { noteWebUrl } from "../http/note-url.js";
 import { randomHex } from "../http/keys.js";
 import { intParamClamped, isoSinceParam } from "../../lib/params.js";
 import { classifyActor } from "../../lib/note-utils.js";
@@ -156,7 +157,16 @@ export function registerCommentShareRoutes(app: App, prefix: ApiPrefix, ctx: App
         created_at?: unknown;
         parent_id?: unknown;
       } | null;
-      if (typeof body?.content !== "string" || !body.content.trim()) {
+      if (typeof body?.content !== "string") {
+        return errWithHint(
+          c,
+          "empty_content",
+          400,
+          "Required field 'content' (non-empty string) is missing — a comment body is { content }, not { body }.",
+          { field: "content", received_fields: receivedFields(body), allowed_fields: ["content", "parent_id"] },
+        );
+      }
+      if (!body.content.trim()) {
         return c.text(errText("empty_content", 400).body, 400);
       }
       // One-level replies: optional parent_id must name a comment on this same note. A reply to
@@ -208,7 +218,14 @@ export function registerCommentShareRoutes(app: App, prefix: ApiPrefix, ctx: App
       // just posted without re-reading the whole discussion to learn it. An @handle that matches
       // no actor rides back as a non-blocking `warnings` entry.
       return c.json(
-        { ok: true, id, comment, actor_kind: comment.actor_kind, ...(mentionWarnings.length ? { warnings: mentionWarnings } : {}) },
+        {
+          ok: true,
+          id,
+          comment,
+          actor_kind: comment.actor_kind,
+          url: noteWebUrl(id, { comments: true }),
+          ...(mentionWarnings.length ? { warnings: mentionWarnings } : {}),
+        },
         201,
       );
     });
@@ -271,6 +288,7 @@ export function registerCommentShareRoutes(app: App, prefix: ApiPrefix, ctx: App
       return c.json({
         ok: true,
         id: cid,
+        url: noteWebUrl(row.memo_id, { comments: true }),
         comment: {
           id: cid,
           content,

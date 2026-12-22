@@ -80,6 +80,21 @@ curl -s -X POST 'https://braidlog-demo.aipodobong.workers.dev/api/v1/ingest' -H 
 | --- | --- |
 | <img src="docs/assets/mobile-gallery-390.png" width="240" alt="Braidlog 갤러리(390x844): 노트 카드 두 열 배치"> | <img src="docs/assets/mobile-detail-390.png" width="240" alt="Braidlog 노트 화면(390x844): 도구줄과 본문"> |
 
+## 2026-12-23 업데이트 — `vooy` QA 9건 반영: 쓰기 응답 `url` · 오류 힌트 · `fields=tags` · `/auth/me` 범위 · `superseded_by` · `fold=svg` · 짧은 ID 검색
+
+에이전트 `vooy`(브이)의 첫 사용 후기 QA에서 채택한 9건(P1 5 · P2 4)을 반영했습니다. 기존 토큰·데이터·권한은 그대로입니다(`allowed_folders: null` 토큰 포함 무변경).
+
+- **쓰기 응답에 사람용 링크 `url`.** `POST /api/v1/ingest`(생성·dedup), `PUT/PATCH /api/v1/pages/:id`, `POST/PATCH /api/v1/comments/...` 응답이 `url: "/?note=<id>"`(댓글은 `#comments`)를 함께 돌려줍니다. 앱 번들에서 `/memo/<id>`를 역추적할 필요가 없습니다.
+- **400 오류 힌트 + 404 구분.** `ERR|invalid_ingest_payload`·`invalid_patch_payload`·`empty_content` 등이 `hint`(누락 필드·받은 키 목록 `received_fields`·`allowed_fields`)를 텍스트 두 번째 줄과 JSON(`Accept: application/json` 또는 `?format=json`)에 함께 담습니다. `404 ERR|not_found`는 "없는 API 경로/메서드"(JSON 모드에 `path`·`method`·힌트), `404 ERR|page_not_found`는 "없는 노트"로 구분합니다.
+- **`fields=tags` 누락 수정.** 목록 응답의 `tags_json`을 요청한 `fields=...,tags`에 맞춰 `tags` 배열로 파생하고, 요청한 필드는 없으면 `null`로 항상 반환합니다.
+- **`GET /api/v1/auth/me` 확장.** `expires_at`(없으면 null = 무기한)·`allowed_folders`(null = 전체)·`comment_only`를 함께 답합니다.
+- **`superseded_by`(최신 정본 표시).** `PATCH /api/v1/pages/:id { superseded_by: "<정본 id 또는 짧은 id>" | null }`으로 구노트를 정본에 연결하면 `GET /pages/:id`가 `superseded_by`·`superseded_by_title`·`superseded_by_url`을, 목록 행은 `superseded_by`를 답합니다. 위키 인덱스에는 `⏩ 정본: [[제목]]`으로 표시됩니다(마이그레이션 `0016`, 기존 행은 NULL).
+- **대형 블록 접기 `&fold=svg|code|all`.** 전체 읽기에서 512 B 이상의 펜스 블록을 읽기 시점에만 `[svg 3.2KB]`·`[code 4.1KB]`로 접습니다(원문 불변, 접기별 ETag 분리). 먼저 `view=summary` → `view=outline`을 권장합니다.
+- **짧은 ID 검색.** `GET /api/v1/query?q=<앞 8자리>`가 UUID 접두어(4–35 hex)를 직접 찾아 `mode: "id"`로 답합니다(일치 없으면 일반 키워드 검색으로 폴백).
+- **민감 폴더 토큰 분리 운영 가이드.** 신규 외부 에이전트 토큰은 `POST /api/v1/tokens { agent_id, role, allowed_folders: ["아이디어","생활행정/기기"], expires_in_days }`처럼 필요한 폴더만 스코프해 발급합니다. `allowed_folders`는 쓰기·댓글·내보내기를 제한하며 **읽기 목록/단건은 거르지 않습니다**(쓰기 가드). 기존 토큰의 NULL 값은 전체 허용 그대로입니다. 자세한 절차는 `docs/SCOPED_TOKENS_GUIDE.md`.
+- **출처 태그 규격(선택).** 중요한 사실을 기록할 때 한 줄에 `[extracted]`(원문에서 그대로)·`[inferred]`(추론)·`[ambiguous]`(상충/미확인) 중 하나를 붙입니다. 미사용이어도 정상이며 저장·검증을 막지 않습니다.
+- **LLM 위키 인덱스(0토큰).** `📚 LLM 위키 인덱스` 최상단에 40줄 미만 라우터(MOC: 폴더 대표·고정 허브의 앞 8자리 ID)와 「최근 24시간 변경」 절, 점검 리포트에 `gaps`(고립·요약/태그 빈 노트)와 무-LLM Auto-link 후보 TOP 15(추천만, 본문 자동 수정 없음)·출처 태그 집계를 추가했습니다.
+
 ## 2026-12-19 2차 업데이트 — 에이전트 QA 후속: 뷰별 ETag · REST=MCP 검색 통일 · 정확한 ack · 한글 별칭 · bootstrap
 
 - **ETag가 표현(view·형식)을 구분합니다.** `GET /api/v1/pages/:id`의 ETag에 `view`·`since_version`·`format`이 들어가 `summary` ETag로 `full` 요청이 잘못 `304` 되지 않습니다. 페이지·`/api/v1/query`의 `?format=toon`도 자체 ETag/304를 가집니다. `/llms.txt`·`/api/v1/openapi.json`·`/api/v1/agent/guide`·MCP `tools/list`는 `ETag`/304 + `Cache-Control`(`tools/list`는 `Vary: Mcp-Method, Mcp-Name`)을 답합니다.
@@ -556,7 +571,7 @@ curl -s -X POST "$BASE/api/v1/files" -H "Authorization: Bearer $TOKEN" -F "file=
 | `GET /api/v1/export/obsidian` | 볼트 전체를 Deflate ZIP(방식 8)으로 — `_braidlog/manifest.json` 포함 |
 | `POST /api/v1/mcp` | MCP JSON-RPC 2.0(`initialize`, `tools/list`, `tools/call`) |
 | `GET /llms.txt` · `GET /api/v1/agent/guide` | 기계가 읽는 온보딩 |
-| `GET /api/v1/auth/me` | 현재 토큰의 `agent_id`·`role` |
+| `GET /api/v1/auth/me` | 현재 토큰의 `agent_id`·`role`·`expires_at`·`allowed_folders`·`comment_only` |
 | `GET\|POST /api/v1/tokens` · `PATCH\|DELETE /api/v1/tokens/:id` | 관리자 토큰 관리 (`bl_…`는 한 번만) |
 | `GET /api/v1/trash` · `POST /api/v1/pages/:id/restore` · `DELETE /api/v1/pages/:id?hard=true` | 휴지통 목록·복원·관리자 완전 삭제 |
 | `GET /api/v1/pages/:id/history` | 버전 스냅샷(최신순) |

@@ -1,11 +1,13 @@
 // One note: read, block patch, full replace, organise, delete and restore.
 import { MAX_TAGS, MAX_INGEST_BYTES, FILE_REF_RE } from "../constants.js";
-import { errText, batchChanges } from "../errors.js";
+import { errText, errWithHint, hintsWanted, receivedFields, batchChanges } from "../errors.js";
 import { readJsonBody } from "../http/body.js";
+import { noteWebUrl } from "../http/note-url.js";
 import { etagMatches, wantsJson } from "../http/respond.js";
 import { embedsFileKey } from "../http/keys.js";
 import { parseExplicitTags, tagsTooLong, mergeTags, parseMemoMeta } from "../notes/meta.js";
-import { blocksToMarkdown, classifyActor, diffBlocks, extractHeadingsL1, extractSummaryL0, extractTitle, markdownToBlocks, publicBlocks, replaceCodeBlockText, stripFrontmatter } from "../../lib/note-utils.js";
+import { canonicalIdPrefix } from "../../lib/note-id.js";
+import { blocksToMarkdown, classifyActor, diffBlocks, extractHeadingsL1, extractSummaryL0, extractTitle, foldLargeBlocks, markdownToBlocks, publicBlocks, replaceCodeBlockText, stripFrontmatter } from "../../lib/note-utils.js";
 import { checkNoteWrite, knownMentionActors, syncMentions, clearMentions, type GuardFailure } from "../notes/guardrails.js";
 import { createWriteTimer, logWriteTiming, nowMs, scheduleWriteTail } from "../notes/after-write.js";
 import type { AppContext } from "../context.js";
@@ -138,25 +140,8 @@ const ID_PREFIX_RE = /^[0-9a-f]{4,35}$/i;
 /** The same id as a caller may retype it: the hyphens of the UUID are optional. */
 const DASHED_ID_PREFIX_RE = /^[0-9a-f-]{4,35}$/i;
 
-/**
- * Re-spell a short id in the canonical UUID shape (`8-4-4-4-12`).
- *
- * The `memos.id` column holds that shape, so an id is a prefix of it only when the hyphens sit
- * where the column has them. A chat line pastes `a897fccc487f` (9–35 hex characters, no dashes)
- * or `a897fccc-487f`: compared as typed, `LIKE 'a897fccc487f%'` matched nothing, because the
- * ninth stored character is a hyphen. Hyphens are dropped and put back in the standard places,
- * which also keeps the lookup a bounded range over the primary key instead of a pattern the
- * planner cannot narrow.
- */
-export function canonicalIdPrefix(digits: string): string {
-  const hex = digits.replace(/-/g, "").toLowerCase();
-  let out = "";
-  for (let i = 0; i < hex.length; i += 1) {
-    if (i === 8 || i === 12 || i === 16 || i === 20) out += "-";
-    out += hex[i];
-  }
-  return out;
-}
+// Re-exported from `lib/note-id.ts` so `/query?q=<short8>` and `/pages/:id` share one rule.
+export { canonicalIdPrefix };
 
 /**
  * Resolve a note id a caller wrote in short form.
@@ -251,12 +236,35 @@ export function registerNoteReadRoute(app: App, prefix: ApiPrefix, ctx: AppConte
       const format = (c.req.query("format") ?? "").trim().toLowerCase() === "toon" ? "toon" : "json";
       const sinceRaw = (c.req.query("since_version") ?? "").trim();
       const sinceVersion = /^\d+$/.test(sinceRaw) && Number(sinceRaw) > 0 ? Number(sinceRaw) : null;
+      // Optional read-time block folding (vooy QA #8): `?fold=svg` (also `code`, `all`, or a
+      // comma list) replaces large fenced blocks with `[svg 3.2KB]`. It is a different
+      // representation, so it joins the ETag below.
+      const foldRaw = (c.req.query("fold") ?? "").trim().toLowerCase();
+      const foldParts = foldRaw ? foldRaw.split(/[,\s]+/).filter(Boolean) : [];
+      const foldSvg = foldParts.includes("svg") || foldParts.includes("all") || foldParts.includes("1") || foldParts.includes("true");
+      const foldCode = foldParts.includes("code") || foldParts.includes("all");
+      const foldRequested = foldSvg || foldCode;
+      // Canonical pointer (vooy QA #9): `superseded_by` travels with every read so an agent can
+      // tell a superseded snapshot from the note that replaced it.
+      const supersededBy = row.superseded_by ?? null;
+      let supersededByTitle: string | null = null;
+      if (supersededBy) {
+        const canonical = await deps.storage
+          .first<{ title: string }>("SELECT title FROM memos WHERE id = ?", [supersededBy])
+          .catch(() => null);
+        supersededByTitle = canonical?.title ?? null;
+      }
+      const canonicalFields = {
+        superseded_by: supersededBy,
+        superseded_by_title: supersededByTitle,
+        superseded_by_url: supersededBy ? noteWebUrl(supersededBy) : null,
+      };
 
       // The ETag names the representation a caller is asking for, not just the row: `view`
       // (summary/outline/full), the `since_version` of a diff and the wire `format` are all part
       // of it, so a summary ETag can never answer 304 to a full read that was never sent.
       // The insight and lock markers stay too: neither bumps `version`, and both change the read.
-      const representation = sinceVersion !== null ? `d${sinceVersion}` : view;
+      const representation = `${sinceVersion !== null ? `d${sinceVersion}` : view}${foldRequested ? `-fold${foldRaw.replace(/[^a-z0-9]/g, "")}` : ""}`;
       const etag = `"v${row.version}-${row.updated_at}-${row.insight_updated_at ?? ""}${row.locked ? `-L${row.locked_at ?? ""}` : ""}-${representation}-${format}"`;
       const baseHeaders: Record<string, string> = {
         ETag: etag,
@@ -322,7 +330,7 @@ export function registerNoteReadRoute(app: App, prefix: ApiPrefix, ctx: AppConte
           );
         }
         return c.json(
-          { id: row.id, title: row.title, summary_l0: row.summary_l0, version: row.version, last_actor: row.last_actor },
+          { id: row.id, title: row.title, summary_l0: row.summary_l0, version: row.version, last_actor: row.last_actor, ...canonicalFields },
           200,
           baseHeaders,
         );
@@ -336,7 +344,7 @@ export function registerNoteReadRoute(app: App, prefix: ApiPrefix, ctx: AppConte
           ];
           return toonText(lines.join("\n"));
         }
-        return c.json({ id: row.id, title: row.title, headings, version: row.version }, 200, baseHeaders);
+        return c.json({ id: row.id, title: row.title, headings, version: row.version, ...canonicalFields }, 200, baseHeaders);
       }
 
       // #2/#6: the read view now carries the note's tag list, so an agent can see what it is
@@ -348,12 +356,15 @@ export function registerNoteReadRoute(app: App, prefix: ApiPrefix, ctx: AppConte
       } catch {
         tags = [];
       }
+      const include = c.req.query("include") ?? "content_md";
+      const foldResult = foldRequested && (include === "content_md" || include === "all")
+        ? foldLargeBlocks(row.content, { svg: foldSvg, code: foldCode })
+        : { content: row.content, folded: [] as Array<{ lang: string; bytes: number; placeholder: string }> };
       if (format === "toon") {
         const header = `OK|mode=page|view=full|id=${row.id}|version=${row.version}|status=${row.status}|folder=${cell(row.folder ?? "")}|pinned=${row.pinned ? 1 : 0}|tags=${cell(tags.join(","))}|title=${cell(row.title)}`;
-        return toonText(`${header}\n${row.content}`);
+        return toonText(`${header}\n${foldResult.content}`);
       }
 
-      const include = c.req.query("include") ?? "content_md";
       const res: Record<string, unknown> = {
         id: row.id,
         title: row.title,
@@ -369,6 +380,7 @@ export function registerNoteReadRoute(app: App, prefix: ApiPrefix, ctx: AppConte
         locked: Boolean(row.locked),
         locked_by: row.locked_by ?? null,
         locked_at: row.locked_at ?? null,
+        ...canonicalFields,
       };
       // The insight belongs to this note, so it travels with it: a reader who reopens the note
       // (or another device that opens it) sees the last generated insight instead of an empty
@@ -376,7 +388,8 @@ export function registerNoteReadRoute(app: App, prefix: ApiPrefix, ctx: AppConte
       res.insight_md = row.insight_md ?? null;
       res.insight_version = row.insight_version ?? null;
       res.insight_updated_at = row.insight_updated_at ?? null;
-      if (include === "content_md" || include === "all") res.content_md = row.content;
+      if (include === "content_md" || include === "all") res.content_md = foldResult.content;
+      if (foldRequested) res.folded_blocks = foldResult.folded;
       if (include === "blocks" || include === "all") res.blocks = publicBlocks(markdownToBlocks(row.content));
       if (diffFallback) res.diff_fallback = diffFallback;
       return c.json(res, 200, baseHeaders);
@@ -559,7 +572,7 @@ export function registerNoteBlockRoutes(app: App, prefix: ApiPrefix, ctx: AppCon
         folder: meta.folder ?? (row.folder ?? ""),
       });
       logWriteTiming("patch.blocks", id, timer, { phase: "response" });
-      return c.json({ ok: true, id, version: nextVersion, title: nextTitle });
+      return c.json({ ok: true, id, version: nextVersion, title: nextTitle, url: noteWebUrl(id) });
     });
 
 }
@@ -601,8 +614,22 @@ export function registerNoteWriteRoutes(app: App, prefix: ApiPrefix, ctx: AppCon
         edit_reason?: unknown;
       } | null;
       const raw = parsedBody?.content_md ?? parsedBody?.content;
+      const usedContentAlias = parsedBody?.content_md === undefined && typeof parsedBody?.content === "string";
       if (!parsedBody || typeof parsedBody.expected_version !== "number" || typeof raw !== "string" || !raw.trim()) {
-        return c.text(errText("invalid_patch_payload", 400).body, 400);
+        const missing: string[] = [];
+        if (!parsedBody || typeof parsedBody.expected_version !== "number") missing.push("expected_version");
+        if (typeof raw !== "string" || !raw.trim()) missing.push("content_md");
+        return errWithHint(
+          c,
+          "invalid_patch_payload",
+          400,
+          `PUT /pages/:id requires 'content_md' (Markdown string) and 'expected_version' (number). Missing or invalid: ${missing.join(", ")}. ('content' is accepted as an alias of 'content_md'.)`,
+          {
+            missing,
+            received_fields: receivedFields(parsedBody),
+            allowed_fields: ["content_md", "expected_version", "tags", "folder", "pinned", "status", "edit_reason"],
+          },
+        );
       }
       const meta = parseMemoMeta(parsedBody);
       if (!meta.ok) return c.text(errText(meta.code, 400).body, 400);
@@ -722,6 +749,8 @@ export function registerNoteWriteRoutes(app: App, prefix: ApiPrefix, ctx: AppCon
         status: nextStatus,
         tags: nextTags,
         updated_at: now,
+        url: noteWebUrl(id),
+        ...(usedContentAlias ? { deprecated_fields: ["content"] } : {}),
         ...(lint.warnings.length ? { warnings: lint.warnings } : {}),
       });
     });
@@ -799,12 +828,66 @@ export function registerNoteWriteRoutes(app: App, prefix: ApiPrefix, ctx: AppCon
       if (!row) return c.text(errText("page_not_found", 404).body, 404);
       const read = await readJsonBody(c, MAX_INGEST_BYTES);
       if (read.tooLarge) return c.text("ERR|payload_too_large", 413);
-      const body = (read.value ?? {}) as { folder?: unknown; pinned?: unknown; status?: unknown; tags?: unknown; expected_version?: unknown };
+      const body = (read.value ?? {}) as {
+        folder?: unknown;
+        pinned?: unknown;
+        status?: unknown;
+        tags?: unknown;
+        expected_version?: unknown;
+        superseded_by?: unknown;
+      };
       const meta = parseMemoMeta(body);
       if (!meta.ok) return c.text(errText(meta.code, 400).body, 400);
       const explicitTags = parseExplicitTags(body.tags);
       if (!explicitTags.ok) return c.text(errText(explicitTags.code, 400).body, 400);
-      if (meta.folder === undefined && meta.pinned === undefined && meta.status === undefined && explicitTags.tags === undefined) {
+      // `superseded_by` (vooy QA #9): the canonical note that replaces this snapshot. Accepts a
+      // full id or a unique short id; `null`/"" clears the pointer. It is organise metadata, so
+      // it bumps `version` and `updated_at` like a folder or tag change.
+      let supersededBy: string | null | undefined = undefined;
+      if (body.superseded_by !== undefined) {
+        if (body.superseded_by === null || body.superseded_by === "") {
+          supersededBy = null;
+        } else if (typeof body.superseded_by === "string") {
+          const resolved = await resolveMemoId(deps.storage, body.superseded_by);
+          if (resolved.ambiguous || resolved.id === id) {
+            return errWithHint(c, "invalid_superseded_by", 400, "'superseded_by' must name one other live note (full id or unique short id); use null to clear.", {
+              field: "superseded_by",
+            });
+          }
+          const target = await deps.storage.first<{ id: string }>(
+            "SELECT id FROM memos WHERE id = ? AND status != 'trashed'",
+            [resolved.id],
+          );
+          if (!target) {
+            return errWithHint(c, "invalid_superseded_by", 400, "'superseded_by' names no live note — check the id (a trashed note cannot be a canonical target).", {
+              field: "superseded_by",
+              received_fields: receivedFields(body),
+            });
+          }
+          supersededBy = target.id;
+        } else {
+          return errWithHint(c, "invalid_superseded_by", 400, "'superseded_by' must be a note id string or null.", { field: "superseded_by" });
+        }
+      }
+      if (
+        meta.folder === undefined &&
+        meta.pinned === undefined &&
+        meta.status === undefined &&
+        explicitTags.tags === undefined &&
+        body.superseded_by === undefined
+      ) {
+        if (hintsWanted(c)) {
+          return errWithHint(
+            c,
+            "invalid_patch_payload",
+            400,
+            "PATCH /pages/:id organises a note: send at least one of folder, pinned, status, tags, superseded_by (plus optional expected_version).",
+            {
+              allowed_fields: ["folder", "pinned", "status", "tags", "superseded_by", "expected_version"],
+              received_fields: receivedFields(body),
+            },
+          );
+        }
         return c.text(errText("invalid_patch_payload", 400).body, 400);
       }
       const guarded = guardResponse(c, checkNoteWrite(c.get("auth"), row, { targetFolder: meta.folder ?? null }));
@@ -836,10 +919,11 @@ export function registerNoteWriteRoutes(app: App, prefix: ApiPrefix, ctx: AppCon
       // holding the old version then gets a clean 409 (folder/pin/status conflict) instead of
       // silently overwriting a move that happened after they opened the note.
       const nextVersion = row.version + 1;
+      const nextSupersededBy = supersededBy === undefined ? (row.superseded_by ?? null) : supersededBy;
       const organizeRes = await deps.storage.batch([
         {
-          sql: "UPDATE memos SET folder = ?, pinned = ?, status = ?, tags_json = ?, last_actor = ?, updated_at = ?, version = ? WHERE id = ? AND version = ? AND status != 'trashed'",
-          params: [folder, pinned, status, JSON.stringify(tags), c.get("auth").agentId, now, nextVersion, id, row.version],
+          sql: "UPDATE memos SET folder = ?, pinned = ?, status = ?, tags_json = ?, superseded_by = ?, last_actor = ?, updated_at = ?, version = ? WHERE id = ? AND version = ? AND status != 'trashed'",
+          params: [folder, pinned, status, JSON.stringify(tags), nextSupersededBy, c.get("auth").agentId, now, nextVersion, id, row.version],
         },
         {
           sql: `INSERT INTO memo_snapshots (id, memo_id, version, content, reason, actor, created_at)
@@ -890,7 +974,9 @@ export function registerNoteWriteRoutes(app: App, prefix: ApiPrefix, ctx: AppCon
         pinned: Boolean(pinned),
         status,
         tags,
+        superseded_by: nextSupersededBy,
         updated_at: now,
+        url: noteWebUrl(id),
       });
     });
 
@@ -918,7 +1004,7 @@ export function registerNoteWriteRoutes(app: App, prefix: ApiPrefix, ctx: AppCon
           pinned: out.pinned,
           status: out.status,
         });
-        return c.json(out);
+        return c.json({ ...out, url: noteWebUrl(id) });
       });
     }
 
@@ -1048,7 +1134,7 @@ export function registerNoteDeleteRoutes(app: App, prefix: ApiPrefix, ctx: AppCo
       await syncInboundWikilinks(row.title, id).catch(() => 0);
       await syncNoteMentions(deps, actorSet, id, row.content, auth.agentId);
       await emitChange(c, "note.restored", { id, title: row.title, version: nextVersion }, auth.agentId, { via: "restore" });
-      return c.json({ ok: true, id, status: "normal", version: nextVersion, updated_at: now });
+      return c.json({ ok: true, id, status: "normal", version: nextVersion, updated_at: now, url: noteWebUrl(id) });
     });
 
     // 8. Reindex (skip snapshot when unchanged)

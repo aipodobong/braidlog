@@ -15,6 +15,7 @@ import {
   SHARE_DDL,
   ensureBlogColumns as ensureBlogColumnsStorage,
   ensureCommentColumns as ensureCommentColumnsStorage,
+  ensureNoteColumns as ensureNoteColumnsStorage,
 } from "./storage/schema.js";
 import { flipDuePosts } from "./lib/publish-schedule.js";
 
@@ -385,6 +386,19 @@ function ensureCommentColumnsSafe(db: D1Database): Promise<void> {
   return commentColumnsReady;
 }
 
+/** `memos.superseded_by` (0016) — once per isolate, PRAGMA-guarded, for deploy-only tokens. */
+let noteColumnsReady: Promise<void> | null = null;
+function ensureNoteColumnsSafe(db: D1Database): Promise<void> {
+  if (!noteColumnsReady) {
+    noteColumnsReady = ensureNoteColumnsStorage(new D1StorageAdapter(db)).catch((err) => {
+      noteColumnsReady = null;
+      console.error("note_columns_failed", err instanceof Error ? err.message : String(err));
+      throw err;
+    });
+  }
+  return noteColumnsReady;
+}
+
 export default {
   /** The cron handler: Cloudflare calls this on the schedule, never a reader. */
   async scheduled(_event: ScheduledController, env: Env, ctx: ExecutionContext): Promise<void> {
@@ -502,6 +516,7 @@ export default {
     await ensureGuardrailSchema(env.DB);
     await ensureBlogSchema(env.DB);
     await ensureCommentColumnsSafe(env.DB);
+    await ensureNoteColumnsSafe(env.DB);
     ctx.waitUntil(ensureCursorIndex(env.DB));
     // Phase 3 (9-A): the app wraps this adapter in a write counter, which feeds the day's budget.
     const storage = new D1StorageAdapter(env.DB);

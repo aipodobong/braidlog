@@ -83,7 +83,25 @@ function shapeRows(
   estimated_tokens: number;
 } {
   const fields = parseFieldsParam(fieldsRaw ?? undefined);
-  const projected = fields ? projectFields(rows, fields) : rows;
+  // vooy QA #3/#7: list rows carry `tags_json` (the stored JSON string), while the note read
+  // calls the same list `tags`. Asking for `fields=...,tags` therefore returned nothing. When
+  // `tags` is requested, derive it from `tags_json` before the projection (and keep the shape
+  // predictable: requested fields always come back, absent ones as null).
+  let source = rows;
+  if (fields?.includes("tags")) {
+    source = rows.map((row) => {
+      if (Object.hasOwn(row, "tags") || !Object.hasOwn(row, "tags_json")) return row;
+      let tags: string[] = [];
+      try {
+        const parsed = JSON.parse(String(row.tags_json ?? "[]")) as unknown;
+        if (Array.isArray(parsed)) tags = parsed.filter((t): t is string => typeof t === "string");
+      } catch {
+        tags = [];
+      }
+      return { ...row, tags };
+    });
+  }
+  const projected = fields ? projectFields(source, fields) : source;
   const rawMax = intParam(maxTokensRaw === undefined || maxTokensRaw === null ? undefined : String(maxTokensRaw), 0, 0, 200_000);
   const budget = trimToTokenBudget(projected, Number.isFinite(rawMax) && rawMax > 0 ? rawMax : 0);
   return { items: budget.items, truncated: budget.truncated, estimated_tokens: budget.estimated_tokens };

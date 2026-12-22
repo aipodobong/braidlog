@@ -208,6 +208,14 @@ export const COMMENT_COLUMNS: Array<{ table: string; column: string; ddl: string
 ];
 
 /**
+ * Column added for the canonical pointer (`migrations/0016_note_superseded.sql`):
+ * `memos.superseded_by` — the id of the note that supersedes this snapshot, or NULL.
+ */
+export const NOTE_COLUMNS: Array<{ table: string; column: string; ddl: string }> = [
+  { table: "memos", column: "superseded_by", ddl: "ALTER TABLE memos ADD COLUMN superseded_by TEXT NULL" },
+];
+
+/**
  * Additive schema for the "collaboration & organisation" batch (mirrors
  * `migrations/0003_collab_org.sql`). D1 applies that file through
  * `wrangler d1 migrations apply`; a Node SQLite database (local server, every
@@ -245,6 +253,10 @@ export function ensureCollabSchema(db: DatabaseSync): void {
     }
     if (!memoColumns.includes("insight_updated_at")) {
       db.exec("ALTER TABLE memos ADD COLUMN insight_updated_at TEXT");
+    }
+    // 0016: the canonical pointer (`superseded_by`), NULL for every existing row.
+    if (!memoColumns.includes("superseded_by")) {
+      db.exec(NOTE_COLUMNS[0].ddl);
     }
   }
 
@@ -536,5 +548,29 @@ export async function ensureCommentColumns(storage: StorageAdapter): Promise<voi
     await storage.execute("CREATE INDEX IF NOT EXISTS idx_comments_parent ON comments(parent_id)");
   } catch {
     // A read-only replica answers reads with the old shape rather than failing the request.
+  }
+}
+
+/**
+ * Add `memos.superseded_by` when missing (`migrations/0016_note_superseded.sql`), for a deploy
+ * database whose API token cannot run `wrangler d1 migrations apply`. PRAGMA-guarded; safe on a
+ * database that already ran the migration.
+ */
+export async function ensureNoteColumns(storage: StorageAdapter): Promise<void> {
+  let existing: string[] = [];
+  try {
+    const rows = await storage.query<{ name?: string }>("PRAGMA table_info(memos)");
+    existing = rows.map((row) => String(row.name ?? "")).filter(Boolean);
+  } catch {
+    return;
+  }
+  if (existing.length === 0) return;
+  for (const extra of NOTE_COLUMNS) {
+    if (existing.includes(extra.column)) continue;
+    try {
+      await storage.execute(extra.ddl);
+    } catch {
+      // Concurrent isolates race here; the loser's "duplicate column" is not an error.
+    }
   }
 }

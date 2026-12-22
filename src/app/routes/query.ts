@@ -6,6 +6,7 @@ import { intParam, intParamClamped } from "../../lib/params.js";
 import { MAX_TAG_LEN } from "../constants.js";
 import { respondJsonWithEtag, respondTextWithEtag, shapeRows } from "../http/respond.js";
 import { classifyActor, normalizeFolder, normalizeTags } from "../../lib/note-utils.js";
+import { idPrefixBounds } from "../../lib/note-id.js";
 import { reciprocalRankFusion } from "../../lib/search.js";
 import type { AppContext } from "../context.js";
 import type { ApiPrefix, App } from "../types.js";
@@ -174,12 +175,12 @@ export async function executeNoteQuery(ctx: AppContext, input: QueryInput): Prom
     const useKeyset = Boolean(listKeyset) && keysetEligible;
     const echoOffset = useKeyset ? 0 : pageOffset;
     const listSql = useKeyset
-      ? `SELECT m.id, m.title, m.summary_l0, m.tags_json, m.version, m.last_actor, m.updated_at, m.folder, m.pinned, m.status
+      ? `SELECT m.id, m.title, m.summary_l0, m.tags_json, m.version, m.last_actor, m.updated_at, m.folder, m.pinned, m.status, m.superseded_by
            FROM memos m
           WHERE ${scopeWhere}
             AND (m.pinned < ? OR (m.pinned = ? AND (m.updated_at < ? OR (m.updated_at = ? AND m.id < ?))))
           ${orderBy} LIMIT ?`
-      : `SELECT m.id, m.title, m.summary_l0, m.tags_json, m.version, m.last_actor, m.updated_at, m.folder, m.pinned, m.status
+      : `SELECT m.id, m.title, m.summary_l0, m.tags_json, m.version, m.last_actor, m.updated_at, m.folder, m.pinned, m.status, m.superseded_by
            FROM memos m
           WHERE ${scopeWhere}
           ${orderBy} LIMIT ? OFFSET ?`;
@@ -231,7 +232,7 @@ export async function executeNoteQuery(ctx: AppContext, input: QueryInput): Prom
 
   // Vectorize and FTS5 now run together instead of one after the other. An exact id or a
   // `tag:` filter is a pure index lookup, so it does not pay for an embedding at all.
-  const simpleQuery = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}/i.test(q.trim()) || /^(id|tag):/i.test(q.trim());
+  const simpleQuery = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}/i.test(q.trim()) || /^(id|tag):/i.test(q.trim()) || idPrefixBounds(q) !== null;
   const wantsVector = Boolean(deps.vector) && tokens.length > 0 && pageOffset === 0 && !simpleQuery && !noiseQuery;
   const vectorPromise: Promise<Array<{ id: string; score: number }>> = wantsVector
     ? deps.vector!.search(q, Math.min(50, limit + 20)).catch(() => [])
@@ -241,6 +242,32 @@ export async function executeNoteQuery(ctx: AppContext, input: QueryInput): Prom
   let items: Array<Record<string, unknown>> = [];
   let total = 0;
   let mode = "keyword";
+
+  // vooy QA #6/#7: a short id prefix (4–35 hex digits, hyphens optional) is a direct primary-key
+  // range lookup — the FTS index holds no ids, so `q=f9048809` used to answer total:0 even when
+  // GET /pages/f9048809 found the note. When no id matches, the ordinary keyword search runs.
+  const idPrefix = idPrefixBounds(q);
+  if (idPrefix) {
+    const [cntRows, idRows] = (await deps.storage.batch([
+      {
+        sql: `SELECT COUNT(*) AS cnt FROM memos m WHERE ${scopeWhere} AND m.id >= ? AND m.id < ? AND m.id LIKE ? ESCAPE '\\'`,
+        params: [...filterParams, idPrefix.lo, idPrefix.hi, idPrefix.pattern],
+      },
+      {
+        sql: `SELECT m.id, m.title, m.summary_l0, m.tags_json, m.version, m.last_actor, m.updated_at, m.folder, m.pinned, m.status, m.superseded_by
+                FROM memos m
+               WHERE ${scopeWhere} AND m.id >= ? AND m.id < ? AND m.id LIKE ? ESCAPE '\\'
+               ${orderBy} LIMIT ? OFFSET ?`,
+        params: [...filterParams, idPrefix.lo, idPrefix.hi, idPrefix.pattern, limit, pageOffset],
+      },
+    ])) as [Array<{ cnt: number }>, Array<Record<string, unknown>>];
+    const idTotal = cntRows[0]?.cnt ?? 0;
+    if (idTotal > 0) {
+      items = idRows;
+      total = idTotal;
+      mode = "id";
+    }
+  }
 
   /**
    * Fuse the keyword ranking with the semantic one (reciprocal rank fusion, k=60).
@@ -260,7 +287,7 @@ export async function executeNoteQuery(ctx: AppContext, input: QueryInput): Prom
     if (pageIds.length === 0) return false;
     const placeholders = pageIds.map(() => "?").join(",");
     const rows = await deps.storage.query<Record<string, unknown>>(
-      `SELECT m.id, m.title, m.summary_l0, m.tags_json, m.version, m.last_actor, m.updated_at, m.folder, m.pinned, m.status
+      `SELECT m.id, m.title, m.summary_l0, m.tags_json, m.version, m.last_actor, m.updated_at, m.folder, m.pinned, m.status, m.superseded_by
          FROM memos m WHERE ${scopeWhere} AND m.id IN (${placeholders})`,
       [...filterParams, ...pageIds],
     );
@@ -275,7 +302,7 @@ export async function executeNoteQuery(ctx: AppContext, input: QueryInput): Prom
     return true;
   };
 
-  if (tokens.length > 0) {
+  if (total === 0 && tokens.length > 0) {
     const ftsExpr = tokens.map((t) => `"${t.replace(/"/g, '""')}"*`).join(" AND ");
     try {
       // The page query is LIMIT/OFFSET-bounded, so its row count is a page size —
@@ -300,7 +327,7 @@ export async function executeNoteQuery(ctx: AppContext, input: QueryInput): Prom
           params: [ftsExpr, ...filterParams, ],
         },
         {
-          sql: `SELECT m.id, m.title, m.summary_l0, m.tags_json, m.version, m.last_actor, m.updated_at, m.folder, m.pinned, m.status
+          sql: `SELECT m.id, m.title, m.summary_l0, m.tags_json, m.version, m.last_actor, m.updated_at, m.folder, m.pinned, m.status, m.superseded_by
                 FROM memos_fts f
                 JOIN memos m ON m.id = f.memo_id
                 WHERE memos_fts MATCH ? AND ${scopeWhere}
@@ -332,7 +359,7 @@ export async function executeNoteQuery(ctx: AppContext, input: QueryInput): Prom
     const [cntRows, listRows] = (await deps.storage.batch([
       { sql: `SELECT COUNT(*) AS cnt FROM memos m WHERE ${scopeWhere} AND ${where}`, params: [...filterParams, ...params] },
       {
-        sql: `SELECT m.id, m.title, m.summary_l0, m.tags_json, m.version, m.last_actor, m.updated_at, m.folder, m.pinned, m.status
+        sql: `SELECT m.id, m.title, m.summary_l0, m.tags_json, m.version, m.last_actor, m.updated_at, m.folder, m.pinned, m.status, m.superseded_by
               FROM memos m WHERE ${scopeWhere} AND ${where}
               ORDER BY m.pinned DESC,
                        (CASE WHEN lower(m.title) = lower(?) THEN 1 ELSE 0 END) DESC,
@@ -360,7 +387,7 @@ export async function executeNoteQuery(ctx: AppContext, input: QueryInput): Prom
       const ids = ranked.map((m) => m.id);
       const ph = ids.map(() => "?").join(",");
       const rows = await deps.storage.query<Record<string, unknown>>(
-        `SELECT m.id, m.title, m.summary_l0, m.tags_json, m.version, m.last_actor, m.updated_at, m.folder, m.pinned, m.status
+        `SELECT m.id, m.title, m.summary_l0, m.tags_json, m.version, m.last_actor, m.updated_at, m.folder, m.pinned, m.status, m.superseded_by
            FROM memos m WHERE ${scopeWhere} AND m.id IN (${ph})`,
         [...filterParams, ...ids],
       );
@@ -389,7 +416,7 @@ export async function executeNoteQuery(ctx: AppContext, input: QueryInput): Prom
       const [countRows, rows] = (await deps.storage.batch([
         { sql: `SELECT COUNT(*) AS cnt FROM memos m WHERE ${scopeWhere} AND (${where})`, params: [...filterParams, ...params] },
         {
-          sql: `SELECT m.id, m.title, m.summary_l0, m.tags_json, m.version, m.last_actor, m.updated_at, m.folder, m.pinned, m.status
+          sql: `SELECT m.id, m.title, m.summary_l0, m.tags_json, m.version, m.last_actor, m.updated_at, m.folder, m.pinned, m.status, m.superseded_by
                 FROM memos m WHERE ${scopeWhere} AND (${where})
                 ORDER BY m.pinned DESC, m.updated_at DESC LIMIT ? OFFSET ?`,
           params: [...filterParams, ...params, limit, pageOffset],

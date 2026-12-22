@@ -76,6 +76,21 @@ Every image below is a live capture on seed data (no personal data). Five are th
 | --- | --- |
 | <img src="docs/assets/mobile-gallery-390.png" width="240" alt="Braidlog gallery at 390x844: note cards laid out in two columns"> | <img src="docs/assets/mobile-detail-390.png" width="240" alt="Braidlog note at 390x844: the note toolbar over the body"> |
 
+## What changed on 2026-12-23 — the vooy QA nine: write `url`, error hints, `fields=tags`, `/auth/me` scope, `superseded_by`, `fold=svg`, short-id search
+
+The nine items adopted from the `vooy` first-use QA (5 P1, 4 P2) are in. Existing tokens, data and permissions are untouched (the 10 live tokens with `allowed_folders: null` still have full access).
+
+- **Write answers carry the human `url`.** `POST /api/v1/ingest` (create and dedup), `PUT/PATCH /api/v1/pages/:id` and `POST/PATCH /api/v1/comments/...` answer `url: "/?note=<id>"` (comments add `#comments`) — no more reverse-engineering `/memo/<id>` from the JS bundle.
+- **400 hints and a clear 404 split.** `ERR|invalid_ingest_payload`, `invalid_patch_payload`, `empty_content` and friends add a hint (missing field, `received_fields`, `allowed_fields`) on the second text line and in JSON (`Accept: application/json` or `?format=json`). `404 ERR|not_found` means an unknown API route/method (JSON mode adds `path`, `method`, a hint); `404 ERR|page_not_found` means no such note.
+- **`fields=tags` fixed.** List rows derive a `tags` array from `tags_json` when `fields=...,tags` asks for it, and every requested key is returned (absent → `null`).
+- **`GET /api/v1/auth/me` extended.** It now also answers `expires_at` (null = never), `allowed_folders` (null = every folder) and `comment_only`.
+- **`superseded_by` (canonical pointer).** `PATCH /api/v1/pages/:id { superseded_by: "<canonical id or short id>" | null }` links an old snapshot to its replacement; `GET /pages/:id` returns `superseded_by`, `superseded_by_title`, `superseded_by_url`, list rows carry `superseded_by`, and the wiki index marks it `⏩ 정본: [[title]]` (migration `0016`; existing rows are NULL).
+- **Fold large blocks with `&fold=svg|code|all`.** On a full read, fenced blocks of 512 B or more become `[svg 3.2KB]` / `[code 4.1KB]` at read time only (the stored note is unchanged; each fold is its own ETag). `view=summary` → `view=outline` stays the recommended first step.
+- **Short-id search.** `GET /api/v1/query?q=<first 8 hex>` resolves a UUID prefix (4–35 hex) and answers `mode: "id"`, falling back to keyword search when nothing matches.
+- **Scoped-token operations guide for sensitive folders.** Issue new external agent tokens with `POST /api/v1/tokens { agent_id, role, allowed_folders: ["아이디어","생활행정/기기"], expires_in_days }`. `allowed_folders` restricts writes, comments and exports — it does **not** filter reads (it is a write guard). Existing tokens with NULL keep full access. Procedure: `docs/SCOPED_TOKENS_GUIDE.md`.
+- **Source-label convention (optional).** Tag an important claim on its line with `[extracted]` (verbatim from a source), `[inferred]` (derived) or `[ambiguous]` (conflicting/unconfirmed). Unused labels are fine and never block a write or a check.
+- **LLM wiki index (0 tokens).** The `📚 LLM 위키 인덱스` note now opens with a sub-40-line router (MOC: folder representatives and pinned hubs with their 8-character ids), a “last 24 hours” section, and the inspection report adds `gaps` (isolated notes, empty summary/tags), a no-LLM auto-link candidate TOP 15 (recommendations only — raw bodies are never edited) and source-label counts.
+
 ## What changed on 2026-12-19 (2nd batch) — QA follow-up: per-view ETag, REST=MCP query, exact ack counts, Korean aliases, bootstrap
 
 - **ETags name the representation.** `GET /api/v1/pages/:id` puts `view`, `since_version` and `format` into its ETag, so a `summary` ETag can never answer `304` to a `full` read; `?format=toon` on pages and `/api/v1/query` now carries its own ETag/304. `/llms.txt`, `/api/v1/openapi.json`, `/api/v1/agent/guide` and MCP `tools/list` answer ETag/If-None-Match 304 with `Cache-Control` (`tools/list` also `Vary: Mcp-Method, Mcp-Name`).

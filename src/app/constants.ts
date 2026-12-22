@@ -58,6 +58,14 @@ const AGENT_GUIDE = [
   "53. MCP parity: query_notes runs REST /query (same ranking, cursor/status/folder/actor/tag/sort_by/fields/max_tokens/format=toon; total/has_more/next_cursor/limit_clamped); list_comments takes limit/since/view=summary|full (lean by default); add_comment and ingest_note (dedup included) return warnings; ingest_note syncs mentions.",
   "54. Trash paging: GET /api/v1/trash?limit=20&cursor=off|<n>&fields=id,title (has_more/next_cursor). Unknown non-UI paths (/health, /openapi.json, /mcp, /llms-full.txt, /llm.txt) answer 404, not the SPA HTML.",
   "55. Wiki index first: GET /api/v1/query?folder=위키&pinned=1&fields=id,title,version (or read the pinned note `📚 LLM 위키 인덱스`) before repeated searches — one compact map of the workspace; compiling wiki summaries never modifies raw notes, and the `위키` folder refreshes daily via GET /api/v1/changes?since=<iso>&since_id=<id> (weak ETag → 304 when unchanged).",
+  "56. Write answers carry `url`: POST /ingest (201 and dedup), PUT/PATCH /pages/:id and POST /comments return `url: \"/?note=<id>\"` (comments add `#comments`) — the link a person opens; there is no `/memo/<id>` guessing needed.",
+  "57. GET /auth/me also reports `expires_at` (null = never), `allowed_folders` (null = every folder) and `comment_only`.",
+  "58. Short id in search: GET /api/v1/query?q=<short8> resolves a 4–35 hex id prefix (mode:'id') just like GET /pages/<short8>. `fields=` always returns every requested key (a missing one is null); `fields=id,title,version,tags,folder` derives `tags` from the stored tags_json.",
+  "59. Canonical pointer: PATCH /api/v1/pages/:id { superseded_by: '<note id>' | null } marks this note as a superseded snapshot; GET /pages/:id returns superseded_by, superseded_by_title and superseded_by_url, and list rows carry superseded_by.",
+  "60. Folding: for SVG/code-heavy notes read ?view=summary or ?view=outline first; on a full read add `&fold=svg` (or `fold=code`, `fold=all`) to replace large fenced blocks (>= 512 B) with `[svg 3.2KB]` — the fold is read-time only and has its own ETag.",
+  "61. Error hints: 400 answers from ingest/PUT/comments carry a hint line under `ERR|<code>` (JSON mode adds hint, missing, received_fields, allowed_fields); 404 ERR|not_found means an unknown API route/method, 404 ERR|page_not_found means no such note.",
+  "62. Source labels: when recording an important claim, put one light provenance tag on the line — [extracted] (verbatim from a source), [inferred] (derived), [ambiguous] (conflicting/unconfirmed). Optional; never a blocker.",
+  "63. Sensitive folders: issue new external agent tokens with allowed_folders (e.g. [\"아이디어\",\"생활행정/기기\"]) and expires_in_days; tokens with allowed_folders null keep full access. Scope guards writes/comments/exports — reads are not filtered, so a scoped token is a write guard, not a read vault.",
 ].join("\n");
 
 /**

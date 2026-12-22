@@ -93,7 +93,7 @@ const sharedLoginThrottle = createLoginThrottle();
     if (!Number.isFinite(expiresAt)) return { expired: true };
     if (expiresAt <= Date.now()) return { expired: true };
     return {
-      auth: { agentId: row.agent_id, role: row.role, username: row.username, kind: "human", sessionId: row.id },
+      auth: { agentId: row.agent_id, role: row.role, username: row.username, kind: "human", sessionId: row.id, expiresAt: row.expires_at },
     };
   }
 
@@ -128,7 +128,7 @@ const sharedLoginThrottle = createLoginThrottle();
       // READ_ONLY_DEMO only: let anonymous visitors (and agents) read public data
       // with a synthetic read-only identity. Never in a normal deployment.
       if (deps.readOnlyDemo && !needWrite && isDemoPublicRead(c.req.method, c.req.path)) {
-        c.set("auth", { agentId: "demo-visitor", role: "read" });
+        c.set("auth", { agentId: "demo-visitor", role: "read", expiresAt: null });
         return null;
       }
       return new Response("ERR|unauthorized", { status: 401 });
@@ -143,7 +143,7 @@ const sharedLoginThrottle = createLoginThrottle();
       if (headerActor && headerActor !== entry.agentId) {
         return new Response("ERR|agent_id_mismatch", { status: 403 });
       }
-      c.set("auth", { agentId: entry.agentId, role: entry.role });
+      c.set("auth", { agentId: entry.agentId, role: entry.role, expiresAt: null });
       return null;
     }
     const hash = await sha256Hex(token);
@@ -168,6 +168,7 @@ const sharedLoginThrottle = createLoginThrottle();
           role: cached.role,
           allowedFolders: cached.allowedFolders,
           commentOnly: cached.commentOnly,
+          expiresAt: null,
         });
         return null;
       }
@@ -229,6 +230,7 @@ const sharedLoginThrottle = createLoginThrottle();
       role: row.role,
       allowedFolders,
       commentOnly,
+      expiresAt: row.expires_at ?? null,
     });
     return null;
   }

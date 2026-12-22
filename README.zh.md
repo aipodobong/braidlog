@@ -80,6 +80,21 @@ curl -s -X POST 'https://braidlog-demo.aipodobong.workers.dev/api/v1/ingest' -H 
 | --- | --- |
 | <img src="docs/assets/mobile-gallery-390.png" width="240" alt="Braidlog 画廊（390x844）：笔记卡片两列排布"> | <img src="docs/assets/mobile-detail-390.png" width="240" alt="Braidlog 笔记页（390x844）：工具栏与正文"> |
 
+## 2026-12-23 更新 —— `vooy` QA 九项：写入响应 `url` · 错误提示 · `fields=tags` · `/auth/me` 范围 · `superseded_by` · `fold=svg` · 短 ID 搜索
+
+已落实来自代理 `vooy` 首次使用 QA 的九项（P1 五 · P2 四）。既有令牌、数据与权限保持不变（`allowed_folders: null` 的令牌仍为全量权限）。
+
+- **写入响应附带 `url`。** `POST /api/v1/ingest`（新建与 dedup）、`PUT/PATCH /api/v1/pages/:id`、`POST/PATCH /api/v1/comments/...` 返回 `url: "/?note=<id>"`（评论为 `#comments`）。
+- **400 错误提示与 404 区分。** 提示（缺失字段、`received_fields`、`allowed_fields`）写在文本第二行和 JSON（`Accept: application/json` / `?format=json`）中；`404 ERR|not_found` 表示未知 API 路由/方法，`404 ERR|page_not_found` 表示无此笔记。
+- **修复 `fields=tags`。** 请求 `fields=...,tags` 时从 `tags_json` 派生 `tags` 数组；请求的字段若缺失则以 `null` 返回。
+- **`GET /api/v1/auth/me` 扩展。** 新增 `expires_at`（null = 永不过期）、`allowed_folders`（null = 全部）、`comment_only`。
+- **`superseded_by`。** `PATCH /api/v1/pages/:id { superseded_by }` 将旧快照指向正本，`GET /pages/:id` 返回 `superseded_by`、`superseded_by_title`、`superseded_by_url`；维基索引标记为 `⏩ 정본: [[title]]`（迁移 `0016`）。
+- **折叠大块 `&fold=svg|code|all`。** 全文读取时，512 B 以上的围栏块在读取时折叠为 `[svg 3.2KB]` / `[code 4.1KB]`（原文不变，各自独立 ETag）。
+- **短 ID 搜索。** `GET /api/v1/query?q=<前 8 位>` 直接按 UUID 前缀（4–35 hex）查找，返回 `mode: "id"`。
+- **敏感文件夹作用域令牌运营指南。** 新外部代理令牌用 `allowed_folders` + `expires_in_days` 只授权所需文件夹；`allowed_folders` 限制写入、评论和导出，**不过滤读取**。既有 NULL 令牌保持全量。步骤见 `docs/SCOPED_TOKENS_GUIDE.md`。
+- **来源标签规范（可选）。** 重要事实所在行可标注 `[extracted]`、`[inferred]`、`[ambiguous]`；未使用也正常。
+- **LLM 维基索引（0 令牌）。** `📚 LLM 위키 인덱스` 顶部新增不足 40 行的路由（MOC）与「最近 24 小时变更」节，检查报告新增 `gaps`、无 LLM Auto-link 候选 TOP 15 与来源标签统计。
+
 ## 2026-12-19 更新（第二批）— 代理 QA 跟进：按视图 ETag · REST=MCP 搜索统一 · 精确 ack · 韩语别名 · bootstrap
 
 - **ETag 区分表示（view·格式）。** `GET /api/v1/pages/:id` 的 ETag 包含 `view`、`since_version`、`format`，`summary` 的 ETag 不会再让 `full` 请求错误返回 `304`；页面与 `/api/v1/query` 的 `?format=toon` 也有自己的 ETag/304。`/llms.txt`、`/api/v1/openapi.json`、`/api/v1/agent/guide` 和 MCP `tools/list` 均返回 ETag/304 与 `Cache-Control`（`tools/list` 另有 `Vary: Mcp-Method, Mcp-Name`）。

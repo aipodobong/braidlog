@@ -81,14 +81,18 @@ function defaultTokens(item: unknown): number {
 
 /**
  * Keep only the requested fields (plus `id`, which every caller needs to act on a row).
- * An empty or unknown field list is ignored so a typo cannot blank a response.
+ *
+ * A requested field that the row does not carry comes back as `null` instead of disappearing
+ * (vooy QA #7: `fields=id,title,version,tags,folder` silently dropped `tags`, so the answer
+ * shape depended on which row happened to have which column). An empty or unknown field list
+ * is ignored so a typo cannot blank a response.
  */
 export function projectFields<T extends Record<string, unknown>>(rows: T[], fields: string[] | null): T[] {
   if (!fields || fields.length === 0) return rows;
-  const keep = new Set(["id", ...fields.filter(Boolean)]);
+  const keep = [...new Set(["id", ...fields.filter(Boolean)])];
   return rows.map((row) => {
     const out: Record<string, unknown> = {};
-    for (const [key, value] of Object.entries(row)) if (keep.has(key)) out[key] = value;
+    for (const key of keep) out[key] = Object.hasOwn(row, key) ? row[key] : null;
     return out as T;
   });
 }
