@@ -32,6 +32,7 @@ import {
   imageUrlsFromUriList,
   isImageFile,
 } from "../lib/draft-images";
+import { handleBackPop } from "../lib/back-stack";
 import { clearPendingPreview, registerPendingPreview } from "../lib/pending-previews";
 import { runClipUploads } from "../lib/clip/upload-queue";
 import { commentContent, fitsCommentContent } from "../lib/comment-photos";
@@ -333,18 +334,9 @@ export function useWorkspace() {
   const [outlineWidth, setOutlineWidth] = useState<number>(() => Number(localStorage.getItem("sn2.outlineW")) || 240);
   const mainRef = useRef<HTMLElement>(null);
   const searchRef = useRef<HTMLInputElement>(null);
-  // The open document: back closes the viewer itself, before it closes the note.
-  const docPreviewRef = useRef<{ url: string; name: string } | null>(null);
-  docPreviewRef.current = docPreview;
-  const docPreviewWasOpenRef = useRef(false);
-  useEffect(() => {
-    // Opening a document pushes one history entry so the browser back button has something to
-    // pop; closing it any other way leaves that entry alone and is not re-pushed.
-    if (docPreview && !docPreviewWasOpenRef.current) {
-      window.history.pushState({ doc: 1 }, "", window.location.href);
-    }
-    docPreviewWasOpenRef.current = Boolean(docPreview);
-  }, [docPreview]);
+  // The open document preview (`docPreview`) is an overlay layer like every other dialog: its
+  // history entry and Back handling come from `lib/back-stack` (registered in App), so Back
+  // closes the viewer before it closes the note underneath it without a private pushState.
 
   // AI Insight, Wikilink preview, Delete confirm, Stats & Import modals
   const [insightMd, setInsightMd] = useState("");
@@ -1911,12 +1903,11 @@ export function useWorkspace() {
   };
 
   useEffect(() => {
-    const onPopState = async () => {
-      // Browser back with a document open closes the document, not the note underneath it.
-      if (docPreviewRef.current) {
-        setDocPreview(null);
-        return;
-      }
+    const onPopState = async (event?: PopStateEvent) => {
+      // An overlay (FAB · voice memo · modal · drawer · composer focus · document preview) owns
+      // this Back press: `lib/back-stack` closed the top-most layer and the note address must be
+      // left exactly as it is. Only a Back with no layer open reaches the route logic below.
+      if (event && handleBackPop()) return;
       const target = noteTargetFromLocation(window.location);
       if (target) {
         // Back/forward lands on the same 0ms path as a tap: cache and list row first. A history

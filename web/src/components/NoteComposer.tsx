@@ -19,6 +19,7 @@ import type { EditorKind } from "../lib/editor";
 import { MarkdownView } from "../lib/markdown";
 import { MarkdownToolbar, type ToolbarAction } from "../lib/markdown-toolbar";
 import { DraftImageStrip } from "./ImageStrip";
+import { useBackLayer } from "../lib/back-stack";
 
 export interface NoteComposerProps {
   t: ReturnType<typeof createTranslator>;
@@ -74,6 +75,14 @@ export function NoteComposer({
 }: NoteComposerProps) {
   const [draft, setDraft] = useDraftText("draft");
   const [focused, setFocused] = useState(false);
+  // While the cursor is in the composer (FAB 「새 글」 or a tap), the phone's Back button drops
+  // focus and keeps the draft instead of leaving the app mid-sentence. The text itself lives in
+  // draft-store (and localStorage), so nothing typed is lost by the blur.
+  const [backProtected, setBackProtected] = useState(false);
+  useBackLayer("composer-focus", backProtected, () => {
+    setBackProtected(false);
+    draftRef.current?.blur();
+  });
   // Read once per change instead of once per keystroke: the picture toggle only cares whether
   // the draft holds an image, not where it is.
   const hasImage = useMemo(() => /!\[[^\]]*\]\(/.test(draft), [draft]);
@@ -158,8 +167,12 @@ export function NoteComposer({
             rows={composerFull ? 20 : 1}
             value={draft}
             onChange={(e) => setDraft(e.target.value)}
-            onFocus={() => setFocused(true)}
+            onFocus={() => {
+              setFocused(true);
+              setBackProtected(true);
+            }}
             onBlur={() => {
+              setBackProtected(false);
               if (!draft.trim()) setFocused(false);
             }}
             onPaste={(e) => void handleEditorPaste("draft", e)}

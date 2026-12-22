@@ -26,6 +26,7 @@ import { SpeechMemoModal } from "./components/SpeechMemoModal";
 import { useWorkspace } from "./hooks/useWorkspace";
 import { useSidebarWidth, SIDEBAR_MIN, SIDEBAR_MAX } from "./hooks/useSidebarWidth";
 import { setDraftText } from "./lib/draft-store";
+import { useBackLayer } from "./lib/back-stack";
 import { appendToDraft } from "./lib/fab-menu-core";
 import { buildSpeechMemoPayload, audioRecordingSupported } from "./lib/speech-memo";
 import { THEMES } from "./types";
@@ -168,6 +169,40 @@ export function App() {
     handleEditorFile, historyPreview, headings, allTags, tagCounts, agentCount, humanCount, visibleItems, actorOptions,
     summary, summaryLoaded, tagsLoaded,
     commentImages, setCommentImages } = useWorkspace();
+
+  // --- Back-button layers ---------------------------------------------------------------------
+  // Every overlay registers here (and in FabMenu / NoteComposer for their own state) so the
+  // phone's Back button closes the top-most thing on screen instead of leaving the app.
+  // lib/back-stack keeps one shared history sentinel for however many layers are open, closes
+  // them LIFO, and lets useWorkspace's popstate handler know when a Back press was consumed.
+  useBackLayer("scope-graph", scope === "graph", () => applyScope("all"));
+  useBackLayer("scope-activity", scope === "activity", () => applyScope("all"));
+  useBackLayer("stats", statsOpen, () => setStatsOpen(false));
+  useBackLayer("drawer", drawerOpen, () => setDrawerOpen(false));
+  useBackLayer("search", searchOpen, () => {
+    setSearchOpen(false);
+    if (searchText || search) clearSearch();
+  });
+  useBackLayer("composer-full", composerFull, () => setComposerFull(false));
+  useBackLayer("editor-full", editorFull, () => setEditorFull(false));
+  useBackLayer("theme-menu", themeMenuOpen, () => setThemeMenuOpen(false));
+  useBackLayer("account-menu", accountMenuOpen || accountSub !== "none", () => {
+    setAccountMenuOpen(false);
+    setAccountSub("none");
+  });
+  useBackLayer("avatars", avatarsOpen, () => setAvatarsOpen(false));
+  useBackLayer("push-panel", pushOpen, () => setPushOpen(false));
+  useBackLayer("wiki-preview", wikiPreview !== null, () => setWikiPreview(null));
+  useBackLayer("delete-confirm", deleteOpen, () => setDeleteOpen(false));
+  useBackLayer("share", shareOpen, () => setShareOpen(false));
+  useBackLayer("password", pwOpen, () => setPwOpen(false));
+  useBackLayer("invite", inviteOpen, () => setInviteOpen(false));
+  useBackLayer("trash", trashOpen, () => setTrashOpen(false));
+  useBackLayer("history", historyOpen, () => setHistoryOpen(false));
+  useBackLayer("import", importOpen, () => setImportOpen(false));
+  useBackLayer("lightbox", lightbox !== null, () => setLightbox(null));
+  useBackLayer("doc-preview", docPreview !== null, () => setDocPreview(null));
+  useBackLayer("voice-memo", voiceMode !== null, () => setVoiceMode(null));
 
   useEffect(() => {
     warmAppChunks();

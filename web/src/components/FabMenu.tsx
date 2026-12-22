@@ -26,6 +26,7 @@ import { useCallback, useEffect, useId, useRef, useState, type KeyboardEvent as 
 import { ImagePlus, Mic, PenLine, Plus, Search } from "lucide-react";
 import type { createTranslator } from "../i18n";
 import { motionFadeOnly } from "../lib/motion";
+import { useBackLayer } from "../lib/back-stack";
 import {
   FAB_CLOSE_ITEM_MS,
   FAB_CLOSE_PLUS_MS,
@@ -466,6 +467,11 @@ export function FabMenu({ t, hidden, onNewNote, onVoiceMemo, onAttach, onQuickSe
   useEffect(() => {
     if (hidden && phaseRef.current !== "closed") snapClosed();
   }, [hidden, snapClosed]);
+
+  // Phone Back while the dial is open: close the dial only (never leave the app). The layer is
+  // registered while the dial is on screen; closing it from the UI (scrim · Escape · an action)
+  // pops the shared back-stack sentinel so no ghost history entry is left behind.
+  useBackLayer("fab", open && visible, () => beginClose(true));
 
   // Escape closes the dial and hands focus back to the trigger.
   useEffect(() => {
