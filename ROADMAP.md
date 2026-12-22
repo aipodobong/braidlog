@@ -857,6 +857,23 @@ folder/tags, share `.md` 200/304 + shell alternate link, then purged (200 → 40
 
 ---
 
+## 2026-12-22 — 에이전트 입구(llms.txt·agent/guide)에 `위키` 위키 인덱스 우선 안내
+
+AI 에이전트가 여러 번 검색하기 전에 `위키` 폴더의 고정 메모 `📚 LLM 위키 인덱스`로 작업공간 전체를
+먼저 파악하도록 `/llms.txt`(14번째 줄)와 `/api/v1/agent/guide`(55번), `skills/braidlog/SKILL.md`(1h)에
+한 줄씩 추가했다(`b64e705`). 공개 저장소이므로 개인 UUID·스테이징 주소 없이 관례만 적었다:
+`GET /api/v1/query?folder=위키&pinned=1&fields=id,title,version` → 원본 노트는 불변, `위키` 폴더만 매일
+`/api/v1/changes?since=<iso>&since_id=<id>`(weak `ETag` → `304`)로 갱신. `tests/contract.test.ts`의
+가이드 줄 수(56→57)를 고치고 두 문서의 위키 문구를 단언했다.
+- **검증.** `npm test` **549/549**(40파일), `npm run typecheck` 0. 스테이징 배포 version
+  `4802c98a-5eab-4e57-a334-53deba1773a8`, `/api/v1/health` → `build_sha b64e705`,
+  `deployed_at 2026-12-22T10:26:08.007Z`. 라이브 `/llms.txt` 48줄·14번째 줄, `/api/v1/agent/guide`
+  57줄·55번째 줄 확인(둘 다 ETag/304). 라이브 `GET /api/v1/query?folder=위키&pinned=1&fields=id,title,version`
+  → `total 1`, `ef400c8c-6aa4-44b7-abe1-fecc0e423f75` `📚 LLM 위키 인덱스`.
+  CI: `b64e705`·`b839038` 푸시 후 CI·Secret scan·CodeQL 모두 success.
+
+---
+
 ## How to verify a phase
 
 ```bash
