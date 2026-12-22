@@ -372,6 +372,9 @@ export function FabMenu({ t, hidden, onNewNote, onVoiceMemo, onAttach, onQuickSe
     eng.start = performance.now();
     eng.last = eng.start;
     eng.opacityFrom = eng.opacity;
+    // The scrim fades in from wherever it is now (0 after a finished close) — not from the
+    // previous close's starting value, or a re-open would snap the dark scrim back to 1.
+    eng.scrimFrom = eng.scrim;
     if (eng.fadeOnly) {
       for (const item of eng.items) {
         item.x = 1;

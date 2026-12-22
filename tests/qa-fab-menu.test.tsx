@@ -269,6 +269,29 @@ describe("Braidlog hybrid speed-dial FAB — rendered behaviour", () => {
     expect(container.querySelector("[data-braidlog-fab-scrim]")).toBeNull();
   });
 
+  it("fades the dark scrim back in from 0 on a re-open (not from the last close's value)", () => {
+    const { container } = renderFab();
+    const trigger = triggerOf(container);
+    click(trigger);
+    settleOpen();
+    expect(Number(container.querySelector<HTMLElement>("[data-braidlog-fab-scrim]")!.style.opacity)).toBeCloseTo(1, 2);
+
+    act(() => {
+      window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+    });
+    for (let i = 0; i < 30; i += 1) step(16);
+    expect(container.querySelector("[data-braidlog-fab-scrim]")).toBeNull();
+
+    click(trigger); // re-open
+    step(16);
+    const scrim = container.querySelector<HTMLElement>("[data-braidlog-fab-scrim]")!;
+    const op = Number(scrim.style.opacity);
+    expect(op).toBeGreaterThan(0);
+    expect(op).toBeLessThan(0.6); // still fading in over 180ms
+    settleOpen();
+    expect(Number(scrim.style.opacity)).toBeCloseTo(1, 2);
+  });
+
   it("Escape folds the dial in reverse order (top row first, ease-in) and hands focus back", () => {
     const { container } = renderFab();
     const trigger = triggerOf(container);
