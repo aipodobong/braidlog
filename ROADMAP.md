@@ -1090,6 +1090,39 @@ Animate UI·Uiverse·Aceternity UI·Magic UI 등 검증된 모션 패턴 참고,
   `7 드로어→계정 메뉴→Back→Back`(계정 메뉴 → 드로어 → 홈). 스크린샷 15장
   (`back-1-fab-open-390.png` … `back-7-drawer-closed-390.png`).
 
+## 2026-12-23 — 🧭 `vooy` QA 9건 구현·배포 + LLM 위키 0토큰 3종(라우터·gaps/Auto-link·출처 태그)
+
+에이전트 `vooy`(브이)의 첫 사용 QA에서 채택한 백로그 9건(P1 5 · P2 4)을 구현·알고리즘 검증·스테이징 실배포까지 마쳤습니다. 기존 토큰·데이터·권한은 그대로입니다(`allowed_folders: null` 포함).
+
+| # | 구분 | 항목 | 구현 | 라이브 실응답 |
+| --- | --- | --- | --- | --- |
+| 1 | P1 | 쓰기 응답 `url` | `noteWebUrl()` — ingest(생성·dedup·race) · PUT/PATCH `/pages/:id` · PATCH blocks · 댓글 POST/PATCH · pin/archive · restore 응답에 `url: "/?note=<id>"`(댓글 `#comments`) | 생성 `/?note=47e148d0…` · dedup 동일 · PUT/blocks 동일 · 댓글 `#comments` PASS |
+| 2 | P1 | 400 힌트 + 404 구분 | `errWithHint` — 텍스트 2번째 줄 + JSON(`hint`·`missing`·`received_fields`·`allowed_fields`); `notFound` JSON에 `path`·`method`·힌트; `ERR\|not_found` ≠ `ERR\|page_not_found` | ingest/PUT/comment/PATCH 힌트 JSON·텍스트 PASS, `/api/v1/notes/abc` `ERR\|not_found`+힌트, `/pages/00000000` `ERR\|page_not_found` PASS |
+| 3 | P1 | `fields=tags` 수정 | `shapeRows`가 `tags_json`→`tags` 배열 파생, `projectFields`가 요청 키 누락 시 `null` 반환 | `fields=id,title,version,tags,folder` → 키 5개 + `tags:["Braidlog",…]` PASS · `no_such_field:null` PASS |
+| 4 | P1 | `/auth/me` 확장 | `expires_at`(null=무기한) · `allowed_folders`(null=전체) · `comment_only`; human session 만료 포함 | bootstrap `null/null/false`, 스코프 토큰 `["아이디어","생활행정/기기"]`+`expires_at`, 댓글 전용 `true` PASS |
+| 5 | P1 | `superseded_by` 정본 포인터 | 마이그레이션 `0016` + Worker/Node/librsql ensure, `PATCH /pages/:id`(짧은 id 해석, 자기/없는 id 400), GET page `superseded_by`·`_title`·`_url`(summary/outline 포함), 목록 행·`/changes?fields=full` 열, 위키 인덱스 `⏩ 정본: [[제목]]` | PATCH→`superseded_by` 설정, GET `title/url`, summary/list 반영, self 400·null 초기화 PASS (테스트 노트는 hard purge) |
+| 6 | P2 | 위키 인덱스 「최근 24시간 변경」 | `build_index_pages(recent_since=)` 상단 절(최대 15건) + `recent_since` 앵커를 매니페스트에 저장(변화 없으면 같은 바이트 = 쓰기 0) | live `ef400c8c` v7 「최근 24시간 변경 (31건 · 기준 12-22 03:38 KST 이후)」, 재실행 304·`needs_work:false` PASS |
+| 7 | P2 | `/query?q=<short8>` 접두어 | `lib/note-id.ts` 공유 규칙, id 범위 조회 선행(`mode:"id"`), 무매치 시 키워드 폴백 | `q=47e148d0` → `mode:"id" total:1` 해당 id PASS |
+| 8 | P2 | 대형 블록 접기 | `foldLargeBlocks` + `?fold=svg|code|all`(512 B 이상 → `[svg 2.0KB]`·`[code N KB]`, 읽기 시점만, fold별 ETag) | default `<svg>` 포함 vs `?fold=svg` `[svg 2.0KB]`·`folded_blocks` 1·ETag 상이 PASS |
+| 9 | P2 | 민감 폴더 토큰 분리 가이드 | `docs/SCOPED_TOKENS_GUIDE.md` + llms.txt/agent guide 56–63행(쓰기 가드·읽기 미필터 명시, 발급 예시·확인·호환) | llms.txt 54행·agent guide 65행에 반영 PASS, 스코프 밖 생성 `403 ERR\|folder_scope_denied` PASS |
+
+### LLM 위키 0토큰 3종 (같은 업데이트에 묶음)
+
+- **상단 Router(MOC) < 40줄**: `📚 LLM 위키 인덱스` 최상단(7행~)에 폴더별 노트 수→대표 노트, 고정 허브의 앞 8자리 ID. 실측 **20줄**(<40), `GET /pages/<id8>`·`/query?q=<id8>` 안내. 민감 주소·터널·IP·자격증명 규칙은 제목까지 확장해 라이브 인덱스 민감 주소 **0건**(`trycloudflare|pcdoor|ts.net|ngrok|192.168|10.x|172.16-31|127.0.0.1|localhost`).
+- **gaps + 무-LLM Auto-link 후보 TOP 15**: 점검 리포트(`📋 LLM 위키 점검 리포트 (2026-12-23)` `a2cf87bd`)에 `gaps`(활성 72건 기준 고립 24 · 요약 빈 0 · 태그 빈 2)와 Auto-link 후보(전체 42쌍 중 상위 15, 추천만·본문 자동 수정 없음)를 출력. 1회성 백필 83노트(첫 실행만, 0 LLM 토큰).
+- **`extracted / inferred / ambiguous` 출처 태그**: llms.txt·agent guide 62행에 규격 추가, `wiki_lint.compute_facts`가 문서별 사용 건수 집계(미사용 정상 통과, live 0/0/0·오류 0).
+- **`superseded_by`(OKF v0.3식 체인)**: 위키 인덱스 `⏩` 플래그 + `⏩ 정본: [[제목]]` 표기, 점검 리포트에 `정본 포인터(⏩ superseded_by) 표시: 0건` 집계. 현재 라이브 지정 0건(기능은 #5로 검증).
+- **위키 도구 검증**: `python3 selftest.py` **28/28**(기존 19 + 신규 9: 라우터<40줄·민감주소 0·최근 24h·gaps·Auto-link TOP15·출처태그·superseded), `wiki_compile.py --apply --json` run #6/#7(LLM 토큰 0, API 93회·2.36 MB 백필 포함), 재실행 `--dry-run` **304·needs_work false·writes 0**.
+
+### 커밋·배포·검증
+
+- **커밋**: feat `cb6cf7f` → chore(build) `e1b8fe3`("the staging worker reports cb6cf7f"). `origin/main` 푸시 완료.
+- **DB**: `wrangler d1 migrations apply DB -c wrangler.staging.jsonc --remote` → `0016_note_superseded.sql` ✅ (1건, additive `memos.superseded_by` NULL). Worker `ensureNoteColumnsSafe`로 배포 토큰 환경도 자가 치유.
+- **배포**: `wrangler deploy -c wrangler.staging.jsonc` → version **`8ad14434-06c7-43a6-ab5d-c8e33de5bce6`**; 라이브 `/api/v1/health` → `build_sha: cb6cf7f`, `deployed_at: 2026-12-22T18:36:15.139Z`.
+- **테스트**: `npm test` **648/648 (50파일)** — 신규 `tests/qa-vooy.test.ts` 11건(9항목), 기존 `contract.test.ts`의 가이드 줄 수 57→65·llms.txt 상한 50→55만 기능 추가에 맞춰 갱신. `npm run typecheck` 0.
+- **CI**: GitHub Actions `CI` · `CodeQL` · `Secret scan` 모두 `e1b8fe3` **success**.
+- **라이브 검증**: `tool-results/vooy-qa/live_verify.py` **26/26 PASS** (테스트 노트 3건·임시 토큰 1건 발급 후 전부 hard purge/revoke 확인). 위키 인덱스 `ef400c8c` v7(144줄, 라우터 20줄, 민감 0) · 리포트 `a2cf87bd` v5(정본 포인터 오타 수정 반영).
+
 ## How to verify a phase
 
 ```bash
