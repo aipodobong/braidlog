@@ -986,6 +986,59 @@ Animate UI·Uiverse·Aceternity UI·Magic UI 등 검증된 모션 패턴 참고,
   `braidlog-comments-390-reply-banner.png`(`↪ @rina님에게 답글 작성 중`) · `results2.json`. JS/콘솔 에러 0,
   FAB은 노트 열림에서 숨김·뒤로에서 복귀.
 
+---
+
+## 2026-12-23 — 하이브리드(짬뽕) 스피드 다이얼 FAB — 수직 글래스 컬럼 · 블러 스크림 · 펄스 링 · 360/20 스프링
+
+사용자 승인("진행"): 기존 부채꼴 FAB(`2861645`·`95dfd60`, 128px 90° 아크)의 4가지 문제 — 배경 분리
+부족 · 128px 90° 라벨 충돌 · 딱딱한 스프링(420/28) · 게임 메뉴 감성 부재 — 를 한 번에 해결한
+하이브리드 스피드 다이얼로 전면 개편.
+
+- **배치 — 우하단 수직 일렬(라벨 절대 안 겹침).** 4개(`새 글 · 음성 메모 · 사진·파일 · 빠른 검색`)가
+  `+` 중심축(`x=0`) 위로 **60px 센터 간격**으로 수직 정렬 — 맨 위 `새 글`이 트리거 중심 −240px,
+  맨 아래 `빠른 검색`이 −60px(트리거에 가장 가까움). 각 행은 44px 원형 글래스 버튼 + 왼쪽 8px 간격의
+  다크 글래스 캡슐 라벨(`rgba(13,16,32,0.86)` · 보라 테두리 `rgba(158,148,255,0.30)` · `blur(8px)` ·
+  12.5px/27px 높이 · `#eef0ff`). 라벨은 이제 탭하면 해당 행 액션을 실행한다. `fabItemOffset(index)` =
+  `{ x: 0, y: -(count - index) * FAB_ITEM_SPACING_PX }`; 기존 아크 기하(`FAB_RADIUS_PX`·`FAB_ARC_*`·
+  `fabItemAngle`)와 충돌 보정(`fabLabelShiftY`)은 제거 — 라벨-버튼·라벨-라벨 겹침이 구조적으로 0.
+- **시각 분리 — RPG 메뉴 감성.** 열림 스크림 `rgba(10,12,24,0.62)` + `backdrop-filter: blur(6px)`
+  (`-webkit-backdrop-filter` 포함), 열림 180ms easeOutCubic / 닫힘 120ms easeInQuad. `+`에서 **1회 펄스
+  링**(`scale 0.85 → 1.45` easeOutCubic, `opacity 0.6 → 0`, 420ms, accent 톤, JS rAF라 OS `reduce`여도
+  앱 모션 `on`이면 재생). 액션 행마다 보라/글래스 테두리(`color-mix(accent 48%, border)`)·
+  accent 글로우 box-shadow·`backdrop-filter: blur(10px)`·hover `scale 1.06` / active `scale 0.92`,
+  `+`는 active `scale 0.9` 눌림 피드백, 회전 `+`→`×`는 **0° → 135°**.
+- **비대칭 탄성 모션(JS rAF 유지).** `FAB_OPEN_SPRING = { stiffness: 360, damping: 20, mass: 1 }`
+  (ζ≈0.53 → 실측 오버슈트 **13.4%**, 1차 목표 도달 ~110–130ms·피크 ~190ms·엄격 안착 656ms). 열림
+  스태거 **32ms**(트리거 가까운 아래 행부터), 행 scale **0.72 → 1.0**, 라벨은 행보다 **24ms** 늦게
+  오른쪽 → 왼쪽 **6px** 슬라이드+페이드, `+`는 같은 스프링으로 135°. 닫힘은 오버슈트 없는 ease-in
+  **역순(윗행부터) 18ms 스태거 · 행당 130ms** + `+` 130ms. `motionFadeOnly()` 계약 그대로 — `fade`
+  (또는 `system`+reduce)는 이동·회전·스케일·펄스 없는 150ms(닫힘 120ms) opacity 페이드.
+- **라이브에서 잡은 버그(`bab6f66`).** 첫 실측에서 **재열림 시 스크림이 페이드 없이 1로 스냅** —
+  `beginOpen`이 `scrimFrom`을 갱신하지 않아 직전 닫힘의 `scrimFrom=1`을 재사용했다. `eng.scrimFrom =
+  eng.scrim` 추가 + 재열림 페이드 테스트(`qa-fab-menu` 10번째) → 실측 재열림 `0 → 0.17 → 0.39 → 0.57 → … → 1`.
+- **기능 무결성(무변경).** 콜백 4개(`onNewNote`·`onVoiceMemo`·`onAttach`·`onQuickSearch`), 노트 열림/모달/
+  입력 포커스/키보드 상승 자동 숨김, `Escape` 닫힘+트리거 포커스 복귀, 스크림 탭 닫힘, ARIA(`role=menu`/
+  `menuitem`·`aria-expanded`·`aria-controls`)·키보드(ArrowUp/Down·Home/End) 유지. `App.tsx` 무변경.
+  라이브: Escape→`expanded false`·트리거 포커스·메뉴 0, 스크림 탭→닫힘, 「새 글」→textarea 포커스·
+  main scrollTop 0·FAB 숨김, 밝은 테마(`default`) 열림 4행 opacity 1·라벨 뷰포트 내.
+- **테스트.** `tests/fab-menu-core.test.ts` **21**(기존 16 대체) + `tests/qa-fab-menu.test.tsx` **10**(기존 7 대체)
+  → 전체 **610/610 (47파일)**, 루트·웹 `tsc --noEmit` 0오류, 웹 빌드(그래프3D+앱+뷰어) green
+  (`NODE_OPTIONS=--max-old-space-size=3000`).
+- **커밋·배포.** feat `c52135e` → chore(build) `5369e97`(health `c52135e`, version `fb97562e-f5ed-4972-abba-
+  87547047f56e`) → fix `bab6f66` → chore(build) `64c7a00` → `wrangler deploy -c wrangler.staging.jsonc`
+  version **`2f6b3e93-32e3-40ac-8290-f5319e364b4d`**. 라이브 `/api/v1/health` → `build_sha: bab6f66`·
+  `deployed_at: 2026-12-22T16:40:24.869Z`; 루트가 `assets/index-BLnkkdEg.js`·`assets/index-CLpJM0yy.css` 서빙.
+  (배포 직후 첫 curl은 CF 엣지 캐시 `HIT`로 구 HTML/구 SHA를 돌려줌 → 전파 후 확인. 캡처도 캐시 전파 전
+  한 번은 구 번들을 받아 스크림 스냅이 그대로 보여 재실행, `loadedScripts: index-BLnkkdEg.js` 확인.)
+- **390×844 DPR3 실물 캡처**(Playwright, `reducedMotion: reduce`·`sn2.motion=on`, `downloads/braidlog-fab-20261223/`):
+  `fab-hybrid-open-390.png`(열림 완료) · `fab-hybrid-mid-390.png`(열림 중간 — 펄스 링 scale 1.18·opacity 0.46,
+  스태거 중간) · `fab-hybrid-collapsed-390.png` · `fab-hybrid-open-light-390.png` ·
+  `fab-hybrid-new-note-focus-390.png` · `results.json` · `capture.mjs`. JS 에러 0·콘솔 에러 0·4xx/5xx 0.
+  행 중심 x=346(트리거 중심과 동일), y=556/616/676/736(60px 간격), 라벨 4개 390px 내·겹침 0,
+  스크림 computed `backdrop-filter: blur(6px)`, 행 `blur(10px)`·라벨 `blur(8px)`. rAF 실측: 첫 이동
+  11/44/78/111ms(32ms 스태거), 최종 y −240/−180/−120/−60, 오버슈트 13.4%(새 글 272.2/240)·13.5%
+  (빠른 검색 68.1/60), 펄스 0.6·0.85 → 0·1.45, 스크림 0 → 1.
+
 ## How to verify a phase
 
 ```bash
