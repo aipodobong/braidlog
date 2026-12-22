@@ -1039,6 +1039,57 @@ Animate UI·Uiverse·Aceternity UI·Magic UI 등 검증된 모션 패턴 참고,
   11/44/78/111ms(32ms 스태거), 최종 y −240/−180/−120/−60, 오버슈트 13.4%(새 글 272.2/240)·13.5%
   (빠른 검색 68.1/60), 펄스 0.6·0.85 → 0·1.45, 스크림 0 → 1.
 
+## 2026-12-23 — 🔙 모바일 뒤로가기·히스토리 방어 — 통합 Back 레이어 스택
+
+사용자 제보("새글 누르고 여차저차 하다보면 백버튼 눌르다가 튕김"). 안드로이드/모바일 브라우저의
+뒤로가기(`popstate`)가 오버레이를 닫지 않고 앱 밖으로 나가던 문제를 **통합 뒤로가기 레이어 스택**으로
+해결.
+
+- **원인.** `web/src` 전수 검색 결과 `history.*`는 `hooks/useWorkspace.ts`의 노트 상세(`/memo/<id>`)
+  `pushState/popstate`와 `docPreview`용 `pushState({doc:1})`뿐이었다. `FabMenu`(열림),
+  `SpeechMemoModal`·`VoiceMemoModal`, 검색·모달·드로어, `새 글` 컴포저 포커스/작성 상태는 히스토리
+  엔트리가 없어 Back 한 번에 앱을 벗어났고, UI로 닫을 때 `replaceState`만 해 둔 엔트리도 어긋났다.
+- **설계 (`web/src/lib/back-stack-core.ts` + `web/src/lib/back-stack.ts`).**
+  - **공유 센티널 1엔트리.** 레이어가 하나라도 열려 있으면 현재 주소 위에 `history.pushState({ ...state,
+    __blSentinel: true }, "", location.href)` 1건만 쌓는다(여러 레이어도 1건). Back이 센티널을 pop하면
+    **최상위 레이어 1개만 닫고** `handleBackPop()`이 `true`를 반환해 `useWorkspace` 라우트 핸들러가
+    소비한다. 다른 레이어가 남아 있으면 `popstate` 핸들러 안에서 센티널을 **동기 재무장** → 연타 Back도
+    앱 밖으로 이탈하지 않고 LIFO로 하나씩 닫힌다. 주소는 변하지 않는다.
+  - **UI 닫기 정리.** 마지막 레이어를 UI(스크림·×·Escape·액션)로 닫으면 `history.back()` 1회로
+    센티널 엔트리를 제거하고 그 `popstate`는 소비(유령 엔트리 0). 한 레이어가 닫히며 다른 레이어가 같은
+    커밋에 열리면(`FAB → 음성 메모`, `FAB → 새 글`) 센티널을 그대로 유지(back/push 왕복 없음).
+  - **노트 상세 호환.** `useWorkspace`의 `onPopState` 첫 줄이 `handleBackPop()`을 호출하고 true면 반환.
+    노트(`{memoId}`) 상태를 센티널이 그대로 이어받아, 노트 위 모달을 Back으로 닫아도 노트·주소가 유지되고
+    다음 Back이 노트를 닫아 홈으로 간다. `docPreview`의 사설 `pushState({doc:1})`·popstate 분기는 제거하고
+    같은 레이어로 편입.
+  - **컴포저 보호.** `NoteComposer`가 포커스 중 레이어(`composer-focus`)를 등록 — Back은 `blur()`만 하고
+    타이핑한 초안은 `draft-store`/localStorage에 그대로 보존한다(스크린샷: `back-2-composer-*-390.png`).
+- **적용 레이어.** `FabMenu` 열림 · `composer-focus` · `composer-full` · `editor-full` · 모바일 드로어 ·
+  빠른 검색(닫으며 검색어 해제) · `scope-graph`/`scope-activity`/`stats` · 테마 메뉴 · 계정 메뉴(서브 포함) ·
+  아바타 설정 · 알림 설정 · 위키 미리보기 · 삭제 확인 · 공유 · 비밀번호 변경 · 초대 · 휴지통 · 버전 이력 ·
+  가져오기 · 라이트박스 · 문서 미리보기 · 음성 메모(Web Speech / 오디오).
+- **CI 수정(`e836b0c`).** CI는 웹 의존성 설치 전에 루트 `tsc --noEmit`(`src/**/*.ts`, `tests/**/*.ts`)을
+  돌리는데, `tests/back-stack.test.ts`가 React/DOM을 쓰는 모듈을 끌어와 TS2307(`react`)·TS2304(`window`)로
+  실패 → 상태 머신을 DOM 없는 `back-stack-core.ts`(주입식 history 포트)로 분리하고 `back-stack.ts`에
+  브라우저 포트 + `useBackLayer` 훅을 두었다. 동작 변경 없음.
+- **테스트.** `tests/back-stack.test.ts` **18**(센티널 1건·LIFO·연속 Back·UI 닫기 `history.back()` 소비·
+  FAB→음성 메모 핸드오프·정리 back 중 재열림 복구·남은 센티널 라우트 통과) + `tests/qa-back-stack-ui.test.tsx`
+  **9**(jsdom에서 실제 `FabMenu`·`NoteComposer`·`useWorkspace` popstate) → 전체 **637/637 (49파일)**,
+  루트·웹 `tsc --noEmit` 0오류, 웹 빌드 green(이번 컨테이너의 gzip 크기 단계 V8 OOM은 `reportCompressedSize`
+  일시 해제·설정 원복으로 우회, 미커밋).
+- **커밋·배포.** feat `58c2e08` → chore(build) `e896a7b`(CI typecheck 실패 확인) → fix `e836b0c` →
+  chore(build) `cc3724c` → `wrangler deploy -c wrangler.staging.jsonc` version
+  **`4eacb646-7986-469e-93f0-eaa061a2ec6b`**. 라이브 `/api/v1/health` → `build_sha: e836b0c`·
+  `deployed_at: 2026-12-22T17:07:07.071Z`; 루트가 `assets/index-CGeEz5ti.js` 서빙(배포 직후 CF 엣지
+  캐시로 구 HTML 1회 → 전파 후 확인). GitHub Actions **CI · CodeQL · Secret scan 모두 success** (`cc3724c`).
+- **390×844 실측(Playwright `page.goBack()`, `downloads/braidlog-back-20261223/`, `results-live.json`).**
+  7/7 통과, JS 에러 0·콘솔 에러 0·4xx/5xx 0, 모든 시나리오 `location.href` 앱 origin 유지:
+  `1 FAB→Back`(histLen 2→3, `__blSentinel` → 닫힘 후 `null`), `2 FAB→새 글→타이핑→Back`(TEXTAREA 포커스→
+  BODY, 초안 그대로), `3 FAB→음성 메모→Back`(dialog 1→0, FAB 복귀), `4 노트 열기→Back`(`/memo/<id>`→`/`),
+  `5 노트→버전 이력→Back→Back`(모달 닫힘·`{memoId}` 유지 → 홈), `6 FAB→빠른 검색→Back`(INPUT→닫힘),
+  `7 드로어→계정 메뉴→Back→Back`(계정 메뉴 → 드로어 → 홈). 스크린샷 15장
+  (`back-1-fab-open-390.png` … `back-7-drawer-closed-390.png`).
+
 ## How to verify a phase
 
 ```bash
