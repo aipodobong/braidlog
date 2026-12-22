@@ -5,6 +5,7 @@ import { randomHex } from "../http/keys.js";
 import { intParamClamped, isoSinceParam } from "../../lib/params.js";
 import { classifyActor } from "../../lib/note-utils.js";
 import { carriesScope, checkNoteScope, clearMentions, knownMentionActors, syncMentions, unknownMentionWarnings } from "../notes/guardrails.js";
+import { resolveCommentParent, withReplyMention } from "../notes/comment-thread.js";
 import type { AppContext } from "../context.js";
 import type { ApiPrefix, App } from "../types.js";
 
@@ -52,8 +53,12 @@ export function registerCommentShareRoutes(app: App, prefix: ApiPrefix, ctx: App
         author: string;
         created_at: string;
         updated_at: string;
+        parent_id: string | null;
+        parent_author: string | null;
       }>(
-        `SELECT id, content, author, created_at, updated_at FROM comments WHERE ${where} ORDER BY created_at ASC, id ASC LIMIT ?`,
+        `SELECT id, content, author, created_at, updated_at, parent_id,
+                (SELECT p.author FROM comments p WHERE p.id = comments.parent_id) AS parent_author
+           FROM comments WHERE ${where} ORDER BY created_at ASC, id ASC LIMIT ?`,
         params,
       );
       const hasMore = fetched.length > limit;
@@ -74,6 +79,8 @@ export function registerCommentShareRoutes(app: App, prefix: ApiPrefix, ctx: App
         ...limitClamped,
         items: page.map((row) => ({
           ...row,
+          parent_id: row.parent_id ?? null,
+          parent_author: row.parent_author ?? null,
           ...(view === "summary" ? { content: row.content.slice(0, 200) } : {}),
           actor_kind: classifyActor(row.author, humans),
         })),
@@ -93,9 +100,13 @@ export function registerCommentShareRoutes(app: App, prefix: ApiPrefix, ctx: App
         author: string;
         created_at: string;
         updated_at: string;
+        parent_id: string | null;
+        parent_author: string | null;
         memo_status: string;
       }>(
-        `SELECT c.id, c.memo_id, c.content, c.author, c.created_at, c.updated_at, m.status AS memo_status
+        `SELECT c.id, c.memo_id, c.content, c.author, c.created_at, c.updated_at, c.parent_id,
+                (SELECT p.author FROM comments p WHERE p.id = c.parent_id) AS parent_author,
+                m.status AS memo_status
            FROM comments c JOIN memos m ON m.id = c.memo_id
           WHERE c.id = ?`,
         [cid],
@@ -115,6 +126,8 @@ export function registerCommentShareRoutes(app: App, prefix: ApiPrefix, ctx: App
           content: view === "summary" ? row.content.slice(0, 200) : row.content,
           author: row.author,
           actor_kind: classifyActor(row.author, humans),
+          parent_id: row.parent_id ?? null,
+          parent_author: row.parent_author ?? null,
           created_at: row.created_at,
           updated_at: row.updated_at,
         },
@@ -141,12 +154,18 @@ export function registerCommentShareRoutes(app: App, prefix: ApiPrefix, ctx: App
         content?: unknown;
         author?: unknown;
         created_at?: unknown;
+        parent_id?: unknown;
       } | null;
       if (typeof body?.content !== "string" || !body.content.trim()) {
         return c.text(errText("empty_content", 400).body, 400);
       }
+      // One-level replies: optional parent_id must name a comment on this same note. A reply to
+      // a reply is flattened to the thread root, with the targeted author kept as @mention.
+      const parent = await resolveCommentParent(deps.storage, id, body.parent_id);
+      if (!parent.ok) return c.text(errText(parent.code, 400).body, 400);
       const content = body.content.trim();
-      if (new TextEncoder().encode(content).byteLength > MAX_COMMENT_BYTES) {
+      const finalContent = parent.normalized ? withReplyMention(content, parent.targetAuthor) : content;
+      if (new TextEncoder().encode(finalContent).byteLength > MAX_COMMENT_BYTES) {
         return c.text(errText("comment_too_large", 400).body, 400);
       }
       // Provenance override exists for one caller only: an admin migrating history needs the
@@ -163,22 +182,27 @@ export function registerCommentShareRoutes(app: App, prefix: ApiPrefix, ctx: App
         }
       }
       const humans = await actorSet();
+      const parentAuthor = parent.parentId
+        ? ((await deps.storage.first<{ author: string }>("SELECT author FROM comments WHERE id = ?", [parent.parentId]))?.author ?? null)
+        : null;
       const comment = {
         id: crypto.randomUUID(),
-        content,
+        content: finalContent,
         author,
         actor_kind: classifyActor(author, humans),
+        parent_id: parent.parentId,
+        parent_author: parentAuthor,
         created_at: createdAt,
       };
       await deps.storage.execute(
-        "INSERT INTO comments (id, memo_id, content, author, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?)",
-        [comment.id, id, content, comment.author, comment.created_at, comment.created_at],
+        "INSERT INTO comments (id, memo_id, content, author, created_at, updated_at, parent_id) VALUES (?, ?, ?, ?, ?, ?, ?)",
+        [comment.id, id, comment.content, comment.author, comment.created_at, comment.created_at, comment.parent_id],
       );
       // A comment is where an agent asks a human to change a locked note, so its mentions must
       // reach the inbox even though the note body never changes.
       const knownActors = await knownMentionActors(deps, humans);
-      await syncMentions(deps, { memoId: id, sourceType: "comment", sourceId: comment.id, content, mentionedBy: comment.author, knownActors });
-      const mentionWarnings = unknownMentionWarnings(content, knownActors);
+      await syncMentions(deps, { memoId: id, sourceType: "comment", sourceId: comment.id, content: comment.content, mentionedBy: comment.author, knownActors });
+      const mentionWarnings = unknownMentionWarnings(comment.content, knownActors);
       await emitChange(c, "comment.created", { id, version: null }, comment.author, { comment_id: comment.id });
       // The response now carries the author's kind, so the client paints 👤/🤖 on the comment it
       // just posted without re-reading the whole discussion to learn it. An @handle that matches
@@ -282,9 +306,19 @@ export function registerCommentShareRoutes(app: App, prefix: ApiPrefix, ctx: App
         return c.text(errText("comment_forbidden", 403).body, 403);
       }
       await deps.storage.execute("DELETE FROM comments WHERE id = ?", [cid]);
+      // Deleting a top-level comment takes its one-level replies with it (a reply with no
+      // parent would otherwise float as a dangling thread). Their mentions go too.
+      const replies = await deps.storage.query<{ id: string }>(
+        "SELECT id FROM comments WHERE parent_id = ? AND memo_id = ?",
+        [cid, row.memo_id],
+      );
+      if (replies.length > 0) {
+        await deps.storage.execute("DELETE FROM comments WHERE parent_id = ? AND memo_id = ?", [cid, row.memo_id]);
+        for (const reply of replies) await clearMentions(deps, "comment", reply.id);
+      }
       await clearMentions(deps, "comment", cid);
       await emitChange(c, "comment.deleted", { id: row.memo_id, version: null }, auth.agentId, { comment_id: cid });
-      return c.json({ ok: true, id: cid, deleted: true });
+      return c.json({ ok: true, id: cid, deleted: true, deleted_replies: replies.length });
     });
 
     // 2e.2 Public share links — the note body and nothing else, for whoever holds the token.

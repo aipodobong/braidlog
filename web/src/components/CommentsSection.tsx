@@ -11,7 +11,7 @@
 
 import { useEffect, useRef, useState } from "react";
 import type { ClipboardEvent as ReactClipboardEvent, Dispatch, RefObject, SetStateAction } from "react";
-import { ImagePlus, MessageSquare, Pencil, Send, Trash2 } from "lucide-react";
+import { CornerDownRight, ImagePlus, MessageSquare, Pencil, Send, Trash2, X } from "lucide-react";
 import type { createTranslator, Locale } from "../i18n";
 import { actorKind, actorName } from "../lib/actor";
 import { formatStamp } from "../lib/note-utils";
@@ -32,6 +32,9 @@ export interface CommentsSectionProps {
   demoMode: boolean;
   commentDraft: string;
   setCommentDraft: Dispatch<SetStateAction<string>>;
+  /** The comment a reply is being written for (one-level threads), or null for a top-level comment. */
+  commentReplyTo?: CommentRow | null;
+  setCommentReplyTo?: Dispatch<SetStateAction<CommentRow | null>>;
   commentBusy: boolean;
   postComment: () => void;
   attachCommentFiles: (files: FileList | File[] | null | undefined) => void;
@@ -50,6 +53,12 @@ export interface CommentsSectionProps {
   deleteComment?: (commentId: string) => Promise<boolean>;
 }
 
+/** `↪ @name` shown on a reply: a leading @mention of a flattened reply-to-reply, else the root author. */
+function replyTargetName(cm: CommentRow): string {
+  const match = /^\s*@([\p{L}\p{N}._-]+)/u.exec(cm.content ?? "");
+  return match?.[1] ?? cm.parent_author ?? "";
+}
+
 export function CommentsSection({
   t,
   locale,
@@ -62,6 +71,8 @@ export function CommentsSection({
   demoMode,
   commentDraft,
   setCommentDraft,
+  commentReplyTo,
+  setCommentReplyTo,
   commentBusy,
   postComment,
   attachCommentFiles,
@@ -159,6 +170,194 @@ export function CommentsSection({
     if (ok) setConfirmId(null);
   };
 
+  // One-level threads: top-level comments in their order, each followed by its replies
+  // (flattened to the root by the server). A reply whose parent vanished is shown as a root.
+  const threadIds = new Set(comments.map((cm) => cm.id));
+  const repliesByParent = new Map<string, CommentRow[]>();
+  const roots: CommentRow[] = [];
+  for (const cm of comments) {
+    if (cm.parent_id && threadIds.has(cm.parent_id)) {
+      const list = repliesByParent.get(cm.parent_id);
+      if (list) list.push(cm);
+      else repliesByParent.set(cm.parent_id, [cm]);
+    } else {
+      roots.push(cm);
+    }
+  }
+  const threads = roots.map((root) => ({ root, replies: repliesByParent.get(root.id) ?? [] }));
+
+  const renderComment = (cm: CommentRow, asReply: boolean) => {
+    const kind = actorKind(cm.author, cm.actor_kind);
+    const edited = Boolean(cm.updated_at && cm.created_at && cm.updated_at !== cm.created_at);
+    return (
+      <article
+        key={cm.id}
+        data-comment-id={cm.id}
+        data-comment-reply={asReply ? "1" : "0"}
+        // No per-item entrance: one card that slides in after the one above it is
+        // the "드드둑" cascade. The list as a whole arrives once, or not at all.
+        className="rounded-xl border p-2.5"
+        style={{ backgroundColor: "var(--surface-2)", borderColor: "var(--border)" }}
+      >
+        <div
+          className="mb-1 flex items-center justify-between gap-2 text-[12px]"
+          style={{ color: "var(--muted)" }}
+        >
+          <span className="flex min-w-0 items-center gap-1.5">
+            <Avatar name={cm.author} kind={kind} size={18} />
+            <span className="truncate">{actorName(cm.author)}</span>
+          </span>
+          <span className="flex shrink-0 items-center gap-1">
+            <time className="stitch-tabular" dateTime={cm.created_at}>
+              {formatStamp(cm.created_at, locale)}
+            </time>
+            {edited && <span className="text-[11px] opacity-80">· {t("comments.editedMark")}</span>}
+            {canTouch(cm) && editingId !== cm.id && confirmId !== cm.id && (
+              <span className="ml-0.5 flex items-center">
+                <button
+                  type="button"
+                  aria-label={t("comments.edit")}
+                  title={t("comments.edit")}
+                  onClick={() => {
+                    setConfirmId(null);
+                    setEditingId(cm.id);
+                    setEditDraft(cm.content);
+                  }}
+                  className="grid size-7 place-items-center rounded-md hover:opacity-70"
+                >
+                  <Pencil className="size-3.5" />
+                </button>
+                <button
+                  type="button"
+                  aria-label={t("comments.delete")}
+                  title={t("comments.delete")}
+                  onClick={() => {
+                    setEditingId(null);
+                    setConfirmId(cm.id);
+                  }}
+                  className="grid size-7 place-items-center rounded-md hover:opacity-70"
+                  style={{ color: "var(--error-text)" }}
+                >
+                  <Trash2 className="size-3.5" />
+                </button>
+              </span>
+            )}
+          </span>
+        </div>
+        {cm.parent_id && (
+          <div className="mb-1.5 flex items-center">
+            <span
+              data-comment-reply-badge=""
+              className="inline-flex max-w-full items-center gap-1 truncate rounded-full border px-2 py-0.5 text-[11px] font-medium leading-none"
+              style={{ borderColor: "var(--accent)", backgroundColor: "var(--accent-soft)", color: "var(--accent-soft-text)" }}
+            >
+              <span aria-hidden="true">↪</span>
+              <span className="truncate">@{replyTargetName(cm) || "?"}</span>
+            </span>
+          </div>
+        )}
+        {editingId === cm.id ? (
+          <div ref={editRef}>
+            <textarea
+              value={editDraft}
+              onChange={(e) => setEditDraft(e.target.value)}
+              aria-label={t("comments.edit")}
+              rows={2}
+              className="w-full resize-y rounded-lg bg-transparent p-1 text-[13px] leading-relaxed outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)]"
+              style={{ border: "1px solid var(--border)" }}
+              onKeyDown={(e) => {
+                if (e.key === "Escape") {
+                  setEditingId(null);
+                  setEditDraft("");
+                }
+                if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) void saveEdit(cm.id);
+              }}
+            />
+            <div className="mt-1.5 flex justify-end gap-1.5">
+              <button
+                type="button"
+                onClick={() => {
+                  setEditingId(null);
+                  setEditDraft("");
+                }}
+                className="stitch-btn h-7 px-2.5 text-[12px]"
+                style={{ backgroundColor: "var(--bg)" }}
+              >
+                {t("common.cancel")}
+              </button>
+              <button
+                type="button"
+                disabled={editBusy || !editDraft.trim()}
+                onClick={() => void saveEdit(cm.id)}
+                className="stitch-btn h-7 px-2.5 text-[12px] text-white disabled:opacity-40"
+                style={{ backgroundColor: "var(--accent)" }}
+              >
+                {t("comments.save")}
+              </button>
+            </div>
+          </div>
+        ) : confirmId === cm.id ? (
+          <div ref={confirmRef} className="rounded-lg p-1.5" style={{ backgroundColor: "var(--bg)" }}>
+            <p className="mb-1.5 text-[12.5px]">{t("comments.deleteConfirm")}</p>
+            <div className="flex justify-end gap-1.5">
+              <button
+                type="button"
+                onClick={() => setConfirmId(null)}
+                className="stitch-btn h-7 px-2.5 text-[12px]"
+                style={{ backgroundColor: "var(--surface-2)" }}
+              >
+                {t("common.cancel")}
+              </button>
+              <button
+                type="button"
+                disabled={deleteBusy}
+                onClick={() => void confirmDelete(cm.id)}
+                className="stitch-btn h-7 px-2.5 text-[12px] text-white disabled:opacity-40"
+                style={{ backgroundColor: "var(--error-text)" }}
+              >
+                {t("comments.delete")}
+              </button>
+            </div>
+          </div>
+        ) : (
+          <div className="comment-md">
+            {/* Images are `data:` URIs inside the comment text: the same renderer as a
+                note body, with only that one exception, keeps prose/photo order and
+                the lightbox the reader already knows. */}
+            <MarkdownView
+              content={cm.content}
+              compact
+              allowInlineDataImages
+              onImageClick={(src, alt) => setLightbox({ src, alt })}
+              externalImageLabel={t("comments.loadImage")}
+              codeLabels={{ copy: t("code.copy"), copied: t("code.copied"), failed: t("code.copyFailed") }}
+            />
+          </div>
+        )}
+        {!demoMode && setCommentReplyTo && editingId !== cm.id && (
+          <div className="mt-1 flex justify-end">
+            <button
+              type="button"
+              data-comment-reply-button={cm.id}
+              onClick={() => {
+                setCommentReplyTo(cm);
+                setEditingId(null);
+                setConfirmId(null);
+                areaRef.current?.focus();
+              }}
+              className="inline-flex items-center gap-1 rounded-md px-1.5 py-1 text-[11.5px] font-medium hover:opacity-80"
+              style={{ color: commentReplyTo?.id === cm.id ? "var(--accent-soft-text)" : "var(--muted)" }}
+              aria-label={t("comments.reply")}
+            >
+              <CornerDownRight className="size-3.5" aria-hidden="true" />
+              {t("comments.reply")}
+            </button>
+          </div>
+        )}
+      </article>
+    );
+  };
+
   return (
                 <section
                   id="comments"
@@ -191,143 +390,20 @@ export function CommentsSection({
                         {t("comments.empty")}
                       </span>
                     )}
-                    {comments.map((cm) => {
-                      const kind = actorKind(cm.author, cm.actor_kind);
-                      const edited = Boolean(cm.updated_at && cm.created_at && cm.updated_at !== cm.created_at);
-                      return (
-                      <article
-                        key={cm.id}
-                        // No per-item entrance: one card that slides in after the one above it is
-                        // the "드드둑" cascade. The list as a whole arrives once, or not at all.
-                        className="rounded-xl border p-2.5"
-                        style={{ backgroundColor: "var(--surface-2)", borderColor: "var(--border)" }}
-                      >
-                        <div
-                          className="mb-1 flex items-center justify-between gap-2 text-[12px]"
-                          style={{ color: "var(--muted)" }}
-                        >
-                          <span className="flex min-w-0 items-center gap-1.5">
-                            <Avatar name={cm.author} kind={kind} size={18} />
-                            <span className="truncate">{actorName(cm.author)}</span>
-                          </span>
-                          <span className="flex shrink-0 items-center gap-1">
-                            <time className="stitch-tabular" dateTime={cm.created_at}>
-                              {formatStamp(cm.created_at, locale)}
-                            </time>
-                            {edited && <span className="text-[11px] opacity-80">· {t("comments.editedMark")}</span>}
-                            {canTouch(cm) && editingId !== cm.id && confirmId !== cm.id && (
-                              <span className="ml-0.5 flex items-center">
-                                <button
-                                  type="button"
-                                  aria-label={t("comments.edit")}
-                                  title={t("comments.edit")}
-                                  onClick={() => {
-                                    setConfirmId(null);
-                                    setEditingId(cm.id);
-                                    setEditDraft(cm.content);
-                                  }}
-                                  className="grid size-7 place-items-center rounded-md hover:opacity-70"
-                                >
-                                  <Pencil className="size-3.5" />
-                                </button>
-                                <button
-                                  type="button"
-                                  aria-label={t("comments.delete")}
-                                  title={t("comments.delete")}
-                                  onClick={() => {
-                                    setEditingId(null);
-                                    setConfirmId(cm.id);
-                                  }}
-                                  className="grid size-7 place-items-center rounded-md hover:opacity-70"
-                                  style={{ color: "var(--error-text)" }}
-                                >
-                                  <Trash2 className="size-3.5" />
-                                </button>
-                              </span>
-                            )}
-                          </span>
-                        </div>
-                        {editingId === cm.id ? (
-                          <div ref={editRef}>
-                            <textarea
-                              value={editDraft}
-                              onChange={(e) => setEditDraft(e.target.value)}
-                              aria-label={t("comments.edit")}
-                              rows={2}
-                              className="w-full resize-y rounded-lg bg-transparent p-1 text-[13px] leading-relaxed outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)]"
-                              style={{ border: "1px solid var(--border)" }}
-                              onKeyDown={(e) => {
-                                if (e.key === "Escape") {
-                                  setEditingId(null);
-                                  setEditDraft("");
-                                }
-                                if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) void saveEdit(cm.id);
-                              }}
-                            />
-                            <div className="mt-1.5 flex justify-end gap-1.5">
-                              <button
-                                type="button"
-                                onClick={() => {
-                                  setEditingId(null);
-                                  setEditDraft("");
-                                }}
-                                className="stitch-btn h-7 px-2.5 text-[12px]"
-                                style={{ backgroundColor: "var(--bg)" }}
-                              >
-                                {t("common.cancel")}
-                              </button>
-                              <button
-                                type="button"
-                                disabled={editBusy || !editDraft.trim()}
-                                onClick={() => void saveEdit(cm.id)}
-                                className="stitch-btn h-7 px-2.5 text-[12px] text-white disabled:opacity-40"
-                                style={{ backgroundColor: "var(--accent)" }}
-                              >
-                                {t("comments.save")}
-                              </button>
-                            </div>
-                          </div>
-                        ) : confirmId === cm.id ? (
-                          <div ref={confirmRef} className="rounded-lg p-1.5" style={{ backgroundColor: "var(--bg)" }}>
-                            <p className="mb-1.5 text-[12.5px]">{t("comments.deleteConfirm")}</p>
-                            <div className="flex justify-end gap-1.5">
-                              <button
-                                type="button"
-                                onClick={() => setConfirmId(null)}
-                                className="stitch-btn h-7 px-2.5 text-[12px]"
-                                style={{ backgroundColor: "var(--surface-2)" }}
-                              >
-                                {t("common.cancel")}
-                              </button>
-                              <button
-                                type="button"
-                                disabled={deleteBusy}
-                                onClick={() => void confirmDelete(cm.id)}
-                                className="stitch-btn h-7 px-2.5 text-[12px] text-white disabled:opacity-40"
-                                style={{ backgroundColor: "var(--error-text)" }}
-                              >
-                                {t("comments.delete")}
-                              </button>
-                            </div>
-                          </div>
-                        ) : (
-                          <div className="comment-md">
-                            {/* Images are `data:` URIs inside the comment text: the same renderer as a
-                                note body, with only that one exception, keeps prose/photo order and
-                                the lightbox the reader already knows. */}
-                            <MarkdownView
-                              content={cm.content}
-                              compact
-                              allowInlineDataImages
-                              onImageClick={(src, alt) => setLightbox({ src, alt })}
-                              externalImageLabel={t("comments.loadImage")}
-                              codeLabels={{ copy: t("code.copy"), copied: t("code.copied"), failed: t("code.copyFailed") }}
-                            />
+                    {threads.map(({ root, replies }) => (
+                      <div key={root.id} className="flex flex-col gap-2" data-thread-id={root.id}>
+                        {renderComment(root, false)}
+                        {replies.length > 0 && (
+                          <div
+                            data-comment-replies={root.id}
+                            className="flex flex-col gap-2"
+                            style={{ marginLeft: 18, paddingLeft: 10, borderLeft: "2px solid var(--border)" }}
+                          >
+                            {replies.map((reply) => renderComment(reply, true))}
                           </div>
                         )}
-                      </article>
-                      );
-                    })}
+                      </div>
+                    ))}
                   </div>
                   {demoMode ? (
                     <p className="mt-2 text-xs" style={{ color: "var(--muted)" }}>
@@ -352,6 +428,26 @@ export function CommentsSection({
                         void attachCommentFiles(e.dataTransfer.files);
                       }}
                     >
+                      {commentReplyTo && (
+                        <div
+                          data-comment-reply-banner=""
+                          className="mb-1.5 flex items-center justify-between gap-2 rounded-lg border px-2.5 py-1.5 text-[12px] leading-tight"
+                          style={{ borderColor: "var(--accent)", backgroundColor: "var(--accent-soft)", color: "var(--accent-soft-text)" }}
+                        >
+                          <span className="min-w-0 truncate">
+                            {t("comments.replyingTo").replace("{name}", actorName(commentReplyTo.author))}
+                          </span>
+                          <button
+                            type="button"
+                            onClick={() => setCommentReplyTo?.(null)}
+                            aria-label={t("comments.replyCancel")}
+                            title={t("comments.replyCancel")}
+                            className="grid size-7 shrink-0 place-items-center rounded-md hover:opacity-80"
+                          >
+                            <X className="size-4" />
+                          </button>
+                        </div>
+                      )}
                       <input
                         ref={commentFileRef}
                         type="file"
@@ -405,7 +501,7 @@ export function CommentsSection({
                           value={commentDraft}
                           onChange={(e) => setCommentDraft(e.target.value)}
                           onPaste={pasteIntoComment}
-                          placeholder={commentDropHot ? t("comments.dropHere") : t("comments.placeholder")}
+                          placeholder={commentDropHot ? t("comments.dropHere") : commentReplyTo ? t("comments.replyPlaceholder") : t("comments.placeholder")}
                           aria-label={t("comments.placeholder")}
                           className="min-h-9 min-w-0 flex-1 resize-none rounded-xl bg-transparent px-1.5 py-2 text-[13px] leading-relaxed outline-none focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)]"
                         />

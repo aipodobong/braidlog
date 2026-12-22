@@ -200,6 +200,14 @@ export const GUARDRAIL_COLUMNS: Array<{ table: string; column: string; ddl: stri
 ];
 
 /**
+ * Column added for one-level comment replies (`migrations/0015_comment_replies.sql`):
+ * `comments.parent_id` — NULL for a top-level comment, the root comment's id for a reply.
+ */
+export const COMMENT_COLUMNS: Array<{ table: string; column: string; ddl: string }> = [
+  { table: "comments", column: "parent_id", ddl: "ALTER TABLE comments ADD COLUMN parent_id TEXT NULL" },
+];
+
+/**
  * Additive schema for the "collaboration & organisation" batch (mirrors
  * `migrations/0003_collab_org.sql`). D1 applies that file through
  * `wrangler d1 migrations apply`; a Node SQLite database (local server, every
@@ -246,6 +254,12 @@ export function ensureCollabSchema(db: DatabaseSync): void {
     db.exec(editReason.ddl);
   }
 
+  // 0015: one-level replies on comments (NULL = a top-level comment).
+  const commentColumns = tableColumns("comments");
+  if (commentColumns.length > 0 && !commentColumns.includes("parent_id")) {
+    db.exec(COMMENT_COLUMNS[0].ddl);
+  }
+
   const tokenColumns = tableColumns("agent_tokens");
   if (tokenColumns.length > 0) {
     if (!tokenColumns.includes("expires_at")) {
@@ -263,6 +277,8 @@ export function ensureCollabSchema(db: DatabaseSync): void {
       "CREATE INDEX IF NOT EXISTS idx_memos_actor_updated ON memos(last_actor, updated_at DESC)",
       "CREATE INDEX IF NOT EXISTS idx_snapshots_created_at ON memo_snapshots(created_at DESC)",
       "CREATE INDEX IF NOT EXISTS idx_comments_created_at ON comments(created_at DESC)",
+      // 0015 (one-level replies): the thread lookup by parent.
+      "CREATE INDEX IF NOT EXISTS idx_comments_parent ON comments(parent_id)",
       "CREATE INDEX IF NOT EXISTS idx_stats_created ON agent_api_stats(created_at)",
       // 0012 (the index the SSE cursor poll reads by `updated_at` alone).
       "CREATE INDEX IF NOT EXISTS idx_memos_updated ON memos(updated_at, id)",
@@ -491,5 +507,34 @@ export async function ensureBlogColumns(storage: StorageAdapter): Promise<void> 
         // Concurrent isolates race here; the loser's "duplicate column" is not an error.
       }
     }
+  }
+}
+
+/**
+ * Add `comments.parent_id` when missing (`migrations/0015_comment_replies.sql`), for a deploy
+ * database whose API token cannot run `wrangler d1 migrations apply`. Reads `PRAGMA table_info`
+ * first (SQLite has no `ADD COLUMN IF NOT EXISTS`) and creates the lookup index afterwards.
+ */
+export async function ensureCommentColumns(storage: StorageAdapter): Promise<void> {
+  let existing: string[] = [];
+  try {
+    const rows = await storage.query<{ name?: string }>("PRAGMA table_info(comments)");
+    existing = rows.map((row) => String(row.name ?? "")).filter(Boolean);
+  } catch {
+    return; // no comments table yet; 0001 creates it with the column
+  }
+  if (existing.length === 0) return;
+  for (const extra of COMMENT_COLUMNS) {
+    if (existing.includes(extra.column)) continue;
+    try {
+      await storage.execute(extra.ddl);
+    } catch {
+      // Concurrent isolates race here; the loser's "duplicate column" is not an error.
+    }
+  }
+  try {
+    await storage.execute("CREATE INDEX IF NOT EXISTS idx_comments_parent ON comments(parent_id)");
+  } catch {
+    // A read-only replica answers reads with the old shape rather than failing the request.
   }
 }

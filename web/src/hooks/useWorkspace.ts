@@ -142,6 +142,9 @@ export function useWorkspace() {
   // textarea never shows a 200 KB data URI.
   const [commentImages, setCommentImages] = useState<string[]>([]);
   const [commentDropHot, setCommentDropHot] = useState(false);
+  // The comment this reply is being written for (one-level threads): the banner above the
+  // comment box reads `↪ @author님에게 답글 작성 중` and the next post sends `parent_id`.
+  const [commentReplyTo, setCommentReplyTo] = useState<CommentRow | null>(null);
   // Motion targets and the share link's "copied" flag.
   const [shareCopied, setShareCopied] = useState(false);
   const sharePanelRef = useRef<HTMLDivElement | null>(null);
@@ -1156,6 +1159,7 @@ export function useWorkspace() {
     setCommentsLoading(false);
     setCommentDraft("");
     setCommentImages([]);
+    setCommentReplyTo(null);
     setCommentBusy(false);
     setInsightMd("");
     setInsightLoading(false);
@@ -1708,6 +1712,7 @@ export function useWorkspace() {
     if (!detailId) {
       setComments([]);
       setCommentDraft("");
+      setCommentReplyTo(null);
       setCommentsError(false);
       setCommentsLoading(false);
       return;
@@ -2022,10 +2027,11 @@ export function useWorkspace() {
       return;
     }
     const reqId = ++detailReqRef.current;
-    // A comment draft and its photos belong to the note they were written on.
+    // A comment draft, its photos and a reply target belong to the note they were written on.
     if (openNoteIdRef.current !== id) {
       setCommentDraft("");
       setCommentImages([]);
+      setCommentReplyTo(null);
     }
     openNoteIdRef.current = id;
     setSelectedId(id);
@@ -3430,7 +3436,9 @@ export function useWorkspace() {
       const res = await fetch(`/api/v1/pages/${encodeURIComponent(targetId)}/comments`, {
         method: "POST",
         headers: authHeaders(),
-        body: JSON.stringify({ content: text }),
+        // A reply rides the same endpoint: `parent_id` is the comment this one answers (the server
+        // flattens a reply to a reply onto the thread root and @mentions the targeted author).
+        body: JSON.stringify({ content: text, ...(commentReplyTo ? { parent_id: commentReplyTo.id } : {}) }),
       });
       if (res.ok) {
         const data = (await res.json()) as { comment: CommentRow };
@@ -3443,6 +3451,9 @@ export function useWorkspace() {
           setComments(next);
           setCommentDraft("");
           setCommentImages([]);
+          setCommentReplyTo(null);
+        } else {
+          setCommentReplyTo(null);
         }
       } else {
         showToast(statusMessage(res.status));
@@ -3497,9 +3508,14 @@ export function useWorkspace() {
         return false;
       }
       const base = cache.commentsOf(targetId) ?? (openNoteIdRef.current === targetId ? comments : []);
-      const next = base.filter((row) => row.id !== commentId);
+      // Deleting a top-level comment takes its one-level replies with it (the server deletes the
+      // same rows), so the cache never keeps a reply whose parent is gone.
+      const next = base.filter((row) => row.id !== commentId && row.parent_id !== commentId);
       rememberComments(targetId, next);
       if (openNoteIdRef.current === targetId) setComments(next);
+      if (commentReplyTo && (commentReplyTo.id === commentId || commentReplyTo.parent_id === commentId)) {
+        setCommentReplyTo(null);
+      }
       showToast(t("comments.deleted"));
       return true;
     } catch {
@@ -3636,6 +3652,7 @@ export function useWorkspace() {
     inviteBusy, inviteMsg, setInviteMsg, inviteOutput, setInviteOutput, inviteShare, setInviteShare, tokens, tokensLoading, tokensError, trashOpen,
     setTrashOpen, trashRows, trashBusy, historyOpen, setHistoryOpen, historyRows, historyCurrent, historyPick,
     setHistoryPick, historyBusy, comments, commentsLoading, commentsError, commentDraft, setCommentDraft,
+    commentReplyTo, setCommentReplyTo,
     commentBusy, commentFileRef, commentImages, setCommentImages, toast, draftRef, editRef, toolbarFileRef, composerFull, setComposerFull,
     editorFull, setEditorFull, showToast, loadList, loadActivity, loadMore, signIn, signOut, changePassword,
     dropTargetProps, trashDropProps, folderActions: { create: createFolder, rename: renameFolder, remove: deleteFolder, moveUncategorized: moveUncategorizedToFolder }, hideEmptyUncategorized, toggleHideEmptyUncategorized, moveMemoToFolder, trashMemoById, openShare, setShareEnabled, shareUrl, attachCommentFiles, detailId,

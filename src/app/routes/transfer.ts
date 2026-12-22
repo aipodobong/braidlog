@@ -45,7 +45,7 @@ export function registerImportRoute(app: App, prefix: ApiPrefix, ctx: AppContext
         return c.text("ERR|import_payload_too_large", 413);
       }
       const rawImport = readImport.text;
-      type ImportComment = { id?: string; content: string; author?: string; created_at?: string; updated_at?: string };
+      type ImportComment = { id?: string; content: string; author?: string; created_at?: string; updated_at?: string; parent_id?: string | null };
       type ImportFile = {
         id?: string;
         path: string;
@@ -98,6 +98,7 @@ export function registerImportRoute(app: App, prefix: ApiPrefix, ctx: AppContext
               author: typeof row.author === "string" && row.author ? row.author : undefined,
               created_at: typeof row.created_at === "string" ? row.created_at : undefined,
               updated_at: typeof row.updated_at === "string" ? row.updated_at : undefined,
+              parent_id: typeof row.parent_id === "string" && row.parent_id ? row.parent_id : null,
             });
             commentsByMemo.set(memoId, list);
           }
@@ -278,7 +279,7 @@ export function registerImportRoute(app: App, prefix: ApiPrefix, ctx: AppContext
         folder: string;
         pinned: number;
         status: string;
-        comments: Array<{ id: string; content: string; author: string; created_at: string; updated_at: string }>;
+        comments: Array<{ id: string; content: string; author: string; created_at: string; updated_at: string; parent_id?: string | null }>;
         fromManifest: boolean;
       }> = [];
       for (const f of body.files) {
@@ -350,6 +351,7 @@ export function registerImportRoute(app: App, prefix: ApiPrefix, ctx: AppContext
             author: typeof cm.author === "string" && cm.author ? cm.author : auth.agentId,
             created_at: typeof cm.created_at === "string" && cm.created_at ? cm.created_at : now,
             updated_at: typeof cm.updated_at === "string" && cm.updated_at ? cm.updated_at : now,
+            parent_id: typeof cm.parent_id === "string" && cm.parent_id ? cm.parent_id : null,
           }));
         // A note inside a ZIP folder (`work/auction/x.md`) keeps that folder; an admin
         // re-importing our own manifest also restores its explicit folder, pin and status.
@@ -473,8 +475,8 @@ export function registerImportRoute(app: App, prefix: ApiPrefix, ctx: AppContext
           if (batchCommentIds.has(cm.id)) continue;
           batchCommentIds.add(cm.id);
           statements.push({
-            sql: "INSERT OR IGNORE INTO comments (id, memo_id, content, author, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?)",
-            params: [cm.id, item.id, cm.content, cm.author, cm.created_at, cm.updated_at],
+            sql: "INSERT OR IGNORE INTO comments (id, memo_id, content, author, created_at, updated_at, parent_id) VALUES (?, ?, ?, ?, ?, ?, ?)",
+            params: [cm.id, item.id, cm.content, cm.author, cm.created_at, cm.updated_at, cm.parent_id ?? null],
           });
         }
         imported++;
@@ -682,18 +684,19 @@ export function registerExportRoute(app: App, prefix: ApiPrefix, ctx: AppContext
         author: string;
         created_at: string;
         updated_at: string;
+        parent_id?: string | null;
       }> = [];
       for (;;) {
         const last = commentRows[commentRows.length - 1];
         const page = last
           ? await deps.storage.query<(typeof commentRows)[number]>(
-              `SELECT id, memo_id, content, author, created_at, updated_at FROM comments
+              `SELECT id, memo_id, content, author, created_at, updated_at, parent_id FROM comments
                 WHERE (created_at > ? OR (created_at = ? AND id > ?))
                 ORDER BY created_at ASC, id ASC LIMIT ?`,
               [last.created_at, last.created_at, last.id, EXPORT_CHUNK],
             )
           : await deps.storage.query<(typeof commentRows)[number]>(
-              `SELECT id, memo_id, content, author, created_at, updated_at FROM comments
+              `SELECT id, memo_id, content, author, created_at, updated_at, parent_id FROM comments
                ORDER BY created_at ASC, id ASC LIMIT ?`,
               [EXPORT_CHUNK],
             );
@@ -837,6 +840,7 @@ export function registerExportRoute(app: App, prefix: ApiPrefix, ctx: AppContext
               content: cm.content,
               created_at: cm.created_at,
               updated_at: cm.updated_at,
+              parent_id: cm.parent_id ?? null,
             })),
             edges: edgesByMemo.get(r.id) ?? [],
           });
@@ -959,13 +963,13 @@ export function registerJsonExportRoutes(app: App, prefix: ApiPrefix, ctx: AppCo
           for (;;) {
             const page = lastComment
               ? await deps.storage.query<Record<string, unknown>>(
-                  `SELECT id, memo_id, content, author, created_at, updated_at FROM comments
+                  `SELECT id, memo_id, content, author, created_at, updated_at, parent_id FROM comments
                     WHERE (created_at > ? OR (created_at = ? AND id > ?))
                     ORDER BY created_at ASC, id ASC LIMIT ?`,
                   [lastComment.created_at, lastComment.created_at, lastComment.id, JSON_EXPORT_CHUNK],
                 )
               : await deps.storage.query<Record<string, unknown>>(
-                  `SELECT id, memo_id, content, author, created_at, updated_at FROM comments
+                  `SELECT id, memo_id, content, author, created_at, updated_at, parent_id FROM comments
                    ORDER BY created_at ASC, id ASC LIMIT ?`,
                   [JSON_EXPORT_CHUNK],
                 );

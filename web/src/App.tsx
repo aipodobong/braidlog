@@ -22,10 +22,12 @@ import { Sidebar } from "./components/Sidebar";
 import { ActivityFeed, NoteFeed } from "./components/NoteFeed";
 import { FabMenu } from "./components/FabMenu";
 import { VoiceMemoModal } from "./components/VoiceMemoModal";
+import { SpeechMemoModal } from "./components/SpeechMemoModal";
 import { useWorkspace } from "./hooks/useWorkspace";
 import { useSidebarWidth, SIDEBAR_MIN, SIDEBAR_MAX } from "./hooks/useSidebarWidth";
 import { setDraftText } from "./lib/draft-store";
 import { appendToDraft } from "./lib/fab-menu-core";
+import { buildSpeechMemoPayload, audioRecordingSupported } from "./lib/speech-memo";
 import { THEMES } from "./types";
 
 // The office/Hangul viewer is a large lazy chunk: a reader who never opens a document never
@@ -127,8 +129,9 @@ export function App() {
   // Which overlay is open. The notification panel is the shell's own (it owns no workspace data
   // beyond the token), so its flag lives here rather than in `useWorkspace`.
   const [pushOpen, setPushOpen] = useState(false);
-  // The voice memo modal (FAB → MediaRecorder → composer draft) is the shell's own too.
-  const [voiceOpen, setVoiceOpen] = useState(false);
+  // The voice memo sheet (FAB → 0-cost Web Speech ko-KR → note, or the MediaRecorder audio
+  // memo as the fallback for browsers without speech recognition) is the shell's own too.
+  const [voiceMode, setVoiceMode] = useState<"speech" | "audio" | null>(null);
   const { locale, setLocale, t, theme, setTheme, motion, setMotion, themeMenuOpen, setThemeMenuOpen, accountMenuOpen,
     setAccountMenuOpen, accountSub, setAccountSub, token, pwOpen, setPwOpen, pwCurrent, setPwCurrent, pwNext,
     setPwNext, pwConfirm, setPwConfirm, pwBusy, pwMsg, setPwMsg, dragMemoId, setDragMemoId, dropFolder,
@@ -151,6 +154,7 @@ export function App() {
     inviteBusy, inviteMsg, setInviteMsg, inviteOutput, setInviteOutput, inviteShare, setInviteShare, tokens, tokensLoading, tokensError, trashOpen,
     setTrashOpen, trashRows, trashBusy, historyOpen, setHistoryOpen, historyRows, historyCurrent, historyPick,
     setHistoryPick, historyBusy, comments, commentsLoading, commentsError, commentDraft, setCommentDraft,
+    commentReplyTo, setCommentReplyTo,
     commentBusy, commentFileRef, toast, draftRef, editRef, toolbarFileRef, composerFull, setComposerFull,
     editorFull, setEditorFull, showToast, loadList, loadActivity, loadMore, signIn, signOut, changePassword,
     dropTargetProps, trashDropProps, folderActions, hideEmptyUncategorized, toggleHideEmptyUncategorized, moveMemoToFolder, trashMemoById, openShare, setShareEnabled, shareUrl, attachCommentFiles, detailId,
@@ -182,7 +186,7 @@ export function App() {
     readOnly ||
     composerFull ||
     drawerOpen ||
-    voiceOpen ||
+    voiceMode !== null ||
     shareOpen ||
     pwOpen ||
     inviteOpen ||
@@ -268,15 +272,50 @@ export function App() {
     if (searchOpen) searchRef.current?.focus();
     else toggleSearch();
   };
-  // 2. 음성 메모: the recorded audio is uploaded by the modal; its Markdown lands in the draft
-  //    (kept if the reader had already typed something) and the composer opens ready to send.
+  // 2. 음성 메모 (0원 Web Speech ko-KR): the recognised text is saved as a new note through
+  //    POST /api/v1/ingest (first line = auto title, body = transcript, tag 음성메모).
+  const handleSpeechSave = async (transcript: string): Promise<boolean> => {
+    const payload = buildSpeechMemoPayload(transcript, new Date(), {
+      titleLabel: t("voice.memoTitle"),
+      folder: composerFolder.trim() || folderFilter || "음성메모",
+    });
+    try {
+      const res = await fetch("/api/v1/ingest", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          ...(token ? { Authorization: `Bearer ${token}` } : {}),
+        },
+        body: JSON.stringify(payload),
+      });
+      if (!res.ok) return false;
+      const created = (await res.json().catch(() => ({}))) as { id?: string };
+      setVoiceMode(null);
+      showToast(t("voice.savedSpeech"));
+      if (created.id) {
+        void loadList(search);
+        void openDetail(created.id);
+      }
+      return true;
+    } catch {
+      return false;
+    }
+  };
+  // Audio fallback (MediaRecorder): the recorded file is uploaded by the modal; its Markdown
+  // lands in the draft (kept if the reader had already typed something) and the composer opens.
   const handleVoiceSave = (markdown: string) => {
     setDraftText("draft", (prev) => appendToDraft(prev, markdown));
     setComposerTab("write");
-    setVoiceOpen(false);
+    setVoiceMode(null);
     mainRef.current?.scrollTo({ top: 0 });
     window.setTimeout(() => draftRef.current?.focus(), 80);
     showToast(t("voice.saved"));
+  };
+  const handleVoiceTextFallback = () => {
+    setVoiceMode(null);
+    mainRef.current?.scrollTo({ top: 0 });
+    setComposerTab("write");
+    window.setTimeout(() => draftRef.current?.focus(), 60);
   };
 
   return (
@@ -895,6 +934,8 @@ export function App() {
                 commentsFadeRef={commentsFadeRef}
                 commentDraft={commentDraft}
                 setCommentDraft={setCommentDraft}
+                commentReplyTo={commentReplyTo}
+                setCommentReplyTo={setCommentReplyTo}
                 commentBusy={commentBusy}
                 postComment={postComment}
                 attachCommentFiles={attachCommentFiles}
@@ -1089,13 +1130,22 @@ export function App() {
         t={t}
         hidden={fabHidden}
         onNewNote={fabNewNote}
-        onVoiceMemo={() => setVoiceOpen(true)}
+        onVoiceMemo={() => setVoiceMode("speech")}
         onAttach={fabAttach}
         onQuickSearch={fabQuickSearch}
       />
 
-      {voiceOpen && (
-        <VoiceMemoModal t={t} token={token} onClose={() => setVoiceOpen(false)} onSave={handleVoiceSave} />
+      {voiceMode === "speech" && (
+        <SpeechMemoModal
+          t={t}
+          onClose={() => setVoiceMode(null)}
+          onSave={handleSpeechSave}
+          onTextFallback={handleVoiceTextFallback}
+          onSwitchAudio={audioRecordingSupported() ? () => setVoiceMode("audio") : undefined}
+        />
+      )}
+      {voiceMode === "audio" && (
+        <VoiceMemoModal t={t} token={token} onClose={() => setVoiceMode(null)} onSave={handleVoiceSave} />
       )}
     </div>
   );

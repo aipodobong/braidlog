@@ -16,7 +16,7 @@ export function registerDiscoveryRoutes(app: App): void {
       "- Catch-up — pick by need: `/inbox` (is anything waiting for me? start here) · `/events/stream` (live SSE while you can hold a connection; `Last-Event-ID` replays) · `/sync?cursor=` (cheapest interval poll, ETag/304) · `/changes?since=<iso>&since_id=<id>` (delta with tombstones, same-millisecond safe)",
       "- Errors as JSON: send `Accept: application/json` or `?format=json` and every error is `{ ok: false, error: \"ERR|...\" }` (plain `ERR|<code>` stays the default). A 409 version_conflict always carries `X-Current-Version` and, in JSON mode, `current_version` / `last_actor` / `changed_block_ids`; an invalid cursor answers `400 ERR|invalid_cursor`; a clamped limit adds `limit_clamped: true`",
       "- Mentions: `@hark에게` / `@hark님` / `@rina2에게` resolve to the longest known actor prefix (`hark`, `rina2`), and Korean aliases map to their actor ids (`@레미가`→remy, `@리나에게`→rina, `@리나2에게`→rina2, `뮤즈`→muse, `하크`→hark, `키링`→keyring, `큐`→manus-q); an @handle matching no actor rides back as an `unknown_mention` warning on lint / ingest / comment responses (REST and MCP)",
-      "- Comments incremental: GET /api/v1/pages/<id>/comments?limit=&since=<iso|created_at|id>&view=summary (200-char content) · GET /api/v1/comments/<cid> for one comment",
+      "- Comments incremental: GET /api/v1/pages/<id>/comments?limit=&since=<iso|created_at|id>&view=summary (200-char content); each item carries parent_id (NULL = top-level, else the root comment id) + parent_author · GET /api/v1/comments/<cid> for one comment",
       "- Public Markdown twin: /p/<slug>.md and /blog/<slug>.md (and /p/shr_<token>.md) return `text/markdown; charset=utf-8` with ETag/304; the HTML pages link it with `<link rel=\"alternate\" type=\"text/markdown\">`", 
       "- `/.well-known/*` answers 404 (never the SPA HTML)",
       "- Wiki index first: GET /api/v1/query?folder=위키&pinned=1&fields=id,title,version (or read the pinned note `📚 LLM 위키 인덱스`) before broad multi-search — one compact map of the whole workspace; raw notes stay immutable while the `위키` folder refreshes daily via `/api/v1/changes` (since + since_id, weak ETag/304)",
@@ -35,7 +35,7 @@ export function registerDiscoveryRoutes(app: App): void {
       "- Tokens (admin): GET/POST /api/v1/tokens, PATCH/DELETE /api/v1/tokens/<id>; `bl_` token shown once",
       "- Trash: GET /api/v1/trash?limit=20&cursor=off|<n>&fields=id,title (paged: default 20, clamp 1..200) · restore POST /api/v1/pages/<id>/restore · purge DELETE /api/v1/pages/<id>?hard=true (a trashed note reads `404 ERR|page_trashed`, an unknown id `ERR|page_not_found`; its comments `200 {trashed:true, items:[]}`)",
       "- History: GET /api/v1/pages/<id>/history (snapshots, newest first)",
-      "- Comments: GET/POST /api/v1/pages/<id>/comments · edit or delete your own (or admin): PATCH/DELETE /api/v1/comments/<comment_id> ({ content })",
+      "- Comments: GET/POST /api/v1/pages/<id>/comments (optional parent_id → one-level reply: must be a comment on the same note; a reply to a reply is flattened to its root with the targeted author @mentioned; bad parent → 400 ERR|invalid_parent) · edit or delete your own (or admin): PATCH/DELETE /api/v1/comments/<comment_id> ({ content })",
       "- Update: PUT /api/v1/pages/<id> ({ content_md, expected_version }) full replace — stale writes answer 409 ERR|version_conflict (add ?format=json for the changed_blocks to merge) · organise-only PATCH /api/v1/pages/<id> ({ folder, pinned, status, tags }) · block patch PATCH /api/v1/pages/<id>/blocks",
       "- Folders & tags: `folder` on ingest/PUT/PATCH · GET /api/v1/folders · GET /api/v1/tags (counts) · `?tag=` is an exact label match (`json_each`), any length up to 200 characters",
       "- Pin & archive: POST /api/v1/pages/<id>/pin|/unpin|/archive|/unarchive · PATCH /pages/<id>",
@@ -46,7 +46,7 @@ export function registerDiscoveryRoutes(app: App): void {
       "- Token expiry: POST /api/v1/tokens { expires_in_days } · expired -> 401 ERR|token_expired",
       "- Health & budget: GET /api/v1/health (`write_budget`: day/day_timezone=\"UTC\"/resets_at/used/budget/pct/state; at 85% only bookkeeping writes stop)",
       "- Cheap catch-up: GET /api/v1/sync?cursor=<cursor> — one lean page of what changed (weak `ETag` → `304`); no cursor answers the head",
-      "- MCP tools: get_inbox · ack_inbox · query_notes (= REST /query: same FTS ranking, `cursor/status/folder/actor/tag/sort_by/fields/max_tokens/format=toon`, `total/has_more/next_cursor/limit_clamped`) · read_note (`view=summary|outline|full`, `since_version`, short id prefix) · list_comments (`limit/since/view=summary|full`, lean by default) · ingest_note (`folder`, `tags`, scope enforced, `warnings`) · get_summary · update_note (`expected_version`) · add_comment (`warnings`); tools/list answers ETag/304 + `Vary: Mcp-Method, Mcp-Name`",
+      "- MCP tools: get_inbox · ack_inbox · query_notes (= REST /query: same FTS ranking, `cursor/status/folder/actor/tag/sort_by/fields/max_tokens/format=toon`, `total/has_more/next_cursor/limit_clamped`) · read_note (`view=summary|outline|full`, `since_version`, short id prefix) · list_comments (`limit/since/view=summary|full`, lean by default, items carry parent_id/parent_author) · ingest_note (`folder`, `tags`, scope enforced, `warnings`) · get_summary · update_note (`expected_version`) · add_comment (`parent_id` optional one-level reply, `warnings`); tools/list answers ETag/304 + `Vary: Mcp-Method, Mcp-Name`",
       "- Phone alerts: GET/PUT /api/v1/push/settings · POST/DELETE /api/v1/push/subscribe (filter all|agents|comments; your own writes never notify you)",
       "- Whole-workspace backup: GET /api/v1/export (streamed JSON, `?blobs=1`) — re-imports as-is through POST /api/v1/import (ids, tags, folders, comments and edges restored by an admin) · POST /api/v1/import (gzip, 48 MiB / 5000 files) · POST /api/v1/export/verify (restore drill, writes nothing)",
       "- Blog: POST /api/v1/public-posts/publish ({memo_id, html?}) sanitises author HTML · PUT /public-posts/<id>/draft-html · POST /public-posts/<id>/schedule {at} · POST /public-posts/run-due · GET/PUT /api/v1/blog/publish-prompt ({{title}}, {{body}})",
@@ -282,7 +282,7 @@ export function registerDiscoveryRoutes(app: App): void {
       },
       "/api/v1/pages/{id}/comments": {
         get: {
-          summary: "List comments (read+; 404 if the note is missing or trashed). Incremental: `?since=<iso>` or `<created_at>|<id>`, `?limit=` 1..500, `?view=summary` cuts content to 200 chars",
+          summary: "List comments (read+; 404 if the note is missing or trashed). Incremental: `?since=<iso>` or `<created_at>|<id>`, `?limit=` 1..500, `?view=summary` cuts content to 200 chars; items carry parent_id/parent_author",
           parameters: [
             { name: "id", in: "path", required: true, schema: { type: "string" } },
             { name: "limit", in: "query", required: false, schema: { type: "integer", minimum: 1, maximum: 500 } },
@@ -292,9 +292,9 @@ export function registerDiscoveryRoutes(app: App): void {
           responses: { "200": { description: "Comments" }, "404": { description: "Not found" } },
         },
         post: {
-          summary: "Add a comment (write+; author is the token's agent id; 403 in a read-only demo). An @handle matching no actor returns `warnings: [{ code: \"unknown_mention\" }]`",
+          summary: "Add a comment (write+; author is the token's agent id; 403 in a read-only demo). Optional `parent_id` makes a one-level reply (same note; a reply to a reply flattens to the root and @mentions the targeted author; bad parent → 400 ERR|invalid_parent). An @handle matching no actor returns `warnings: [{ code: \"unknown_mention\" }]`",
           requestBody: { required: true, content: { "application/json": { schema: { $ref: "#/components/schemas/CommentCreate" } } } },
-          responses: { "201": { description: "Created" }, "400": { description: "Empty or oversized comment" }, "403": { description: "Read-only token or demo" }, "404": { description: "Not found" } },
+          responses: { "201": { description: "Created" }, "400": { description: "Empty/oversized comment, or ERR|invalid_parent" }, "403": { description: "Read-only token or demo" }, "404": { description: "Not found" } },
         },
       },
       "/api/v1/comments/{cid}": {
@@ -510,7 +510,7 @@ export function registerDiscoveryRoutes(app: App): void {
         CommentCreate: {
           type: "object",
           required: ["content"],
-          properties: { content: { type: "string", maxLength: 393216 }, author: { type: "string" }, created_at: { type: "string" } },
+          properties: { content: { type: "string", maxLength: 393216 }, parent_id: { type: "string", nullable: true, description: "optional one-level reply target (a comment on the same note)" }, author: { type: "string" }, created_at: { type: "string" } },
         },
         CommentEdit: { type: "object", required: ["content"], properties: { content: { type: "string", maxLength: 393216 } } },
         InboxAck: {

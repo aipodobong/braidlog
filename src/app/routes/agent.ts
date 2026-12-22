@@ -7,6 +7,7 @@ import { intParamClamped, isoSinceParam } from "../../lib/params.js";
 import { parseFieldsParam } from "../../lib/search.js";
 import { buildLocalInsight, diffBlocks, extractHeadingsL1, extractSummaryL0, extractTags, extractTitle, markdownToBlocks, normalizeFolder, normalizeTags, publicBlocks, sha256Hex, stripFrontmatter } from "../../lib/note-utils.js";
 import { carriesScope, checkNoteWrite, checkTokenWrite, knownMentionActors, syncMentions, unknownMentionWarnings } from "../notes/guardrails.js";
+import { resolveCommentParent, withReplyMention } from "../notes/comment-thread.js";
 import { ackAgentInbox, readAgentInbox } from "./inbox.js";
 import { outlineHeadings, resolveMemoId } from "./notes.js";
 import { executeNoteQuery } from "./query.js";
@@ -89,7 +90,7 @@ const MCP_TOOLS = [
   {
     name: "list_comments",
     description:
-      "List the comments on a note (id accepts a short prefix). Lean by default: view=summary cuts each content to 200 chars; pass view=full for the whole text; optional limit 1..500 and since=<iso> or <created_at>|<id>",
+      "List the comments on a note (id accepts a short prefix). Lean by default: view=summary cuts each content to 200 chars; pass view=full for the whole text; optional limit 1..500 and since=<iso> or <created_at>|<id>; items carry parent_id (NULL = top-level, else the root comment id) and parent_author",
     inputSchema: {
       type: "object",
       properties: {
@@ -138,10 +139,11 @@ const MCP_TOOLS = [
   },
   {
     name: "add_comment",
-    description: "Comment on a note without editing it (the way a comment-only agent proposes a change)",
+    description:
+      "Comment on a note without editing it (the way a comment-only agent proposes a change). Optional parent_id makes it a one-level reply: it must be a comment on the same note, and a reply to a reply is flattened to its thread root (the targeted author is @mentioned in the text)",
     inputSchema: {
       type: "object",
-      properties: { id: { type: "string" }, content: { type: "string" } },
+      properties: { id: { type: "string" }, content: { type: "string" }, parent_id: { type: "string" } },
       required: ["id", "content"],
     },
     annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
@@ -657,7 +659,9 @@ export function registerMcpRoute(app: App, prefix: ApiPrefix, ctx: AppContext): 
                 ? [memo.id, sinceIso, limit + 1]
                 : [memo.id, limit + 1];
             const rows = await deps.storage.query<Record<string, unknown>>(
-              `SELECT id, content, author, created_at, updated_at FROM comments WHERE ${where} ORDER BY created_at ASC, id ASC LIMIT ?`,
+              `SELECT id, content, author, created_at, updated_at, parent_id,
+                      (SELECT p.author FROM comments p WHERE p.id = comments.parent_id) AS parent_author
+                 FROM comments WHERE ${where} ORDER BY created_at ASC, id ASC LIMIT ?`,
               sqlParams,
             );
             const hasMore = rows.length > limit;
@@ -1103,8 +1107,6 @@ export function registerMcpRoute(app: App, prefix: ApiPrefix, ctx: AppContext): 
             const text = args.content.trim();
             // A comment is capped like a REST comment (MAX_COMMENT_BYTES), and a folder scope still
             // applies: a token issued for one folder must not comment elsewhere.
-            const bytes = new TextEncoder().encode(text).byteLength;
-            if (bytes > MAX_COMMENT_BYTES) return rpcError(-32602, "Comment is too long", "comment_too_long");
             if (carriesScope(auth)) {
               const row = await deps.storage.first<{ folder: string | null }>("SELECT folder FROM memos WHERE id = ?", [id]);
               const folder = String(row?.folder ?? "");
@@ -1112,11 +1114,21 @@ export function registerMcpRoute(app: App, prefix: ApiPrefix, ctx: AppContext): 
               const within = allowed.some((entry) => folder === entry || folder.startsWith(`${entry}/`));
               if (!within) return rpcError(-32003, "Folder scope denied", "folder_scope_denied");
             }
+            // Optional one-level reply (same rules as REST POST /pages/:id/comments).
+            const parent = await resolveCommentParent(deps.storage, id, args.parent_id);
+            if (!parent.ok) return rpcError(-32602, "Invalid params: parent_id must name a comment on this note", "invalid_parent");
+            const commentText = parent.normalized ? withReplyMention(text, parent.targetAuthor) : text;
+            if (new TextEncoder().encode(commentText).byteLength > MAX_COMMENT_BYTES) {
+              return rpcError(-32602, "Comment is too long", "comment_too_long");
+            }
             const commentId = crypto.randomUUID();
             const now = new Date().toISOString();
+            const parentAuthor = parent.parentId
+              ? ((await deps.storage.first<{ author: string }>("SELECT author FROM comments WHERE id = ?", [parent.parentId]))?.author ?? null)
+              : null;
             await deps.storage.execute(
-              "INSERT INTO comments (id, memo_id, content, author, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?)",
-              [commentId, id, text, auth.agentId, now, now],
+              "INSERT INTO comments (id, memo_id, content, author, created_at, updated_at, parent_id) VALUES (?, ?, ?, ?, ?, ?, ?)",
+              [commentId, id, commentText, auth.agentId, now, now, parent.parentId],
             );
             // Same mention sync and warnings as REST POST /pages/:id/comments: an MCP comment that
             // @mentions an actor must reach that actor's inbox, and an unknown handle rides back
@@ -1127,11 +1139,11 @@ export function registerMcpRoute(app: App, prefix: ApiPrefix, ctx: AppContext): 
               memoId: id,
               sourceType: "comment",
               sourceId: commentId,
-              content: text,
+              content: commentText,
               mentionedBy: auth.agentId,
               knownActors: commentActors,
             });
-            const mentionWarnings = unknownMentionWarnings(text, commentActors);
+            const mentionWarnings = unknownMentionWarnings(commentText, commentActors);
             await emitChange(c, "comment.created", { id, version: null }, auth.agentId, { comment_id: commentId, via: "mcp" });
             return textResult({
               ok: true,
@@ -1139,6 +1151,8 @@ export function registerMcpRoute(app: App, prefix: ApiPrefix, ctx: AppContext): 
               comment_id: commentId,
               author: auth.agentId,
               created_at: now,
+              parent_id: parent.parentId,
+              parent_author: parentAuthor,
               ...(mentionWarnings.length ? { warnings: mentionWarnings } : {}),
             });
           }

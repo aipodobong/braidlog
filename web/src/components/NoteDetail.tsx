@@ -169,6 +169,9 @@ export interface NoteDetailProps {
   commentsFadeRef: RefObject<HTMLDivElement>;
   commentDraft: string;
   setCommentDraft: Dispatch<SetStateAction<string>>;
+  /** The comment a reply is being written for (one-level threads), or null for a top-level comment. */
+  commentReplyTo?: CommentRow | null;
+  setCommentReplyTo?: Dispatch<SetStateAction<CommentRow | null>>;
   commentBusy: boolean;
   postComment: () => void;
   attachCommentFiles: (files: FileList | File[] | null | undefined) => void;
@@ -424,6 +427,8 @@ export function NoteDetail({
   commentsFadeRef,
   commentDraft,
   setCommentDraft,
+  commentReplyTo,
+  setCommentReplyTo,
   commentBusy,
   postComment,
   attachCommentFiles,
@@ -1134,6 +1139,8 @@ export function NoteDetail({
                   demoMode={demoMode}
                   commentDraft={commentDraft}
                   setCommentDraft={setCommentDraft}
+                  commentReplyTo={commentReplyTo}
+                  setCommentReplyTo={setCommentReplyTo}
                   commentBusy={commentBusy}
                   postComment={postComment}
                   attachCommentFiles={attachCommentFiles}

@@ -133,6 +133,10 @@ export interface CommentRow {
   created_at: string;
   /** Present once the comment has been edited (or the server answered with the column). */
   updated_at?: string;
+  /** NULL/absent = a top-level comment; otherwise the id of the root comment this reply belongs to. */
+  parent_id?: string | null;
+  /** Author of the root comment (the `↪ @작성자` badge), filled by the server on reads. */
+  parent_author?: string | null;
 }
 
 /** The theme catalogue: shown in the sidebar account menu and in the header's palette menu. */
