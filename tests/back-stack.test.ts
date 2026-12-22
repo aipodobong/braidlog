@@ -1,5 +1,5 @@
 /**
- * 2026-12-23 — mobile Back button protection (`web/src/lib/back-stack.ts`).
+ * 2026-12-23 — mobile Back button protection (`web/src/lib/back-stack-core.ts`).
  *
  * The phone's Back button is the browser's Back: a `popstate` on the session history. These
  * tests drive the controller over a fake session history and hold the contract:
@@ -22,7 +22,7 @@ import {
   BackStackController,
   isBackSentinelState,
   type BackHistoryPort,
-} from "../web/src/lib/back-stack";
+} from "../web/src/lib/back-stack-core";
 
 const BASE_URL = "https://braidlog.example/";
 
