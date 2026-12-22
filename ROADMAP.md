@@ -931,7 +931,8 @@ Animate UI·Uiverse·Aceternity UI·Magic UI 등 검증된 모션 패턴 참고,
   1초 녹음→오디오 미리듣기→초안 `🎤 음성 메모 · 0:01 · 2026-12-22 23:32`+링크(라이브 200 `audio/webm`
   inline 17,796B WebM), 노트 열면 FAB 사라지고 뒤로 오면 복귀, 밝은 테마 열림 캡처도 확인. 검증 업로드
   4건(테스트 png 2·webm 2)은 D1 `files`에서 정확히 삭제 후 404 확인.
-- **커밋.** feat `2861645`, chore(build) `4121170`, docs(roadmap) 이 커밋 — 푸시 후 CI는 아래 기록.
+- **커밋·CI.** feat `2861645`, chore(build) `4121170`, docs(roadmap) `ae5bc92`를 `main`에 푸시(12-22 23:33 KST).
+  GitHub Actions CI·CodeQL·Secret scan 모두 `ae5bc92`에서 success.
 
 ---
 
