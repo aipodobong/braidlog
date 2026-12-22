@@ -942,6 +942,22 @@ describe("Braidlog Contract Suite (48 checks)", () => {
     expect(notImage.status).toBe(415);
     expect(await notImage.text()).toBe("ERR|unsupported_media_type");
 
+    // Voice memos (the FAB's 음성 메모) ride the same D1 fallback and are served inline so the
+    // attachment link plays in the browser.
+    const noBlobAudio = new FormData();
+    noBlobAudio.set("file", new File([new Uint8Array([4, 5, 6])], "voice-memo.webm", { type: "audio/webm" }));
+    const audioCreated = await noBlobApp.request("/api/v1/files", {
+      method: "POST",
+      headers: { Authorization: "Bearer tok-write" },
+      body: noBlobAudio,
+    });
+    expect(audioCreated.status).toBe(201);
+    const audioMeta = (await audioCreated.json()) as { url: string };
+    const audioServed = await noBlobApp.request(audioMeta.url);
+    expect(audioServed.status).toBe(200);
+    expect(audioServed.headers.get("content-type")).toBe("audio/webm");
+    expect(audioServed.headers.get("content-disposition") ?? "").toContain("inline");
+
     const health = (await (await app.request("/api/v1/health")).json()) as { blob_enabled: boolean };
     expect(health.blob_enabled).toBe(true);
     const fallbackHealth = (await (await noBlobApp.request("/api/v1/health")).json()) as { blob_enabled: boolean };

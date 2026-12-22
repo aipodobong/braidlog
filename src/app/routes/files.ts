@@ -48,8 +48,9 @@ export function registerFileRoutes(app: App, prefix: ApiPrefix, ctx: AppContext)
       const declaredType =
         file.type && file.type.length < 200 && file.type !== "application/octet-stream" ? file.type : "";
       const contentType = declaredType || guessed;
-      // The D1 fallback stores photos only (the 5 GB database is not a general file host).
-      if (blob.imagesOnly && !/^image\//i.test(contentType)) {
+      // The D1 fallback stores photos and short voice memos only (the 5 GB database is not a
+      // general file host): image/* and audio/* share the 1.5 MiB per-file ceiling.
+      if (blob.imagesOnly && !/^(?:image|audio)\//i.test(contentType)) {
         return c.text("ERR|unsupported_media_type", 415);
       }
       try {

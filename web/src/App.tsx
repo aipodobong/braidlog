@@ -20,8 +20,12 @@ import {
 import { ErrorBoundary } from "./components/ErrorBoundary";
 import { Sidebar } from "./components/Sidebar";
 import { ActivityFeed, NoteFeed } from "./components/NoteFeed";
+import { FabMenu } from "./components/FabMenu";
+import { VoiceMemoModal } from "./components/VoiceMemoModal";
 import { useWorkspace } from "./hooks/useWorkspace";
 import { useSidebarWidth, SIDEBAR_MIN, SIDEBAR_MAX } from "./hooks/useSidebarWidth";
+import { setDraftText } from "./lib/draft-store";
+import { appendToDraft } from "./lib/fab-menu-core";
 import { THEMES } from "./types";
 
 // The office/Hangul viewer is a large lazy chunk: a reader who never opens a document never
@@ -123,6 +127,8 @@ export function App() {
   // Which overlay is open. The notification panel is the shell's own (it owns no workspace data
   // beyond the token), so its flag lives here rather than in `useWorkspace`.
   const [pushOpen, setPushOpen] = useState(false);
+  // The voice memo modal (FAB → MediaRecorder → composer draft) is the shell's own too.
+  const [voiceOpen, setVoiceOpen] = useState(false);
   const { locale, setLocale, t, theme, setTheme, motion, setMotion, themeMenuOpen, setThemeMenuOpen, accountMenuOpen,
     setAccountMenuOpen, accountSub, setAccountSub, token, pwOpen, setPwOpen, pwCurrent, setPwCurrent, pwNext,
     setPwNext, pwConfirm, setPwConfirm, pwBusy, pwMsg, setPwMsg, dragMemoId, setDragMemoId, dropFolder,
@@ -168,6 +174,29 @@ export function App() {
   // Which screen owns the column, and whether the list has ever been one of them.
   const feedVisible =
     !viewerTestRoute && !statsOpen && !selectedId && scope !== "graph" && scope !== "activity";
+  // The bottom-right RPG speed-dial FAB belongs to the list/home screen only: any open note,
+  // graph/activity/stats screen, modal, drawer or dropdown hides it (FabMenu also hides itself
+  // while an input has focus or the phone keyboard is up).
+  const fabHidden =
+    !feedVisible ||
+    readOnly ||
+    composerFull ||
+    drawerOpen ||
+    voiceOpen ||
+    shareOpen ||
+    pwOpen ||
+    inviteOpen ||
+    trashOpen ||
+    historyOpen ||
+    importOpen ||
+    deleteOpen ||
+    wikiPreview !== null ||
+    lightbox !== null ||
+    docPreview !== null ||
+    pushOpen ||
+    avatarsOpen ||
+    themeMenuOpen ||
+    accountMenuOpen;
   // A ref, not state: the render that first shows the feed draws it anyway, and a note opening
   // must not pay for a second render just to learn that the feed stays mounted.
   const feedMountedRef = useRef(false);
@@ -216,6 +245,38 @@ export function App() {
     if (!target) return;
     if ("trash" in target) void trashMemoById(id);
     else void moveMemoToFolder(id, target.folder);
+  };
+
+  // --- FAB actions -------------------------------------------------------------------------
+  // 1. 새 글: the composer is the first card of the list — scroll to it and focus its textarea.
+  const fabNewNote = () => {
+    mainRef.current?.scrollTo({ top: 0 });
+    setComposerTab("write");
+    window.setTimeout(() => draftRef.current?.focus(), 60);
+  };
+  // 3. 사진·파일: the existing attachment flow (pickEditorFile → handleEditorFile uploads and
+  //    inserts Markdown at the composer caret). Called synchronously in the click so mobile
+  //    browsers keep the file picker's user activation.
+  const fabAttach = () => {
+    mainRef.current?.scrollTo({ top: 0 });
+    setComposerTab("write");
+    pickEditorFile("draft");
+  };
+  // 4. 빠른 검색: the existing search input at the head of the list.
+  const fabQuickSearch = () => {
+    mainRef.current?.scrollTo({ top: 0 });
+    if (searchOpen) searchRef.current?.focus();
+    else toggleSearch();
+  };
+  // 2. 음성 메모: the recorded audio is uploaded by the modal; its Markdown lands in the draft
+  //    (kept if the reader had already typed something) and the composer opens ready to send.
+  const handleVoiceSave = (markdown: string) => {
+    setDraftText("draft", (prev) => appendToDraft(prev, markdown));
+    setComposerTab("write");
+    setVoiceOpen(false);
+    mainRef.current?.scrollTo({ top: 0 });
+    window.setTimeout(() => draftRef.current?.focus(), 80);
+    showToast(t("voice.saved"));
   };
 
   return (
@@ -1023,6 +1084,19 @@ export function App() {
           dismissToast={dismissToast}
         />
       </Suspense>
+
+      <FabMenu
+        t={t}
+        hidden={fabHidden}
+        onNewNote={fabNewNote}
+        onVoiceMemo={() => setVoiceOpen(true)}
+        onAttach={fabAttach}
+        onQuickSearch={fabQuickSearch}
+      />
+
+      {voiceOpen && (
+        <VoiceMemoModal t={t} token={token} onClose={() => setVoiceOpen(false)} onSave={handleVoiceSave} />
+      )}
     </div>
   );
 }

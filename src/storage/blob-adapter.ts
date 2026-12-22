@@ -16,7 +16,7 @@ export interface BlobAdapter {
   delete(key: string): Promise<void>;
   /** Per-file ceiling this store enforces (bytes); absent = the global 10 MB upload cap. */
   readonly maxFileBytes?: number;
-  /** True when this store accepts photos only (the D1 fallback is for images). */
+  /** True when this store accepts only photos and short audio (the D1 fallback). */
   readonly imagesOnly?: boolean;
 }
 
