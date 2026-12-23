@@ -121,11 +121,18 @@ describe("Braidlog Contract Suite (48 checks)", () => {
     // stays a one-screen file, so the ceiling moves with the features and not to "however long
     // it gets". The vooy QA round added write urls, superseded_by, fold=svg, error hints,
     // /auth/me scope fields, scoped-token guidance and source labels → ceiling 55.
-    expect(llmsText.split("\n").length).toBeLessThanOrEqual(55);
+    // The HTML fenced-block contract (sandbox="", exact CSP, stripped tags, DO/DON'T checklist)
+    // added six lines → ceiling 60.
+    expect(llmsText.split("\n").length).toBeLessThanOrEqual(60);
     expect(llmsText).toContain("/api/v1/sync");
     expect(llmsText).toContain("/api/v1/push/settings");
     expect(llmsText).toContain("folder=위키&pinned=1");
     expect(llmsText).toContain("LLM 위키 인덱스");
+    expect(llmsText).toContain("HTML fenced block");
+    expect(llmsText).toContain("sandbox=\"\"");
+    expect(llmsText).toContain("default-src 'none'; img-src data: https:; style-src 'unsafe-inline' https:; font-src https: data:");
+    expect(llmsText).toContain("tbody");
+    expect(llmsText).toContain("DON'T");
   });
 
   it("2. Scoped auth enforces read-only vs write tokens with ERR| codes", async () => {

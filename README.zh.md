@@ -295,7 +295,7 @@ INP 不变（打开 32~64ms、返回 56~80ms、一次搜索按键 16~24ms、切�
 - **贴合屏幕的侧边栏。** 拖动右边缘调节宽度（220–420px，保存在 `localStorage`，可用 ←/→，双击复位）；行高在手机上为 44px，桌面端更紧凑（`md:min-h-8`）。
 - **笔记铺满窗口。** 去掉了居中的窄宽度：手机上卡片直达屏幕边缘，画廊视图用 `repeat(auto-fill, minmax(270px, 1fr))` 填满剩余宽度。
 - **会解释的知识图谱。** 没有连线时会说明为什么是网格，提供“返回列表”按钮，并可按文件夹或标签分组显示。
-- **HTML 草稿预览。** ```html 代码块经 DOMPurify 处理后渲染在空的 `sandbox=""` iframe 中（文档自带 `default-src 'none'` CSP）；笔记的“复制 HTML”会复制可直接粘贴到博客编辑器的片段。
+- **HTML 草稿预览。** ```html 代码块经 DOMPurify 处理后渲染在空的 `sandbox=""` iframe 中，文档 CSP 为 `default-src 'none'; img-src data: https:; style-src 'unsafe-inline' https:; font-src https: data:`。只有静态 HTML 能生效 —— `<script>`（含 JSON-LD）、`<iframe>`、`<object>`、`<embed>`、`<form>`、`<base>`、`<link>`、`<meta>`、`on*` 事件和 `javascript:` URL 会被移除，只保留 `<style>`、内联 CSS、`https:`/`data:` 图片和 `https:` 字体，因此靠 JavaScript 填充的表格或筛选按钮会显示空白。笔记的“复制 HTML”会复制可直接粘贴到博客编辑器的 HTML 片段。
 - **留存下来的 AI 洞察。** 洞察保存在笔记上（`insight_md`、`insight_version`、`insight_updated_at`，迁移 `0007`），重新打开仍在；正文更新后会标记为过期并提供“重新生成”。
 - **更省 token 的检索。** `fields=`、`max_tokens=` 在服务端裁剪响应，`GET /changes?since=` 提供带删除标记的增量同步，搜索并行执行 FTS5 与 Vectorize 并用 RRF 融合。
 - **源自 X 的动效。** 手机 380ms、桌面 255ms 的 `cubic-bezier(0.32, 0.72, 0, 1)`，浮层 150ms，开启“减少动态效果”时为 150ms 淡入。

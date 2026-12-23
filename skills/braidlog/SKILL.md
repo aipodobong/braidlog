@@ -104,6 +104,26 @@ Before running several searches for workspace-wide context, read the orientation
 note — one compact map of every note in the workspace. Raw notes stay immutable while the `위키` folder
 is refreshed daily from `GET /api/v1/changes?since=<iso>&since_id=<id>` (weak `ETag` → `304`).
 
+### 1i. HTML Fenced Block (`html`) — Static HTML Only
+
+A fenced code block whose language is `html` (also `htm` / `xhtml`, or a dropped `.html` file) is rendered in
+the web app as an HTML draft preview. Write **static HTML only** — nothing in the block runs JavaScript.
+
+- **Sandbox**: sanitised with DOMPurify (`FORBID_TAGS`: `script, iframe, object, embed, form, base, link, meta`;
+  `FORBID_ATTR`: `srcdoc`; `on*` handlers and `javascript:` URLs removed), then drawn in
+  `<iframe sandbox="" referrerpolicy="no-referrer">` via `srcDoc`. The wrapper document's CSP is exactly
+  `default-src 'none'; img-src data: https:; style-src 'unsafe-inline' https:; font-src https: data:`.
+- **Allowed**: static HTML, `<style>` blocks and inline `style="..."` CSS, `https://` or `data:` images,
+  `https://` fonts (`@import` / stylesheet) with a system font fallback.
+- **Stripped / dead in preview**: `<script>` (JSON-LD `application/ld+json` included), `<iframe>`, `<object>`,
+  `<embed>`, `<form>`, `<base>`, `<link>`, `<meta>`, `on*` inline handlers, `javascript:` URLs, `srcdoc`.
+- **Checklist**: (1) no JS-built DOM — a `<div id="grid">` or `<tbody>` filled by `<script>` stays empty; write
+  every card, row and table cell out as real HTML; (2) filter / sort / tab buttons cannot work without JS;
+  (3) never reference a missing attachment or relative URL (the sandbox has no file access); (4) `<link>`,
+  `<meta>` and JSON-LD do not survive the preview.
+- **DO**: `<table><tbody><tr><td>2025</td><td>12%</td></tr></tbody></table>` + `<style>`.
+  **DON'T**: `<tbody id="t"></tbody><script>t.innerHTML = ...</script>` — the preview stays blank.
+
 ## 2. Deterministic Script First
 
 Do not write ad-hoc `curl` or Python one-liners for routine operations. Run the included zero-dependency helper (`scripts/sn.mjs`) using Node 22+:

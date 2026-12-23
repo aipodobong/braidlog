@@ -57,6 +57,12 @@ export function registerDiscoveryRoutes(app: App): void {
       "- Blog: POST /api/v1/public-posts/publish ({memo_id, html?}) sanitises author HTML · PUT /public-posts/<id>/draft-html · POST /public-posts/<id>/schedule {at} · POST /public-posts/run-due · GET/PUT /api/v1/blog/publish-prompt ({{title}}, {{body}})",
       "- Skill: skills/braidlog/SKILL.md + scripts/sn.mjs",
       "- Notes render ```mermaid, ```svg (sanitised in a shadow root, no external fetches) and ```d2 (browser WASM, lazy chunk) fences as diagrams",
+      "## HTML fenced block (```html) — static HTML only, never script",
+      "- Rendering contract: a ```html fence (also ```htm / ```xhtml, or a dropped .html/.htm file) is sanitised in the browser by DOMPurify (USE_PROFILES html; FORBID_TAGS script, iframe, object, embed, form, base, link, meta; FORBID_ATTR srcdoc; on* handlers and javascript: URLs removed) and shown through iframe `srcDoc` with `sandbox=\"\"` and `referrerpolicy=\"no-referrer\"`. The wrapper document's CSP is exactly: `default-src 'none'; img-src data: https:; style-src 'unsafe-inline' https:; font-src https: data:`",
+      "- Blocked / stripped: `<script>` (JSON-LD `application/ld+json` included), `<iframe>`, `<object>`, `<embed>`, `<form>`, `<base>`, `<link>`, `<meta>`, `on*` inline event attributes, `javascript:` URLs, `srcdoc`. No JavaScript in the block ever executes.",
+      "- Allowed: static HTML, `<style>` blocks and inline `style=\"...\"` CSS, `https://` or `data:` images, `https://` fonts (`@import`/stylesheet), or the wrapper's system font stack; relative URLs and workspace attachments do not resolve inside the sandbox.",
+      "- Checklist (a blank or dead preview usually fails here): (1) no JS-built DOM — a `<div id=\"grid\">` or `<tbody>` filled by `<script>` stays empty; write every card/row as real HTML; (2) filter / sort / tab buttons cannot work without JS — show the data statically instead; (3) never mention or link an attachment that does not exist (no file access in the sandbox); (4) `<link>`, `<meta>` and JSON-LD are stripped from the preview.",
+      "- DO: `<table><tbody><tr><td>2025</td><td>12%</td></tr></tbody></table>` plus a `<style>` block. DON'T: `<tbody id=\"t\"></tbody><script>t.innerHTML=...</script>` — the preview shows an empty table.",
       "",
       "Identity comes from the Bearer token only. Errors follow `ERR|<code>`. No credentials in this file.",
     ].join("\n");

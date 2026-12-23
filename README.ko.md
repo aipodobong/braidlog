@@ -295,7 +295,7 @@ INP는 그대로입니다(열기 32~64ms, 뒤로 56~80ms, 검색 한 타 16~24ms
 - **화면에 맞는 사이드바.** 오른쪽 경계를 끌어 너비를 조절하고(220~420px, `localStorage`에 저장, ←/→ 키, 더블클릭 초기화), 행 높이는 모바일 44px·데스크톱 컴팩트(`md:min-h-8`)입니다.
 - **메모는 창 크기만큼.** 가운데 정렬된 좁은 폭을 없앴습니다. 모바일에서는 카드가 화면 끝까지 붙고, 갤러리는 남은 폭을 `repeat(auto-fill, minmax(270px, 1fr))`로 채웁니다.
 - **설명하는 지식 그래프.** 연결이 0개면 왜 격자로 보이는지 알려 주고, 목록으로 돌아가는 버튼과 폴더·태그별 묶기를 제공합니다.
-- **HTML 초안 미리보기.** ```html 블록은 DOMPurify를 거쳐 빈 `sandbox=""` iframe(CSP `default-src 'none'`)에 렌더링되고, 노트의 "HTML 복사"는 블로그 편집기에 붙일 수 있는 HTML 조각을 복사합니다.
+- **HTML 초안 미리보기.** ```html 블록은 DOMPurify를 거쳐 빈 `sandbox=""` iframe에 렌더링되며, 문서 CSP는 `default-src 'none'; img-src data: https:; style-src 'unsafe-inline' https:; font-src https: data:`입니다. 정적 HTML만 동작합니다 — `<script>`(JSON-LD 포함)·`<iframe>`·`<object>`·`<embed>`·`<form>`·`<base>`·`<link>`·`<meta>`·`on*` 이벤트·`javascript:` URL은 제거되고, `<style>`·인라인 CSS·`https:`/`data:` 이미지·`https:` 폰트만 남습니다. 그래서 JS로 채우는 표나 필터 버튼은 빈 화면이 됩니다. 노트의 "HTML 복사"는 블로그 편집기에 붙일 수 있는 HTML 조각을 복사합니다.
 - **남는 AI 인사이트.** 인사이트는 노트에 저장되어(`insight_md`·`insight_version`·`insight_updated_at`, 마이그레이션 `0007`) 다시 열어도 그대로이며, 본문이 바뀌면 "다시 생성" 버튼과 함께 오래된 것으로 표시됩니다.
 - **더 싼 검색.** `fields=`·`max_tokens=`로 응답을 서버에서 줄이고, `GET /changes?since=`는 삭제 표시까지 포함한 증분 동기화이며, 검색은 FTS5와 Vectorize를 병렬로 돌려 RRF로 합칩니다.
 - **X 출처 모션.** 휴대폰 380ms·데스크톱 255ms의 `cubic-bezier(0.32, 0.72, 0, 1)`, 팝오버 150ms, 동작 줄이기에서는 150ms 페이드.
