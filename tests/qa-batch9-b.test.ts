@@ -684,12 +684,16 @@ describe("9-B · MCP collaboration tools", () => {
     expect(names).toEqual([
       "ack_inbox",
       "add_comment",
+      "append_note",
       "get_inbox",
       "get_summary",
       "ingest_note",
       "list_comments",
+      "organize_note",
+      "patch_note",
       "query_notes",
       "read_note",
+      "toggle_todo",
       "update_note",
     ]);
     for (const tool of body.result.tools) {

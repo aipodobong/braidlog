@@ -7,6 +7,7 @@ import { intParamClamped, isoSinceParam } from "../../lib/params.js";
 import { classifyActor } from "../../lib/note-utils.js";
 import { carriesScope, checkNoteScope, clearMentions, knownMentionActors, syncMentions, unknownMentionWarnings } from "../notes/guardrails.js";
 import { resolveCommentParent, withReplyMention } from "../notes/comment-thread.js";
+import { resolveMemoId } from "./notes.js";
 import type { AppContext } from "../context.js";
 import type { ApiPrefix, App } from "../types.js";
 
@@ -17,7 +18,7 @@ export function registerCommentShareRoutes(app: App, prefix: ApiPrefix, ctx: App
     app.get(`${prefix}/pages/:id/comments`, async (c) => {
       const authErr = await authenticate(c, false);
       if (authErr) return authErr;
-      const id = c.req.param("id");
+      const id = (await resolveMemoId(deps.storage, c.req.param("id"))).id;
       const memo = await deps.storage.first<{ id: string; status: string }>("SELECT id, status FROM memos WHERE id = ?", [id]);
       if (!memo) return c.text(errText("page_not_found", 404).body, 404);
       // A trashed note has no readable discussion, and saying so with 200/empty keeps a refresh on
@@ -139,7 +140,7 @@ export function registerCommentShareRoutes(app: App, prefix: ApiPrefix, ctx: App
       const authErr = await authenticate(c, true);
       if (authErr) return authErr;
       const auth = c.get("auth");
-      const id = c.req.param("id");
+      const id = (await resolveMemoId(deps.storage, c.req.param("id"))).id;
       const memo = await deps.storage.first<{ id: string; folder: string | null }>(
         "SELECT id, folder FROM memos WHERE id = ? AND status != 'trashed'",
         [id],
@@ -357,7 +358,7 @@ export function registerCommentShareRoutes(app: App, prefix: ApiPrefix, ctx: App
       const mayReadToken = readAuth.kind === "human" || readAuth.role !== "read";
       const readyErr = await ensureExtraTables();
       if (readyErr) return readyErr;
-      const id = c.req.param("id");
+      const id = (await resolveMemoId(deps.storage, c.req.param("id"))).id;
       const row = await deps.storage
         .first<{ token: string; created_at: string }>("SELECT token, created_at FROM public_shares WHERE memo_id = ?", [id])
         .catch(() => null);
@@ -380,7 +381,7 @@ export function registerCommentShareRoutes(app: App, prefix: ApiPrefix, ctx: App
       }
       const readyErr = await ensureExtraTables();
       if (readyErr) return readyErr;
-      const id = c.req.param("id");
+      const id = (await resolveMemoId(deps.storage, c.req.param("id"))).id;
       const memo = await deps.storage.first<{ id: string }>("SELECT id FROM memos WHERE id = ? AND status != 'trashed'", [id]);
       if (!memo) return c.text(errText("page_not_found", 404).body, 404);
       const existing = await deps.storage.first<{ token: string; created_at: string }>(
@@ -423,7 +424,7 @@ export function registerCommentShareRoutes(app: App, prefix: ApiPrefix, ctx: App
       }
       const readyErr = await ensureExtraTables();
       if (readyErr) return readyErr;
-      const id = c.req.param("id");
+      const id = (await resolveMemoId(deps.storage, c.req.param("id"))).id;
       const res = await deps.storage
         .execute("DELETE FROM public_shares WHERE memo_id = ?", [id])
         .catch(() => ({ changes: 0 }));

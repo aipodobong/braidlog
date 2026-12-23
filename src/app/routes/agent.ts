@@ -1,12 +1,19 @@
 // Agent-facing surfaces: the guide, byte telemetry, insights and the MCP endpoint.
 import { AGENT_GUIDE, MAX_COMMENT_BYTES, MAX_TAGS, MAX_TAG_LEN } from "../constants.js";
-import { errText } from "../errors.js";
+import { batchChanges, errText, errWithHint } from "../errors.js";
 import { readTextWithLimit } from "../http/body.js";
+import { noteWebUrl } from "../http/note-url.js";
 import { etagMatches, respondJsonWithEtag, respondTextWithEtag, weakEtagOf } from "../http/respond.js";
 import { intParamClamped, isoSinceParam } from "../../lib/params.js";
 import { parseFieldsParam } from "../../lib/search.js";
 import { buildLocalInsight, diffBlocks, extractHeadingsL1, extractSummaryL0, extractTags, extractTitle, markdownToBlocks, normalizeFolder, normalizeTags, publicBlocks, sha256Hex, stripFrontmatter } from "../../lib/note-utils.js";
 import { carriesScope, checkNoteWrite, checkTokenWrite, knownMentionActors, syncMentions, unknownMentionWarnings } from "../notes/guardrails.js";
+import { mergeTags, parseExplicitTags, parseMemoMeta, tagsTooLong } from "../notes/meta.js";
+import { commitNoteContent, parseEditReason } from "../notes/commit.js";
+import { createWriteTimer } from "../notes/after-write.js";
+import { BLOCK_OPS, applyBlockOps, type BlockOp } from "../../lib/note-edit.js";
+import { applyDocumentEdge, extractSection } from "../../lib/note-section.js";
+import { filterTodos, normalizeTodoFilter, parseTodos, toggleTodoInContent } from "../../lib/note-todos.js";
 import { resolveCommentParent, withReplyMention } from "../notes/comment-thread.js";
 import { ackAgentInbox, readAgentInbox } from "./inbox.js";
 import { outlineHeadings, resolveMemoId } from "./notes.js";
@@ -68,6 +75,7 @@ const MCP_TOOLS = [
         fields: { type: "string", description: "comma-separated item fields, e.g. id,title" },
         max_tokens: { type: "integer", minimum: 1, maximum: 200000 },
         format: { type: "string", enum: ["json", "toon"] },
+        snippet: { type: "boolean", description: "add snippet, matched_block_id and match_count to each hit" },
       },
       required: ["q"],
     },
@@ -75,13 +83,18 @@ const MCP_TOOLS = [
   },
   {
     name: "read_note",
-    description: "Read a note by id (a full UUID or a unique 4-36 character prefix). view=summary|outline|full; since_version returns only changed blocks",
+    description:
+      "Read a note by id (a full UUID or a unique 4-36 character prefix). view=summary|outline|full; since_version returns only changed blocks; section=<heading text> returns only that heading's subtree (h1–h6, optional depth 1..6, occurrence for duplicate headings); todos=open|done|all returns the checkbox list",
     inputSchema: {
       type: "object",
       properties: {
         id: { type: "string" },
         view: { type: "string", enum: ["summary", "outline", "full"] },
         since_version: { type: "integer", minimum: 1 },
+        section: { type: "string", description: "heading text (without '#') of the section to read" },
+        depth: { type: "integer", minimum: 1, maximum: 6 },
+        occurrence: { type: "integer", minimum: 1 },
+        todos: { type: "string", enum: ["open", "done", "all"] },
       },
       required: ["id"],
     },
@@ -145,6 +158,103 @@ const MCP_TOOLS = [
       type: "object",
       properties: { id: { type: "string" }, content: { type: "string" }, parent_id: { type: "string" } },
       required: ["id", "content"],
+    },
+    annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
+  },
+  {
+    name: "append_note",
+    description:
+      "Append Markdown to a note in one call (no full-body rewrite, no read first). Optional heading puts the text at the end of that section; position:'start' prepends instead. expected_version is required — a stale write answers -32009 with current_version",
+    inputSchema: {
+      type: "object",
+      properties: {
+        id: { type: "string" },
+        content: { type: "string" },
+        expected_version: { type: "integer", minimum: 1 },
+        heading: { type: "string" },
+        position: { type: "string", enum: ["end", "start"] },
+        occurrence: { type: "integer", minimum: 1 },
+        create_if_missing: { type: "boolean" },
+        edit_reason: { type: "string", maxLength: 160 },
+      },
+      required: ["id", "content", "expected_version"],
+    },
+    annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
+  },
+  {
+    name: "patch_note",
+    description:
+      "Edit a note's blocks in one call with expected_version — same engine as REST PATCH /pages/:id/blocks: replace|insert|delete (target bN), replace_text {find,replace,match:'unique'|'first'|'all'}, replace_list_item {target,item_index,text}, replace_table_cell {target,row,col,text}, toggle_todo {target,index}, or target_type:'heading' with append|prepend|replace. Optional folder, pinned, status, tags, edit_reason",
+    inputSchema: {
+      type: "object",
+      properties: {
+        id: { type: "string" },
+        expected_version: { type: "integer", minimum: 1 },
+        ops: {
+          type: "array",
+          items: {
+            type: "object",
+            properties: {
+              op: { type: "string", enum: ["replace", "insert", "delete", "replace_text", "replace_list_item", "replace_table_cell", "toggle_todo", "append", "prepend"] },
+              target: { type: "string" },
+              target_type: { type: "string", enum: ["block", "heading"] },
+              position: { type: "string", enum: ["before", "after"] },
+              text: { type: "string" },
+              find: { type: "string" },
+              replace: { type: "string" },
+              all: { type: "boolean" },
+              match: { type: "string", enum: ["unique", "first", "all"] },
+              occurrence: { type: "integer", minimum: 1 },
+              create_if_missing: { type: "boolean" },
+              item_index: { type: "integer", minimum: 0 },
+              row: { type: "integer", minimum: 0 },
+              col: { type: "integer", minimum: 0 },
+              index: { type: "integer", minimum: 0 },
+            },
+            required: ["op"],
+          },
+        },
+        folder: { type: "string" },
+        pinned: { type: "boolean" },
+        status: { type: "string", enum: ["normal", "archived"] },
+        tags: { type: "array", items: { type: "string" } },
+        edit_reason: { type: "string", maxLength: 160 },
+      },
+      required: ["id", "expected_version", "ops"],
+    },
+    annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: false },
+  },
+  {
+    name: "organize_note",
+    description: "Organise a note without touching its body: folder, pinned, status (normal|archived), tags, superseded_by. Optional expected_version guard; bumps version",
+    inputSchema: {
+      type: "object",
+      properties: {
+        id: { type: "string" },
+        folder: { type: "string" },
+        pinned: { type: "boolean" },
+        status: { type: "string", enum: ["normal", "archived"] },
+        tags: { type: "array", items: { type: "string" } },
+        superseded_by: { type: ["string", "null"] },
+        expected_version: { type: "integer", minimum: 1 },
+      },
+      required: ["id"],
+    },
+    annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
+  },
+  {
+    name: "toggle_todo",
+    description: "Flip one checkbox (- [ ] / - [x]) in a note: { id, block_id, index?, expected_version }. block_id and index come from read_note todos or GET /pages/:id?todos=open",
+    inputSchema: {
+      type: "object",
+      properties: {
+        id: { type: "string" },
+        block_id: { type: "string" },
+        index: { type: "integer", minimum: 0 },
+        expected_version: { type: "integer", minimum: 1 },
+        edit_reason: { type: "string", maxLength: 160 },
+      },
+      required: ["id", "block_id", "expected_version"],
     },
     annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
   },
@@ -390,7 +500,7 @@ export function registerInsightRoute(app: App, prefix: ApiPrefix, ctx: AppContex
     app.delete(`${prefix}/pages/:id/insight`, async (c) => {
       const authErr = await authenticate(c, true);
       if (authErr) return authErr;
-      const id = c.req.param("id");
+      const id = (await resolveMemoId(deps.storage, c.req.param("id"))).id;
       const row = await deps.storage.first<MemoRow>(
         "SELECT * FROM memos WHERE id = ?",
         [id],
@@ -540,9 +650,9 @@ export function registerMcpRoute(app: App, prefix: ApiPrefix, ctx: AppContext): 
               // naming the method and tool in the JSON body.
               instructions: [
                 "Braidlog MCP is stateless: call tools/list or tools/call directly, no initialize needed.",
-                "Tools: get_inbox, ack_inbox, query_notes, read_note, list_comments, ingest_note, get_summary, update_note, add_comment.",
-                "Start each turn with get_inbox; ack what you handled with ack_inbox. read_note accepts view=summary|outline|full, since_version, and a short id prefix.",
-                "update_note requires expected_version; a 409 answer carries current_version and X-Current-Version.",
+                "Tools: get_inbox, ack_inbox, query_notes, read_note, list_comments, ingest_note, get_summary, update_note, add_comment, append_note, patch_note, organize_note, toggle_todo.",
+                "Start each turn with get_inbox; ack what you handled with ack_inbox. read_note accepts view=summary|outline|full, since_version, section=<heading>, todos=open|done|all and a short id prefix.",
+                "Prefer append_note / patch_note / toggle_todo over update_note: one call, no full-body rewrite. update_note requires expected_version; a stale write answers -32009 with current_version.",
                 "Live events: GET /api/v1/events/stream (SSE, text/event-stream, `Last-Event-ID` replays).",
                 "Cheap catch-up: GET /api/v1/sync?cursor=<cursor> (weak ETag, 304) or GET /api/v1/changes?since=<iso>&since_id=<id>.",
               ].join(" "),
@@ -714,6 +824,14 @@ export function registerMcpRoute(app: App, prefix: ApiPrefix, ctx: AppContext): 
             if (![cursor, status, folder, actor, tag, sortBy, sort, order, fields, format].every((entry) => entry.ok)) {
               return rpcError(-32602, "Invalid params: query arguments must be strings", "invalid_payload");
             }
+            let snippet: string | undefined;
+            if (args.snippet !== undefined) {
+              if (typeof args.snippet === "boolean" || typeof args.snippet === "number" || typeof args.snippet === "string") {
+                snippet = args.snippet && args.snippet !== "0" && args.snippet !== "false" ? "1" : "";
+              } else {
+                return rpcError(-32602, "Invalid params: snippet must be a boolean", "invalid_payload");
+              }
+            }
             let pinned: string | undefined;
             if (args.pinned !== undefined) {
               if (typeof args.pinned === "boolean") pinned = args.pinned ? "1" : "0";
@@ -739,6 +857,7 @@ export function registerMcpRoute(app: App, prefix: ApiPrefix, ctx: AppContext): 
               fields: (fields as { value: string | undefined }).value,
               max_tokens: args.max_tokens === undefined ? undefined : String(args.max_tokens),
               format: (format as { value: string | undefined }).value,
+              snippet,
             });
             if (!outcome.ok) return rpcError(-32602, `Invalid params: ${outcome.error}`, outcome.error);
             if (outcome.format === "toon") return rawTextResult(outcome.toon);
@@ -772,6 +891,61 @@ export function registerMcpRoute(app: App, prefix: ApiPrefix, ctx: AppContext): 
             }
             if (args.since_version !== undefined && (typeof args.since_version !== "number" || !Number.isInteger(args.since_version) || args.since_version < 1)) {
               return rpcError(-32602, "Invalid params: since_version must be a positive integer", "invalid_since_version");
+            }
+            if (args.todos !== undefined) {
+              if (typeof args.todos !== "string" || !["open", "done", "all"].includes(args.todos.trim().toLowerCase())) {
+                return rpcError(-32602, "Invalid params: todos must be open, done or all", "invalid_todos");
+              }
+              const filter = normalizeTodoFilter(args.todos);
+              const parsedTodos = parseTodos(row.content);
+              const filteredTodos = filterTodos(parsedTodos.todos, filter);
+              return textResult({
+                ok: true,
+                id: row.id,
+                title: row.title,
+                version: row.version,
+                filter,
+                total: filteredTodos.length,
+                open: parsedTodos.open,
+                done: parsedTodos.done,
+                all: parsedTodos.total,
+                todos: filteredTodos,
+              });
+            }
+            if (args.section !== undefined) {
+              if (typeof args.section !== "string" || !args.section.trim()) {
+                return rpcError(-32602, "Invalid params: section must be a non-empty string", "invalid_section");
+              }
+              if (args.depth !== undefined && (typeof args.depth !== "number" || !Number.isInteger(args.depth) || args.depth < 1 || args.depth > 6)) {
+                return rpcError(-32602, "Invalid params: depth must be an integer 1..6", "invalid_depth");
+              }
+              if (args.occurrence !== undefined && (typeof args.occurrence !== "number" || !Number.isInteger(args.occurrence) || args.occurrence < 1)) {
+                return rpcError(-32602, "Invalid params: occurrence must be a positive integer", "invalid_occurrence");
+              }
+              const slice = extractSection(row.content, {
+                heading: args.section,
+                occurrence: args.occurrence as number | undefined,
+                depth: (args.depth as number | undefined) ?? null,
+              });
+              if (!slice.found) {
+                return rpcError(-32602, `Section not found. Available: ${slice.available.map((h) => h.text).join(" | ")}`, "section_not_found");
+              }
+              return textResult({
+                ok: true,
+                id: row.id,
+                title: row.title,
+                version: row.version,
+                mode: "section",
+                section: {
+                  level: slice.level,
+                  text: slice.text,
+                  block_id: slice.block_id,
+                  line_start: slice.line_start + 1,
+                  line_end: slice.line_end,
+                },
+                content_md: slice.content_md,
+                body_md: slice.body_md,
+              });
             }
             if (view === "summary") {
               return textResult({ id: row.id, title: row.title, summary_l0: row.summary_l0, version: row.version });
@@ -1087,6 +1261,300 @@ export function registerMcpRoute(app: App, prefix: ApiPrefix, ctx: AppContext): 
                   },
                 ],
               },
+            });
+          }
+          if (name === "append_note") {
+            const auth = c.get("auth");
+            if (deps.readOnlyDemo) return rpcError(-32003, "Read-only demo: writes are disabled", "demo_read_only");
+            if (auth.role === "read") return rpcError(-32003, "Read-only token cannot edit notes", "forbidden_read_only_token");
+            if (typeof args.id !== "string" || !args.id.trim()) return rpcError(-32602, "Invalid params: id must be a non-empty string", "invalid_id");
+            if (typeof args.content !== "string" || !args.content.trim()) return rpcError(-32602, "Invalid params: content must be a non-empty string", "empty_content");
+            if (typeof args.expected_version !== "number" || !Number.isInteger(args.expected_version) || args.expected_version < 1) {
+              return rpcError(-32602, "Invalid params: expected_version must be a positive integer", "invalid_expected_version");
+            }
+            if (args.heading !== undefined && typeof args.heading !== "string") return rpcError(-32602, "Invalid params: heading must be a string", "invalid_payload");
+            if (args.position !== undefined && args.position !== "end" && args.position !== "start") {
+              return rpcError(-32602, "Invalid params: position must be end or start", "invalid_payload");
+            }
+            if (args.occurrence !== undefined && (typeof args.occurrence !== "number" || !Number.isInteger(args.occurrence) || args.occurrence < 1)) {
+              return rpcError(-32602, "Invalid params: occurrence must be a positive integer", "invalid_payload");
+            }
+            if (args.create_if_missing !== undefined && typeof args.create_if_missing !== "boolean") {
+              return rpcError(-32602, "Invalid params: create_if_missing must be a boolean", "invalid_payload");
+            }
+            const reason = parseEditReason(args.edit_reason);
+            if (!reason.ok) return rpcError(-32602, "Invalid params: edit_reason must be at most 160 characters", "invalid_edit_reason");
+            const resolved = await resolveMemoId(deps.storage, args.id.trim());
+            const row = await deps.storage.first<MemoRow>("SELECT * FROM memos WHERE id = ? AND status != 'trashed'", [resolved.id]);
+            if (!row) return rpcError(-32004, "Note not found");
+            const guard = checkNoteWrite(auth, row, { targetFolder: row.folder ?? null });
+            if (guard) return rpcError(-32003, guard.body, guard.body.replace(/^ERR\|/, ""));
+            if (args.expected_version !== row.version) {
+              return rpcError(-32009, "Version conflict", `ERR|version_conflict current_version=${row.version}`);
+            }
+            const position = args.position === "start" ? "start" : "end";
+            const composed = applyDocumentEdge(row.content, {
+              contentMd: stripFrontmatter(args.content),
+              position,
+              heading: typeof args.heading === "string" && args.heading.trim() ? args.heading : undefined,
+              occurrence: args.occurrence as number | undefined,
+              createIfMissing: args.create_if_missing === true,
+            });
+            if (!composed.ok) {
+              return rpcError(-32602, `Section not found: ${composed.available.map((h) => h.text).join(" | ")}`, "section_not_found");
+            }
+            const committed = await commitNoteContent({
+              c,
+              ctx,
+              row,
+              auth,
+              nextContent: composed.content,
+              expectedVersion: Number(args.expected_version),
+              reason: position === "start" ? "prepend" : "append",
+              route: "mcp.append_note",
+              via: "mcp",
+              editReason: reason.value,
+              timer: createWriteTimer(),
+              meta: {},
+            });
+            if (!committed.ok) {
+              if (committed.code === "conflict") return rpcError(-32009, "Version conflict", "ERR|version_conflict");
+              return rpcError(-32602, `Could not append: ${committed.code}`, committed.code);
+            }
+            return textResult({
+              ok: true,
+              id: committed.id,
+              version: committed.version,
+              title: committed.title,
+              url: noteWebUrl(committed.id),
+              added_blocks: publicBlocks(diffBlocks(row.content, composed.content).changed_blocks),
+              ...(composed.section ? { section: composed.section } : {}),
+            });
+          }
+          if (name === "patch_note") {
+            const auth = c.get("auth");
+            if (deps.readOnlyDemo) return rpcError(-32003, "Read-only demo: writes are disabled", "demo_read_only");
+            if (auth.role === "read") return rpcError(-32003, "Read-only token cannot edit notes", "forbidden_read_only_token");
+            if (typeof args.id !== "string" || !args.id.trim()) return rpcError(-32602, "Invalid params: id must be a non-empty string", "invalid_id");
+            if (typeof args.expected_version !== "number" || !Number.isInteger(args.expected_version) || args.expected_version < 1) {
+              return rpcError(-32602, "Invalid params: expected_version must be a positive integer", "invalid_expected_version");
+            }
+            if (
+              !Array.isArray(args.ops) ||
+              args.ops.length === 0 ||
+              !args.ops.every((op) => op && typeof op === "object" && typeof (op as { op?: unknown }).op === "string" && BLOCK_OPS.has((op as { op: string }).op))
+            ) {
+              return rpcError(-32602, "Invalid params: ops must be a non-empty array of known ops", "invalid_patch_payload");
+            }
+            const reason = parseEditReason(args.edit_reason);
+            if (!reason.ok) return rpcError(-32602, "Invalid params: edit_reason must be at most 160 characters", "invalid_edit_reason");
+            const meta = parseMemoMeta(args as { folder?: unknown; pinned?: unknown; status?: unknown });
+            if (!meta.ok) return rpcError(-32602, `Invalid params: ${meta.code}`, meta.code);
+            const explicitTags = parseExplicitTags(args.tags);
+            if (!explicitTags.ok) return rpcError(-32602, `Invalid params: ${explicitTags.code}`, explicitTags.code);
+            const resolved = await resolveMemoId(deps.storage, args.id.trim());
+            const row = await deps.storage.first<MemoRow>("SELECT * FROM memos WHERE id = ? AND status != 'trashed'", [resolved.id]);
+            if (!row) return rpcError(-32004, "Note not found");
+            const guard = checkNoteWrite(auth, row, { targetFolder: meta.folder ?? null });
+            if (guard) return rpcError(-32003, guard.body, guard.body.replace(/^ERR\|/, ""));
+            if (args.expected_version !== row.version) {
+              return rpcError(-32009, "Version conflict", `ERR|version_conflict current_version=${row.version}`);
+            }
+            const applied = applyBlockOps(row.content, args.ops as BlockOp[]);
+            if (!applied.ok) {
+              const detail = applied.extra ? JSON.stringify({ error: applied.code, ...applied.extra }) : applied.code;
+              return rpcError(-32602, `Edit refused: ${detail}`, applied.code);
+            }
+            const committed = await commitNoteContent({
+              c,
+              ctx,
+              row,
+              auth,
+              nextContent: applied.content,
+              expectedVersion: Number(args.expected_version),
+              reason: "patch",
+              route: "mcp.patch_note",
+              via: "mcp",
+              editReason: reason.value,
+              timer: createWriteTimer(),
+              meta: { folder: meta.folder, pinned: meta.pinned, status: meta.status },
+              explicitTags: explicitTags.tags,
+            });
+            if (!committed.ok) {
+              if (committed.code === "conflict") return rpcError(-32009, "Version conflict", "ERR|version_conflict");
+              return rpcError(-32602, `Edit refused: ${committed.code}`, committed.code);
+            }
+            return textResult({
+              ok: true,
+              id: committed.id,
+              version: committed.version,
+              title: committed.title,
+              url: noteWebUrl(committed.id),
+              replaced: applied.replaced,
+              blocks: applied.blocks,
+              ...(applied.toggled ? { toggled: applied.toggled } : {}),
+              ...(applied.section ? { section: applied.section } : {}),
+            });
+          }
+          if (name === "organize_note") {
+            const auth = c.get("auth");
+            if (deps.readOnlyDemo) return rpcError(-32003, "Read-only demo: writes are disabled", "demo_read_only");
+            if (auth.role === "read") return rpcError(-32003, "Read-only token cannot organise notes", "forbidden_read_only_token");
+            if (typeof args.id !== "string" || !args.id.trim()) return rpcError(-32602, "Invalid params: id must be a non-empty string", "invalid_id");
+            if (args.expected_version !== undefined && (typeof args.expected_version !== "number" || !Number.isInteger(args.expected_version) || args.expected_version < 1)) {
+              return rpcError(-32602, "Invalid params: expected_version must be a positive integer", "invalid_expected_version");
+            }
+            const meta = parseMemoMeta(args as { folder?: unknown; pinned?: unknown; status?: unknown });
+            if (!meta.ok) return rpcError(-32602, `Invalid params: ${meta.code}`, meta.code);
+            const explicitTags = parseExplicitTags(args.tags);
+            if (!explicitTags.ok) return rpcError(-32602, `Invalid params: ${explicitTags.code}`, explicitTags.code);
+            if (meta.folder === undefined && meta.pinned === undefined && meta.status === undefined && explicitTags.tags === undefined && args.superseded_by === undefined) {
+              return rpcError(-32602, "Invalid params: send at least one of folder, pinned, status, tags, superseded_by", "invalid_patch_payload");
+            }
+            const resolved = await resolveMemoId(deps.storage, args.id.trim());
+            const row = await deps.storage.first<MemoRow>("SELECT * FROM memos WHERE id = ? AND status != 'trashed'", [resolved.id]);
+            if (!row) return rpcError(-32004, "Note not found");
+            let supersededBy: string | null | undefined = undefined;
+            if (args.superseded_by !== undefined) {
+              if (args.superseded_by === null || args.superseded_by === "") supersededBy = null;
+              else if (typeof args.superseded_by === "string") {
+                const target = await resolveMemoId(deps.storage, args.superseded_by);
+                if (target.ambiguous || target.id === row.id) return rpcError(-32602, "Invalid params: superseded_by must name one other live note", "invalid_superseded_by");
+                const live = await deps.storage.first<{ id: string }>("SELECT id FROM memos WHERE id = ? AND status != 'trashed'", [target.id]);
+                if (!live) return rpcError(-32602, "Invalid params: superseded_by names no live note", "invalid_superseded_by");
+                supersededBy = live.id;
+              } else {
+                return rpcError(-32602, "Invalid params: superseded_by must be a string or null", "invalid_superseded_by");
+              }
+            }
+            const guard = checkNoteWrite(auth, row, { targetFolder: meta.folder ?? null });
+            if (guard) return rpcError(-32003, guard.body, guard.body.replace(/^ERR\|/, ""));
+            if (args.expected_version !== undefined && args.expected_version !== row.version) {
+              return rpcError(-32009, "Version conflict", `ERR|version_conflict current_version=${row.version}`);
+            }
+            const folder = meta.folder ?? (row.folder ?? "");
+            const pinned = meta.pinned === undefined ? Number(row.pinned ?? 0) : meta.pinned ? 1 : 0;
+            const status = meta.status ?? (row.status === "archived" ? "archived" : "normal");
+            let tags: string[] = [];
+            try {
+              const parsedTags = JSON.parse(row.tags_json || "[]") as unknown;
+              if (Array.isArray(parsedTags)) tags = parsedTags.filter((t): t is string => typeof t === "string");
+            } catch {
+              tags = [];
+            }
+            if (explicitTags.tags !== undefined) {
+              tags = mergeTags(explicitTags.tags, row.content);
+              if (tags.length > MAX_TAGS) return rpcError(-32602, "Too many tags", "too_many_tags");
+              if (tagsTooLong(tags)) return rpcError(-32602, "Tag is too long", "tag_too_long");
+            }
+            const nextVersion = row.version + 1;
+            const now = new Date().toISOString();
+            const nextSupersededBy = supersededBy === undefined ? (row.superseded_by ?? null) : supersededBy;
+            const organizeRes = await deps.storage.batch([
+              {
+                sql: "UPDATE memos SET folder = ?, pinned = ?, status = ?, tags_json = ?, superseded_by = ?, last_actor = ?, updated_at = ?, version = ? WHERE id = ? AND version = ? AND status != 'trashed'",
+                params: [folder, pinned, status, JSON.stringify(tags), nextSupersededBy, auth.agentId, now, nextVersion, row.id, row.version],
+              },
+              {
+                sql: `INSERT INTO memo_snapshots (id, memo_id, version, content, reason, actor, created_at)
+                      SELECT ?, ?, ?, ?, 'organize', ?, ?
+                      WHERE EXISTS (SELECT 1 FROM memos WHERE id = ? AND version = ? AND content = ? AND status != 'trashed')
+                        AND NOT EXISTS (SELECT 1 FROM memo_snapshots WHERE memo_id = ? AND version = ?)`,
+                params: [crypto.randomUUID(), row.id, row.version, row.content, auth.agentId, now, row.id, nextVersion, row.content, row.id, row.version],
+              },
+            ]);
+            if (batchChanges(organizeRes[0]) !== 1) {
+              const after = await deps.storage.first<{ version: number; folder: string; pinned: number; status: string }>(
+                "SELECT version, folder, pinned, status FROM memos WHERE id = ?",
+                [row.id],
+              );
+              if (!after || Number(after.version) !== nextVersion || (after.folder ?? "") !== folder || Number(after.pinned) !== pinned || after.status !== status) {
+                return rpcError(-32009, "Version conflict", "ERR|version_conflict");
+              }
+            }
+            await emitChange(c, "note.organized", { id: row.id, title: row.title, version: nextVersion }, auth.agentId, {
+              via: "mcp",
+              folder,
+              pinned: Boolean(pinned),
+              status,
+            });
+            return textResult({
+              ok: true,
+              id: row.id,
+              version: nextVersion,
+              folder,
+              pinned: Boolean(pinned),
+              status,
+              tags,
+              superseded_by: nextSupersededBy,
+              updated_at: now,
+              url: noteWebUrl(row.id),
+            });
+          }
+          if (name === "toggle_todo") {
+            const auth = c.get("auth");
+            if (deps.readOnlyDemo) return rpcError(-32003, "Read-only demo: writes are disabled", "demo_read_only");
+            if (auth.role === "read") return rpcError(-32003, "Read-only token cannot edit notes", "forbidden_read_only_token");
+            if (typeof args.id !== "string" || !args.id.trim()) return rpcError(-32602, "Invalid params: id must be a non-empty string", "invalid_id");
+            if (typeof args.block_id !== "string" || !args.block_id.trim()) return rpcError(-32602, "Invalid params: block_id must be a non-empty string", "invalid_target");
+            if (typeof args.expected_version !== "number" || !Number.isInteger(args.expected_version) || args.expected_version < 1) {
+              return rpcError(-32602, "Invalid params: expected_version must be a positive integer", "invalid_expected_version");
+            }
+            if (args.index !== undefined && (typeof args.index !== "number" || !Number.isInteger(args.index) || args.index < 0)) {
+              return rpcError(-32602, "Invalid params: index must be a non-negative integer", "invalid_payload");
+            }
+            const reason = parseEditReason(args.edit_reason);
+            if (!reason.ok) return rpcError(-32602, "Invalid params: edit_reason must be at most 160 characters", "invalid_edit_reason");
+            const resolved = await resolveMemoId(deps.storage, args.id.trim());
+            const row = await deps.storage.first<MemoRow>("SELECT * FROM memos WHERE id = ? AND status != 'trashed'", [resolved.id]);
+            if (!row) return rpcError(-32004, "Note not found");
+            const guard = checkNoteWrite(auth, row, { targetFolder: row.folder ?? null });
+            if (guard) return rpcError(-32003, guard.body, guard.body.replace(/^ERR\|/, ""));
+            if (args.expected_version !== row.version) {
+              return rpcError(-32009, "Version conflict", `ERR|version_conflict current_version=${row.version}`);
+            }
+            const toggled = toggleTodoInContent(row.content, {
+              block_id: args.block_id.trim(),
+              index: args.index === undefined ? undefined : Number(args.index),
+            });
+            if (!toggled.ok) {
+              return rpcError(
+                -32602,
+                toggled.code === "todo_not_found"
+                  ? `No checkbox at index ${String(args.index ?? 0)} in block ${args.block_id} (found ${toggled.block_checkboxes ?? 0}); read the note with todos:"all" first`
+                  : `Block not found: ${args.block_id}`,
+                toggled.code,
+              );
+            }
+            const committed = await commitNoteContent({
+              c,
+              ctx,
+              row,
+              auth,
+              nextContent: toggled.content,
+              expectedVersion: Number(args.expected_version),
+              reason: "patch",
+              route: "mcp.toggle_todo",
+              via: "mcp",
+              editReason: reason.value,
+              timer: createWriteTimer(),
+              meta: {},
+            });
+            if (!committed.ok) {
+              if (committed.code === "conflict") return rpcError(-32009, "Version conflict", "ERR|version_conflict");
+              return rpcError(-32602, `Could not toggle: ${committed.code}`, committed.code);
+            }
+            return textResult({
+              ok: true,
+              id: committed.id,
+              version: committed.version,
+              title: committed.title,
+              url: noteWebUrl(committed.id),
+              block_id: toggled.todo.block_id,
+              index: toggled.todo.index,
+              done: toggled.todo.done,
+              previous_done: toggled.previous_done,
+              todo: toggled.todo,
             });
           }
           if (name === "add_comment") {

@@ -5,11 +5,13 @@ import { readTextWithLimit } from "../http/body.js";
 import { noteWebUrl } from "../http/note-url.js";
 import { tagsTooLong, parseMemoMeta } from "../notes/meta.js";
 import { extractHeadingsL1, extractSummaryL0, extractTags, extractTitle, isJunkTag, normalizeTags, parseToonPayload, sha256Hex, stripFrontmatter } from "../../lib/note-utils.js";
-import { checkTokenWrite, knownMentionActors, syncMentions } from "../notes/guardrails.js";
+import { checkNoteWrite, checkTokenWrite, knownMentionActors, syncMentions } from "../notes/guardrails.js";
+import { commitNoteContent } from "../notes/commit.js";
+import { applyDocumentEdge } from "../../lib/note-section.js";
 import { createWriteTimer, logWriteTiming, nowMs, scheduleWriteTail } from "../notes/after-write.js";
 import type { AppContext } from "../context.js";
 import type { MemoMeta } from "../notes/meta.js";
-import type { ApiPrefix, App } from "../types.js";
+import type { ApiPrefix, App, MemoRow } from "../types.js";
 
 export function registerIngestRoute(app: App, prefix: ApiPrefix, ctx: AppContext): void {
   const { deps, actorSet, safeSyncWikilinkEdges, syncInboundWikilinks, lintNote, authenticate, emitChange } = ctx;
@@ -22,6 +24,9 @@ export function registerIngestRoute(app: App, prefix: ApiPrefix, ctx: AppContext
       if (authErr) return authErr;
       timer.mark("auth", nowMs() - startedAt);
       const auth = c.get("auth");
+      // #11 `?mode=upsert`: same folder + same title → append the body to that note instead of
+      // creating a duplicate (create-otherwise-append). Also accepted as `mode` in a JSON body.
+      let upsertMode = (c.req.query("mode") ?? "").trim().toLowerCase() === "upsert";
       // K3 + #4: refuse an oversized body before buffering/parsing it — including a chunked one
       // that declares no length at all.
       const readIngest = await readTextWithLimit(c, MAX_INGEST_BYTES).catch(() => null);
@@ -52,6 +57,7 @@ export function registerIngestRoute(app: App, prefix: ApiPrefix, ctx: AppContext
           }
           const validatedMeta = parseMemoMeta(body);
           if (!validatedMeta.ok) return c.text(errText(validatedMeta.code, 400).body, 400);
+          if (typeof body.mode === "string" && body.mode.trim().toLowerCase() === "upsert") upsertMode = true;
           meta = { folder: validatedMeta.folder, pinned: validatedMeta.pinned, status: validatedMeta.status };
           explicitTags = normalizeTags(body.tags);
           if (body.toon !== undefined) {
@@ -98,6 +104,65 @@ export function registerIngestRoute(app: App, prefix: ApiPrefix, ctx: AppContext
       const guarded = checkTokenWrite(auth, { targetFolder: meta.folder ?? "", bodyWrite: true });
       if (guarded) {
         return guarded.json ? c.json(guarded.json, guarded.status) : c.text(guarded.body, guarded.status);
+      }
+
+      // #11 Upsert: the note keyed by the same folder + title receives this body at its end.
+      if (upsertMode) {
+        const title = extractTitle(cleanContent);
+        const folder = meta.folder ?? "";
+        const target = await timer.step("upsert_read", () =>
+          deps.storage.first<MemoRow>(
+            "SELECT * FROM memos WHERE title = ? AND COALESCE(folder, '') = ? AND status != 'trashed' ORDER BY updated_at DESC LIMIT 1",
+            [title, folder],
+          ),
+        );
+        if (target) {
+          // Appending is a body write to that note: the lock and folder scope bind as for PUT.
+          const targetGuard = checkNoteWrite(auth, target, { targetFolder: meta.folder ?? null });
+          if (targetGuard) {
+            return targetGuard.json ? c.json(targetGuard.json, targetGuard.status) : c.text(targetGuard.body, targetGuard.status);
+          }
+          const composed = applyDocumentEdge(target.content, { contentMd: cleanContent, position: "end" });
+          if (!composed.ok) return c.text(errText("upsert_failed", 400).body, 400);
+          const committed = await commitNoteContent({
+            c,
+            ctx,
+            row: target,
+            auth,
+            nextContent: composed.content,
+            expectedVersion: target.version,
+            reason: "append",
+            route: "ingest.upsert",
+            via: "ingest.upsert",
+            editReason: "ingest upsert",
+            timer,
+            meta: { folder: meta.folder, pinned: meta.pinned, status: meta.status },
+            explicitTags: explicitTags.length > 0 ? explicitTags : undefined,
+          });
+          if (!committed.ok) {
+            if (committed.code === "conflict") {
+              return c.json({ ok: false, error: "ERR|version_conflict", id: target.id, current_version: target.version }, 409, { "X-Current-Version": String(target.version) });
+            }
+            return c.text(errText(committed.code, 400).body, 400);
+          }
+          logWriteTiming("ingest.upsert", target.id, timer, { phase: "response" });
+          return c.json(
+            {
+              ok: true,
+              id: committed.id,
+              version: committed.version,
+              title: committed.title,
+              folder: committed.folder,
+              url: noteWebUrl(committed.id),
+              upserted: 1,
+              created: 0,
+              appended: 1,
+              dedup: 0,
+              updated_at: committed.updated_at,
+            },
+            200,
+          );
+        }
       }
 
       const ingestHash = await sha256Hex(cleanContent);
@@ -215,7 +280,16 @@ export function registerIngestRoute(app: App, prefix: ApiPrefix, ctx: AppContext
       await emitChange(c, "note.created", { id, title, version: 1 }, actor, { folder: meta.folder ?? "", tags });
       logWriteTiming("ingest", id, timer, { phase: "response" });
       return c.json(
-        { ok: true, id, version: 1, title, dedup: 0, url: noteWebUrl(id), ...(lint.warnings.length ? { warnings: lint.warnings } : {}) },
+        {
+          ok: true,
+          id,
+          version: 1,
+          title,
+          dedup: 0,
+          url: noteWebUrl(id),
+          ...(upsertMode ? { upserted: 0, created: 1 } : {}),
+          ...(lint.warnings.length ? { warnings: lint.warnings } : {}),
+        },
         201,
       );
     });

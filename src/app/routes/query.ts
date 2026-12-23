@@ -6,6 +6,7 @@ import { intParam, intParamClamped } from "../../lib/params.js";
 import { MAX_TAG_LEN } from "../constants.js";
 import { respondJsonWithEtag, respondTextWithEtag, shapeRows } from "../http/respond.js";
 import { classifyActor, normalizeFolder, normalizeTags } from "../../lib/note-utils.js";
+import { buildSearchSnippet } from "../../lib/note-snippet.js";
 import { idPrefixBounds } from "../../lib/note-id.js";
 import { reciprocalRankFusion } from "../../lib/search.js";
 import type { AppContext } from "../context.js";
@@ -28,6 +29,8 @@ export interface QueryInput {
   fields?: string | null;
   max_tokens?: string | number | null;
   format?: string | null;
+  /** `snippet=1`: add `snippet`, `matched_block_id` and `match_count` to each search hit. */
+  snippet?: string | number | boolean | null;
 }
 
 export type QueryOutcome =
@@ -59,6 +62,8 @@ export async function executeNoteQuery(ctx: AppContext, input: QueryInput): Prom
   const limitClamped = limitInfo.clamped ? { limit_clamped: true } : {};
   const offset = intParam(input.offset === undefined || input.offset === null ? undefined : String(input.offset), 0, 0, 1_000_000);
   const format = String(input.format ?? "json").trim().toLowerCase();
+  const snippetRaw = String(input.snippet ?? "").trim().toLowerCase();
+  const wantsSnippet = snippetRaw === "1" || snippetRaw === "true" || snippetRaw === "yes";
   // One cursor parameter, two shapes: a keyset cursor pages the timestamp-ordered list,
   // an `off|<n>` cursor pages search results (relevance order has no stable key).
   // A cursor that is neither shape is a caller bug: answer 400 ERR|invalid_cursor instead of
@@ -165,8 +170,14 @@ export async function executeNoteQuery(ctx: AppContext, input: QueryInput): Prom
     actor_kind: classifyActor(row.last_actor, humanActorsForRequest),
   });
   const toToon = (mode: string, total: number, echoOffset: number, rows: Array<Record<string, unknown>>) => {
-    const header = `OK|mode=${mode}|total=${total}|limit=${limit}|offset=${echoOffset}`;
-    return [header, ...rows.map((it) => `${cleanCell(it.id)}|${cleanCell(it.title)}|${cleanCell(it.summary_l0)}`)].join("\n");
+    const header = `OK|mode=${mode}|total=${total}|limit=${limit}|offset=${echoOffset}${wantsSnippet ? "|snippet=1" : ""}`;
+    return [
+      header,
+      ...rows.map(
+        (it) =>
+          `${cleanCell(it.id)}|${cleanCell(it.title)}|${cleanCell(it.summary_l0)}${wantsSnippet ? `|${cleanCell(it.snippet ?? "")}` : ""}`,
+      ),
+    ].join("\n");
   };
 
   if (!q) {
@@ -435,6 +446,20 @@ export async function executeNoteQuery(ctx: AppContext, input: QueryInput): Prom
   if (total === 0) mode = "none";
 
   items = items.map(withActorKind);
+  // #5 Search match snippets: where in the body did `q` hit? One batched read of the page's
+  // notes, then a ~100-char window around the first match + the block id + the match count.
+  if (wantsSnippet && q && items.length > 0) {
+    const ids = items.map((it) => String(it.id));
+    const placeholders = ids.map(() => "?").join(",");
+    const contentRows = await deps.storage
+      .query<{ id: string; content: string }>(`SELECT id, content FROM memos WHERE id IN (${placeholders})`, ids)
+      .catch(() => []);
+    const contentById = new Map(contentRows.map((r) => [String(r.id), String(r.content ?? "")]));
+    items = items.map((it) => {
+      const info = buildSearchSnippet(contentById.get(String(it.id)) ?? "", q);
+      return { ...it, snippet: info.snippet, matched_block_id: info.matched_block_id, match_count: info.match_count };
+    });
+  }
   const shaped = shapeRows(items, input.fields, input.max_tokens);
   const searchHasMore = total > pageOffset + shaped.items.length;
   const nextCursor = searchHasMore ? `off|${pageOffset + shaped.items.length}` : null;
@@ -487,6 +512,7 @@ export function registerQueryRoute(app: App, prefix: ApiPrefix, ctx: AppContext)
         fields: c.req.query("fields"),
         max_tokens: c.req.query("max_tokens"),
         format: c.req.query("format"),
+        snippet: c.req.query("snippet"),
       });
       if (!outcome.ok) return c.text(errText(outcome.error, outcome.status).body, outcome.status);
       if (outcome.format === "toon") {

@@ -3,13 +3,19 @@ import { MAX_TAGS, MAX_INGEST_BYTES, FILE_REF_RE } from "../constants.js";
 import { errText, errWithHint, hintsWanted, receivedFields, batchChanges } from "../errors.js";
 import { readJsonBody } from "../http/body.js";
 import { noteWebUrl } from "../http/note-url.js";
-import { etagMatches, wantsJson } from "../http/respond.js";
+import { etagMatches, wantsJson, weakEtagOf } from "../http/respond.js";
 import { embedsFileKey } from "../http/keys.js";
 import { parseExplicitTags, tagsTooLong, mergeTags, parseMemoMeta } from "../notes/meta.js";
 import { canonicalIdPrefix } from "../../lib/note-id.js";
+import { intParam } from "../../lib/params.js";
+import { parseFieldsParam, projectFields } from "../../lib/search.js";
 import { blocksToMarkdown, classifyActor, diffBlocks, extractHeadingsL1, extractSummaryL0, extractTitle, foldLargeBlocks, markdownToBlocks, publicBlocks, replaceCodeBlockText, stripFrontmatter } from "../../lib/note-utils.js";
+import { applyDocumentEdge, blockWindow, extractSection, scanHeadings } from "../../lib/note-section.js";
+import { filterTodos, normalizeTodoFilter, parseTodos } from "../../lib/note-todos.js";
+import { BLOCK_OPS, applyBlockOps, type BlockOp } from "../../lib/note-edit.js";
 import { checkNoteWrite, knownMentionActors, syncMentions, clearMentions, type GuardFailure } from "../notes/guardrails.js";
 import { createWriteTimer, logWriteTiming, nowMs, scheduleWriteTail } from "../notes/after-write.js";
+import { commitNoteContent, parseEditReason, raceConflictResponse, syncNoteMentions, versionConflictResponse } from "../notes/commit.js";
 import type { AppContext } from "../context.js";
 import type { ApiPrefix, App, AuthIdentity, MemoRow } from "../types.js";
 
@@ -20,118 +26,6 @@ function guardResponse(
 ): Response | null {
   if (!failure) return null;
   return failure.json ? (c.json(failure.json, failure.status) as Response) : (c.text(failure.body, failure.status) as Response);
-}
-
-/** An edit reason is optional metadata: 160 characters, no newline spam, no silent truncation. */
-function parseEditReason(raw: unknown): { ok: true; value: string | null } | { ok: false } {
-  if (raw === undefined || raw === null || raw === "") return { ok: true, value: null };
-  if (typeof raw !== "string" || raw.length > 160) return { ok: false };
-  const trimmed = raw.trim();
-  return { ok: true, value: trimmed ? trimmed : null };
-}
-
-/** One place that keeps the mention inbox in step with a note body. */
-async function syncNoteMentions(
-  deps: AppContext["deps"],
-  actorSet: () => Promise<ReadonlySet<string>>,
-  id: string,
-  content: string,
-  author: string,
-): Promise<void> {
-  const knownActors = await knownMentionActors(deps, await actorSet());
-  await syncMentions(deps, { memoId: id, sourceType: "note", sourceId: id, content, mentionedBy: author, knownActors });
-}
-
-/**
- * The conflict answer, kept `ERR|version_conflict` by default because every existing client
- * (and the contract suite) reads that exact line. `?format=json` adds the block-level detail an
- * agent needs to merge instead of guessing, capped so one 409 cannot burn thousands of tokens
- * on a rewritten 25KB note.
- */
-type ConflictContext = {
-  req: { header: (name: string) => string | undefined; query: (k: string) => string | undefined };
-  json: (body: Record<string, unknown>, status: 409, headers?: Record<string, string>) => Response;
-  text: (body: string, status: 409, headers?: Record<string, string>) => Response;
-};
-
-async function versionConflictResponse(
-  c: ConflictContext,
-  deps: AppContext["deps"],
-  row: MemoRow,
-  expectedVersion: number,
-  humans: ReadonlySet<string>,
-): Promise<Response> {
-  // Every 409 names the version that is actually current, in a header a caller can read without
-  // parsing the body (`X-Current-Version`). `?format=json` or `Accept: application/json` adds
-  // the block-level detail to merge from.
-  const conflictHeaders = { "X-Current-Version": String(row.version) };
-  if (!wantsJson(c)) return c.text(errText("version_conflict", 409).body, 409, conflictHeaders);
-  const [snapshot, lastEdit] = await Promise.all([
-    deps.storage.first<{ content: string }>(
-      "SELECT content FROM memo_snapshots WHERE memo_id = ? AND version = ? ORDER BY created_at DESC LIMIT 1",
-      [row.id, expectedVersion],
-    ),
-    deps.storage
-      .first<{ edit_reason: string | null }>(
-        "SELECT edit_reason FROM memo_snapshots WHERE memo_id = ? ORDER BY version DESC, created_at DESC LIMIT 1",
-        [row.id],
-      )
-      .catch(() => null),
-  ]);
-  const diff = snapshot
-    ? diffBlocks(snapshot.content, row.content)
-    : { changed_blocks: [], removed_block_ids: [], unchanged_count: 0 };
-  const allBlocks = publicBlocks(diff.changed_blocks);
-  const bytes = new TextEncoder().encode(JSON.stringify(allBlocks)).byteLength;
-  // Over the cap, send headings and ids only: the next step is an outline read, not a dump.
-  const truncated = bytes > 2_048 || allBlocks.length > 5;
-  const changed = truncated ? [] : allBlocks;
-  return c.json(
-    {
-      ok: false,
-      error: "ERR|version_conflict",
-      memo_id: row.id,
-      expected_version: expectedVersion,
-      current_version: row.version,
-      last_actor: row.last_actor,
-      last_actor_kind: classifyActor(row.last_actor, humans),
-      last_edit_reason: lastEdit?.edit_reason ?? null,
-      diff_truncated: truncated,
-      diff_bytes: bytes,
-      changed_blocks: changed,
-      changed_block_ids: allBlocks.map((block) => block.id),
-      changed_headings: allBlocks
-        .filter((block) => block.type === "h1" || block.type === "h2" || block.type === "h3")
-        .map((block) => block.text),
-      removed_block_ids: diff.removed_block_ids,
-      next_action: truncated
-        ? `Diff too large. Call GET /api/v1/pages/${row.id}?view=outline then fetch only needed sections, and retry PUT with expected_version=${row.version}.`
-        : `Merge changed_blocks into your draft and retry PUT /api/v1/pages/${row.id} with expected_version=${row.version}.`,
-    },
-    409,
-    conflictHeaders,
-  );
-}
-
-/**
- * A write whose guarded UPDATE lost a race answers the same 409 as a stale `expected_version`:
- * the latest row is read once so `X-Current-Version`, `current_version` and the block diff are the
- * state the caller must merge against, not the row they read before the race.
- */
-async function raceConflictResponse(
-  c: ConflictContext,
-  deps: AppContext["deps"],
-  actorSet: () => Promise<ReadonlySet<string>>,
-  id: string,
-  expectedVersion: number,
-): Promise<Response> {
-  const latest = await deps.storage.first<MemoRow>("SELECT * FROM memos WHERE id = ?", [id]);
-  if (latest) return versionConflictResponse(c, deps, latest, expectedVersion, await actorSet());
-  return c.json(
-    { ok: false, error: "ERR|version_conflict", current_version: expectedVersion + 1 },
-    409,
-    { "X-Current-Version": String(expectedVersion + 1) },
-  );
 }
 
 const FULL_UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -211,8 +105,54 @@ export function outlineHeadings(
 export function registerNoteReadRoute(app: App, prefix: ApiPrefix, ctx: AppContext): void {
   const { deps, actorSet, authenticate } = ctx;
 
-    // 5. Read Page (ETag/304 per view+format, view=summary|outline|full, include=content_md|blocks|all,
-    // ?format=toon compact wire format, ?since_version=<N> incremental diff)
+  /** A short, quote-free token for a representation part of the ETag. */
+  const repToken = (value: string) => weakEtagOf(value).replace(/^W\/"/, "").replace(/"$/, "");
+
+  const GET_KNOWN_PARAMS = new Set([
+    "view",
+    "format",
+    "since_version",
+    "fold",
+    "include",
+    "section",
+    "depth",
+    "occurrence",
+    "from",
+    "count",
+    "todos",
+    "fields",
+  ]);
+
+  const pageEtag = (row: MemoRow, representation: string, format: string) =>
+    `"v${row.version}-${row.updated_at}-${row.insight_updated_at ?? ""}${row.locked ? `-L${row.locked_at ?? ""}` : ""}-${representation}-${format}"`;
+
+  // HEAD /pages/:id — metadata only: ETag + X-Current-Version, no body (item #9).
+  app.on("HEAD", `${prefix}/pages/:id`, async (c) => {
+    const resolved = await resolveMemoId(deps.storage, c.req.param("id") ?? "");
+    const [authErr, row] = await Promise.all([
+      authenticate(c, false),
+      deps.storage.first<MemoRow>("SELECT * FROM memos WHERE id = ?", [resolved.id]),
+    ]);
+    if (authErr) return authErr;
+    if (!row) return c.body(null, 404);
+    if (row.status === "trashed") return c.body(null, 404);
+    const etag = pageEtag(row, "full", "json");
+    const headers: Record<string, string> = {
+      ETag: etag,
+      "Cache-Control": "private, no-cache",
+      Vary: "Authorization, If-None-Match, Accept-Encoding",
+      "X-Current-Version": String(row.version),
+      "X-Updated-At": String(row.updated_at),
+      "Content-Type": "application/json; charset=utf-8",
+    };
+    if (etagMatches(c.req.header("if-none-match"), etag)) return c.body(null, 304, headers);
+    return c.body(null, 200, headers);
+  });
+
+    // 5. Read Page (ETag/304 per view+format, view=summary|outline|full|meta,
+    // include=content_md|blocks|all|none, ?format=toon compact wire format,
+    // ?since_version=<N> incremental diff, ?section=<heading>&depth&occurrence / ?from=bN&count=M
+    // section/window read, ?todos=open|done|all, ?fields= projection)
     app.get(`${prefix}/pages/:id`, async (c) => {
       // A short id prefix (`a897fccc`) resolves to its one note before the read below.
       const resolved = await resolveMemoId(deps.storage, c.req.param("id"));
@@ -231,19 +171,48 @@ export function registerNoteReadRoute(app: App, prefix: ApiPrefix, ctx: AppConte
       if (!row) return c.text(errText("page_not_found", 404).body, 404);
       if (row.status === "trashed") return c.text(errText("page_trashed", 404).body, 404);
 
-      const viewParam = (c.req.query("view") ?? "").trim().toLowerCase();
-      const view = viewParam === "summary" || viewParam === "outline" ? viewParam : "full";
-      const format = (c.req.query("format") ?? "").trim().toLowerCase() === "toon" ? "toon" : "json";
-      const sinceRaw = (c.req.query("since_version") ?? "").trim();
+      const q = (name: string) => c.req.query(name);
+      const viewParam = (q("view") ?? "").trim().toLowerCase();
+      const view = viewParam === "summary" || viewParam === "outline" || viewParam === "meta" ? viewParam : "full";
+      const format = (q("format") ?? "").trim().toLowerCase() === "toon" ? "toon" : "json";
+      const sinceRaw = (q("since_version") ?? "").trim();
       const sinceVersion = /^\d+$/.test(sinceRaw) && Number(sinceRaw) > 0 ? Number(sinceRaw) : null;
       // Optional read-time block folding (vooy QA #8): `?fold=svg` (also `code`, `all`, or a
       // comma list) replaces large fenced blocks with `[svg 3.2KB]`. It is a different
       // representation, so it joins the ETag below.
-      const foldRaw = (c.req.query("fold") ?? "").trim().toLowerCase();
+      const foldRaw = (q("fold") ?? "").trim().toLowerCase();
       const foldParts = foldRaw ? foldRaw.split(/[,\s]+/).filter(Boolean) : [];
       const foldSvg = foldParts.includes("svg") || foldParts.includes("all") || foldParts.includes("1") || foldParts.includes("true");
       const foldCode = foldParts.includes("code") || foldParts.includes("all");
       const foldRequested = foldSvg || foldCode;
+
+      // 2026-12-23 spot reads: section subtree, block window, todo list, field projection.
+      const sectionParam = (q("section") ?? "").trim();
+      const hasSection = sectionParam !== "";
+      const depthRaw = (q("depth") ?? "").trim();
+      const depth = depthRaw ? intParam(depthRaw, 0, 1, 6) || null : null;
+      const occurrence = intParam(q("occurrence") ?? undefined, 1, 1, 1000);
+      const fromParamRaw = q("from");
+      const hasFrom = fromParamRaw !== undefined;
+      const fromParam = (fromParamRaw ?? "").trim();
+      const countParam = intParam(q("count") ?? undefined, 20, 1, 200);
+      const todosRaw = q("todos");
+      const hasTodos = todosRaw !== undefined;
+      const todoFilter = normalizeTodoFilter(todosRaw);
+      const fieldsParam = parseFieldsParam(q("fields"));
+      const includeParam = (q("include") ?? "").trim().toLowerCase();
+      const include = includeParam === "blocks" || includeParam === "all" || includeParam === "none" ? includeParam : "content_md";
+      // Anything this endpoint does not recognise is named back instead of silently ignored
+      // (an agent that sent `?content=bN` or a typo should not believe it got a filtered read).
+      const unknownParams: string[] = [];
+      for (const key of new URL(c.req.url).searchParams.keys()) {
+        if (!GET_KNOWN_PARAMS.has(key) && !unknownParams.includes(key)) unknownParams.push(key);
+      }
+      const ignoredFields = unknownParams.length ? { ignored_params: unknownParams } : {};
+      const project = (body: Record<string, unknown>) =>
+        fieldsParam ? (projectFields([body], fieldsParam)[0] as Record<string, unknown>) : body;
+      const ignoredToon = unknownParams.length ? `|ignored=${unknownParams.join(",")}` : "";
+
       // Canonical pointer (vooy QA #9): `superseded_by` travels with every read so an agent can
       // tell a superseded snapshot from the note that replaced it.
       const supersededBy = row.superseded_by ?? null;
@@ -259,17 +228,35 @@ export function registerNoteReadRoute(app: App, prefix: ApiPrefix, ctx: AppConte
         superseded_by_title: supersededByTitle,
         superseded_by_url: supersededBy ? noteWebUrl(supersededBy) : null,
       };
+      let tags: string[] = [];
+      try {
+        const parsedTags = JSON.parse(row.tags_json || "[]") as unknown;
+        if (Array.isArray(parsedTags)) tags = parsedTags.filter((t): t is string => typeof t === "string");
+      } catch {
+        tags = [];
+      }
+      const contentBytes = new TextEncoder().encode(row.content).byteLength;
 
       // The ETag names the representation a caller is asking for, not just the row: `view`
-      // (summary/outline/full), the `since_version` of a diff and the wire `format` are all part
-      // of it, so a summary ETag can never answer 304 to a full read that was never sent.
+      // (summary/outline/full/meta), the `since_version` of a diff, a section/window/todo slice,
+      // a field projection and the wire `format` are all part of it, so a summary ETag can never
+      // answer 304 to a full read that was never sent.
       // The insight and lock markers stay too: neither bumps `version`, and both change the read.
-      const representation = `${sinceVersion !== null ? `d${sinceVersion}` : view}${foldRequested ? `-fold${foldRaw.replace(/[^a-z0-9]/g, "")}` : ""}`;
-      const etag = `"v${row.version}-${row.updated_at}-${row.insight_updated_at ?? ""}${row.locked ? `-L${row.locked_at ?? ""}` : ""}-${representation}-${format}"`;
+      let representation: string;
+      if (sinceVersion !== null) representation = `d${sinceVersion}`;
+      else if (hasSection) representation = `sec-${repToken(`${sectionParam}|${depth ?? "all"}|${occurrence}`)}`;
+      else if (hasFrom) representation = `win-${fromParam || "start"}-${countParam}`;
+      else if (hasTodos) representation = `todos-${todoFilter}`;
+      else representation = view;
+      if (fieldsParam) representation += `-f${repToken(fieldsParam.join(","))}`;
+      if (include === "none") representation += "-incnone";
+      if (foldRequested) representation += `-fold${foldRaw.replace(/[^a-z0-9]/g, "")}`;
+      const etag = pageEtag(row, representation, format);
       const baseHeaders: Record<string, string> = {
         ETag: etag,
         "Cache-Control": "private, no-cache",
         Vary: "Authorization, If-None-Match, Accept-Encoding",
+        "X-Current-Version": String(row.version),
       };
       if (etagMatches(c.req.header("if-none-match"), etag)) return c.body(null, 304, baseHeaders);
       const toonText = (body: string) => c.body(body, 200, { ...baseHeaders, "Content-Type": "text/plain; charset=utf-8" });
@@ -319,18 +306,130 @@ export function registerNoteReadRoute(app: App, prefix: ApiPrefix, ctx: AppConte
             ];
             return toonText(lines.join("\n"));
           }
-          return c.json(diffBody, 200, baseHeaders);
+          return c.json({ ...diffBody, ...ignoredFields }, 200, baseHeaders);
         }
+      }
+
+      // #2 섹션(헤딩) 단위 읽기: only the subtree under the named heading.
+      if (hasSection) {
+        const slice = extractSection(row.content, { heading: sectionParam, occurrence, depth });
+        if (!slice.found) {
+          return errWithHint(
+            c,
+            "section_not_found",
+            404,
+            `No heading matches '${sectionParam}'. Pass the heading text (without '#') or one of available_headings; add occurrence=<k> for duplicates.`,
+            { available_headings: slice.available },
+          );
+        }
+        if (format === "toon") {
+          return toonText(
+            [
+              `OK|mode=section|id=${row.id}|version=${row.version}|title=${cell(row.title)}|level=${slice.level}|heading=${cell(slice.text)}|block_id=${slice.block_id ?? ""}|lines=${slice.line_end - slice.line_start}${ignoredToon}`,
+              slice.content_md,
+            ].join("\n"),
+          );
+        }
+        return c.json(
+          project({
+            ok: true,
+            mode: "section",
+            id: row.id,
+            title: row.title,
+            version: row.version,
+            section: {
+              level: slice.level,
+              text: slice.text,
+              block_id: slice.block_id,
+              line_start: slice.line_start + 1,
+              line_end: slice.line_end,
+            },
+            content_md: slice.content_md,
+            body_md: slice.body_md,
+            bytes: new TextEncoder().encode(slice.content_md).byteLength,
+            ...canonicalFields,
+            ...ignoredFields,
+          }),
+          200,
+          baseHeaders,
+        );
+      }
+
+      // Block window read: `?from=b12&count=20` (no block id = the first `count` blocks).
+      if (hasFrom) {
+        const win = blockWindow(row.content, fromParam || null, countParam);
+        if (!win.found) {
+          return errWithHint(c, "invalid_target", 400, `No block '${fromParam}' in this note (blocks are b0..b${Math.max(0, win.total_blocks - 1)}). Get ids from ?view=outline or ?include=blocks.`, { total_blocks: win.total_blocks });
+        }
+        if (format === "toon") {
+          return toonText(
+            [
+              `OK|mode=blocks|id=${row.id}|version=${row.version}|title=${cell(row.title)}|from=${win.from_block_id ?? ""}|next=${win.next_block_id ?? ""}|total=${win.total_blocks}${ignoredToon}`,
+              win.content_md,
+            ].join("\n"),
+          );
+        }
+        return c.json(
+          project({
+            ok: true,
+            mode: "blocks",
+            id: row.id,
+            title: row.title,
+            version: row.version,
+            from_block_id: win.from_block_id,
+            next_block_id: win.next_block_id,
+            total_blocks: win.total_blocks,
+            count: win.blocks.length,
+            blocks: win.blocks,
+            content_md: win.content_md,
+            ...canonicalFields,
+            ...ignoredFields,
+          }),
+          200,
+          baseHeaders,
+        );
+      }
+
+      // #7 Todo list read: `?todos=open|done|all` (~1 KB instead of the whole body).
+      if (hasTodos) {
+        const parsed = parseTodos(row.content);
+        const filtered = filterTodos(parsed.todos, todoFilter);
+        if (format === "toon") {
+          const lines = [
+            `OK|mode=todos|id=${row.id}|version=${row.version}|title=${cell(row.title)}|filter=${todoFilter}|total=${parsed.total}|open=${parsed.open}|done=${parsed.done}|shown=${filtered.length}${ignoredToon}`,
+            ...filtered.map((t) => `${t.block_id}|${t.index}|${t.done ? 1 : 0}|${t.line}|${cell(t.text)}`),
+          ];
+          return toonText(lines.join("\n"));
+        }
+        return c.json(
+          project({
+            ok: true,
+            mode: "todos",
+            id: row.id,
+            title: row.title,
+            version: row.version,
+            filter: todoFilter,
+            total: filtered.length,
+            open: parsed.open,
+            done: parsed.done,
+            all: parsed.total,
+            todos: filtered,
+            ...canonicalFields,
+            ...ignoredFields,
+          }),
+          200,
+          baseHeaders,
+        );
       }
 
       if (view === "summary") {
         if (format === "toon") {
           return toonText(
-            `OK|mode=page|view=summary|id=${row.id}|version=${row.version}|title=${cell(row.title)}|summary_l0=${cell(row.summary_l0)}`,
+            `OK|mode=page|view=summary|id=${row.id}|version=${row.version}|title=${cell(row.title)}|summary_l0=${cell(row.summary_l0)}${ignoredToon}`,
           );
         }
         return c.json(
-          { id: row.id, title: row.title, summary_l0: row.summary_l0, version: row.version, last_actor: row.last_actor, ...canonicalFields },
+          project({ id: row.id, title: row.title, summary_l0: row.summary_l0, version: row.version, last_actor: row.last_actor, ...canonicalFields, ...ignoredFields }),
           200,
           baseHeaders,
         );
@@ -339,30 +438,68 @@ export function registerNoteReadRoute(app: App, prefix: ApiPrefix, ctx: AppConte
         const headings = outlineHeadings(row);
         if (format === "toon") {
           const lines = [
-            `OK|mode=page|view=outline|id=${row.id}|version=${row.version}|title=${cell(row.title)}|headings=${headings.length}`,
+            `OK|mode=page|view=outline|id=${row.id}|version=${row.version}|title=${cell(row.title)}|headings=${headings.length}${ignoredToon}`,
             ...headings.map((heading) => `${heading.level}|${cell(heading.text)}|${heading.block_id ?? ""}`),
           ];
           return toonText(lines.join("\n"));
         }
-        return c.json({ id: row.id, title: row.title, headings, version: row.version, ...canonicalFields }, 200, baseHeaders);
+        return c.json(project({ id: row.id, title: row.title, headings, version: row.version, ...canonicalFields, ...ignoredFields }), 200, baseHeaders);
+      }
+
+      // #9 Meta-only read: every organise field + counts, no body.
+      if (view === "meta") {
+        const parsedTodos = parseTodos(row.content);
+        const counts = {
+          blocks: markdownToBlocks(row.content).length,
+          lines: row.content.split("\n").length,
+          headings: extractHeadingsL1(row.content).length,
+          chars: row.content.length,
+          bytes: contentBytes,
+          todos_open: parsedTodos.open,
+          todos_done: parsedTodos.done,
+        };
+        const actorKind = classifyActor(row.last_actor, await actorSet());
+        if (format === "toon") {
+          return toonText(
+            `OK|mode=page|view=meta|id=${row.id}|version=${row.version}|title=${cell(row.title)}|status=${row.status}|folder=${cell(row.folder ?? "")}|pinned=${row.pinned ? 1 : 0}|tags=${cell(tags.join(","))}|locked=${row.locked ? 1 : 0}|updated_at=${row.updated_at}|bytes=${contentBytes}|blocks=${counts.blocks}|todos_open=${counts.todos_open}|todos_done=${counts.todos_done}|superseded_by=${supersededBy ?? ""}${ignoredToon}`,
+          );
+        }
+        const metaBody: Record<string, unknown> = {
+          ok: true,
+          id: row.id,
+          title: row.title,
+          version: row.version,
+          last_actor: row.last_actor,
+          actor_kind: actorKind,
+          status: row.status,
+          folder: row.folder ?? "",
+          pinned: Boolean(row.pinned),
+          tags,
+          created_at: row.created_at,
+          updated_at: row.updated_at,
+          locked: Boolean(row.locked),
+          locked_by: row.locked_by ?? null,
+          locked_at: row.locked_at ?? null,
+          content_bytes: contentBytes,
+          counts,
+          ...canonicalFields,
+          ...(include === "none" ? {} : {
+            insight_version: row.insight_version ?? null,
+            insight_updated_at: row.insight_updated_at ?? null,
+          }),
+          ...ignoredFields,
+        };
+        return c.json(project(metaBody), 200, baseHeaders);
       }
 
       // #2/#6: the read view now carries the note's tag list, so an agent can see what it is
       // about to edit (and what PUT/PATCH would keep) without re-parsing `content_md`.
-      let tags: string[] = [];
-      try {
-        const parsedTags = JSON.parse(row.tags_json || "[]") as unknown;
-        if (Array.isArray(parsedTags)) tags = parsedTags.filter((t): t is string => typeof t === "string");
-      } catch {
-        tags = [];
-      }
-      const include = c.req.query("include") ?? "content_md";
       const foldResult = foldRequested && (include === "content_md" || include === "all")
         ? foldLargeBlocks(row.content, { svg: foldSvg, code: foldCode })
         : { content: row.content, folded: [] as Array<{ lang: string; bytes: number; placeholder: string }> };
       if (format === "toon") {
-        const header = `OK|mode=page|view=full|id=${row.id}|version=${row.version}|status=${row.status}|folder=${cell(row.folder ?? "")}|pinned=${row.pinned ? 1 : 0}|tags=${cell(tags.join(","))}|title=${cell(row.title)}`;
-        return toonText(`${header}\n${foldResult.content}`);
+        const header = `OK|mode=page|view=full|id=${row.id}|version=${row.version}|status=${row.status}|folder=${cell(row.folder ?? "")}|pinned=${row.pinned ? 1 : 0}|tags=${cell(tags.join(","))}|title=${cell(row.title)}${include === "none" ? `|bytes=${contentBytes}` : ""}${ignoredToon}`;
+        return toonText(include === "none" ? header : `${header}\n${foldResult.content}`);
       }
 
       const res: Record<string, unknown> = {
@@ -382,25 +519,36 @@ export function registerNoteReadRoute(app: App, prefix: ApiPrefix, ctx: AppConte
         locked_at: row.locked_at ?? null,
         ...canonicalFields,
       };
-      // The insight belongs to this note, so it travels with it: a reader who reopens the note
-      // (or another device that opens it) sees the last generated insight instead of an empty
-      // panel, and `insight_version < version` is what marks it stale.
-      res.insight_md = row.insight_md ?? null;
-      res.insight_version = row.insight_version ?? null;
-      res.insight_updated_at = row.insight_updated_at ?? null;
+      // `include=none` is the metadata-only read: no body, no blocks and no insight (940 chars
+      // that used to ride along on every full read regardless of what was asked for).
+      if (include === "none") {
+        res.content_bytes = contentBytes;
+        res.include = "none";
+      } else {
+        // The insight belongs to this note, so it travels with it: a reader who reopens the note
+        // (or another device that opens it) sees the last generated insight instead of an empty
+        // panel, and `insight_version < version` is what marks it stale.
+        res.insight_md = row.insight_md ?? null;
+        res.insight_version = row.insight_version ?? null;
+        res.insight_updated_at = row.insight_updated_at ?? null;
+      }
       if (include === "content_md" || include === "all") res.content_md = foldResult.content;
-      if (foldRequested) res.folded_blocks = foldResult.folded;
+      if (foldRequested && include !== "none") res.folded_blocks = foldResult.folded;
       if (include === "blocks" || include === "all") res.blocks = publicBlocks(markdownToBlocks(row.content));
       if (diffFallback) res.diff_fallback = diffFallback;
-      return c.json(res, 200, baseHeaders);
+      if (unknownParams.length) res.ignored_params = unknownParams;
+      return c.json(project(res), 200, baseHeaders);
     });
 
 }
 
 export function registerNoteBlockRoutes(app: App, prefix: ApiPrefix, ctx: AppContext): void {
-  const { deps, actorSet, safeSyncWikilinkEdges, syncRenamedWikilinks, computeTags, memoWriteApplied, memoIngestHash, authenticate, emitChange } = ctx;
+  const { deps, actorSet, authenticate } = ctx;
 
     // 6. Patch Blocks (optimistic locking)
+    // Ops: replace | insert | delete (block target bN) · replace_text | replace_list_item |
+    // replace_table_cell | toggle_todo (spot edits inside a block) · append | prepend | replace
+    // with target_type:"heading" (section-addressed edits).
     app.patch(`${prefix}/pages/:id/blocks`, async (c) => {
       const timer = createWriteTimer();
       const startedAt = nowMs();
@@ -408,7 +556,8 @@ export function registerNoteBlockRoutes(app: App, prefix: ApiPrefix, ctx: AppCon
       if (authErr) return authErr;
       timer.mark("auth", nowMs() - startedAt);
       const auth = c.get("auth");
-      const id = c.req.param("id");
+      const resolved = await resolveMemoId(deps.storage, c.req.param("id"));
+      const id = resolved.id;
       const row = await timer.step("read", () => deps.storage.first<MemoRow>("SELECT * FROM memos WHERE id = ? AND status != 'trashed'", [id]));
       if (!row) return c.text(errText("page_not_found", 404).body, 404);
 
@@ -418,7 +567,7 @@ export function registerNoteBlockRoutes(app: App, prefix: ApiPrefix, ctx: AppCon
       if (read.tooLarge) return c.text("ERR|payload_too_large", 413);
       const body = read.value as {
         expected_version?: number;
-        ops?: Array<{ op: "replace" | "insert" | "delete"; target: string; position?: "before" | "after"; text?: string }>;
+        ops?: BlockOp[];
         tags?: unknown;
         folder?: unknown;
         pinned?: unknown;
@@ -439,140 +588,80 @@ export function registerNoteBlockRoutes(app: App, prefix: ApiPrefix, ctx: AppCon
       const explicitTags = parseExplicitTags(body.tags);
       if (!explicitTags.ok) return c.text(errText(explicitTags.code, 400).body, 400);
       // An empty op list or an unknown op used to bump the version with no visible change.
-      const PATCH_OPS = new Set(["replace", "insert", "delete"]);
-      if (body.ops.length === 0 || !body.ops.every((op) => op && typeof op.op === "string" && PATCH_OPS.has(op.op))) {
+      if (body.ops.length === 0 || !body.ops.every((op) => op && typeof op.op === "string" && BLOCK_OPS.has(op.op))) {
         return c.text(errText("invalid_patch_payload", 400).body, 400);
       }
       if (body.expected_version !== row.version) {
         return versionConflictResponse(c, deps, row, body.expected_version, await actorSet());
       }
 
-      const blocks = markdownToBlocks(row.content);
-      for (const op of body.ops) {
-        const idx = blocks.findIndex((b) => b.id === op.target);
-        if (idx === -1) return c.text(errText("invalid_target", 400).body, 400);
-        if (op.op === "replace") {
-          // Headings, paragraphs, callouts and code can be replaced textually. A table or a
-          // nested list has no single-safe text form, so editing one must go through PUT
-          // (a replace there would silently flatten the structure).
-          const current = blocks[idx];
-          if (current.type === "table" || current.type === "list") {
-            return c.text(errText("unsupported_block_edit", 400).body, 400);
-          }
-          if (current.type === "code") {
-            // Keep the fence and language: the raw source held them.
-            blocks[idx] = { ...current, text: replaceCodeBlockText(current.raw, op.text ?? ""), raw: undefined };
-          } else {
-            // Drop `raw` so the edited text is re-rendered; keep `sep` so spacing survives.
-            blocks[idx] = { ...current, text: op.text ?? "", raw: undefined };
-          }
-        } else if (op.op === "delete") {
-          blocks.splice(idx, 1);
-        } else if (op.op === "insert") {
-          const newBlocks = markdownToBlocks(op.text ?? "");
-          // Fresh ids start after every existing id: `b0` from the snippet must never
-          // collide with the current `b0`, or a later op in this request could edit
-          // the wrong block (get-original-id lookup stays intact).
-          const maxId = blocks.reduce((max, b) => {
-            const n = Number(b.id.slice(1));
-            return Number.isFinite(n) ? Math.max(max, n) : max;
-          }, -1);
-          const pos = op.position === "before" ? idx : idx + 1;
-          blocks.splice(
-            pos,
-            0,
-            ...newBlocks.map((b, i) => ({ ...b, id: `b${maxId + 1 + i}` })),
+      const applied = applyBlockOps(row.content, body.ops);
+      if (!applied.ok) {
+        const extra = applied.extra ?? {};
+        const fail = (code: string, hint: string) => {
+          if (hintsWanted(c)) return errWithHint(c, code, 400, hint, extra);
+          return c.text(errText(code, 400).body, 400);
+        };
+        if (applied.code === "text_ambiguous") {
+          const candidates = Array.isArray(extra.candidates)
+            ? (extra.candidates as Array<{ block_id: string; count: number }>)
+            : [];
+          return fail(
+            "text_ambiguous",
+            `'${String(extra.find ?? "")}' matches ${String(extra.match_count ?? candidates.length)} times (blocks: ${candidates.map((x) => x.block_id).join(", ")}). Use a longer, unique find string, or match:"first" | "all".`,
           );
         }
+        if (applied.code === "text_not_found") {
+          return fail("text_not_found", `'${String(extra.find ?? "")}' was not found in any block. Check the exact substring (case-sensitive) in ?view=full&include=blocks.`);
+        }
+        if (applied.code === "section_not_found") {
+          const headings = Array.isArray(extra.available_headings)
+            ? (extra.available_headings as Array<{ text: string }>)
+            : [];
+          return fail(
+            "section_not_found",
+            `No heading matches. add "create_if_missing": true, or use one of: ${headings.map((h) => h.text).join(" | ")}.`,
+          );
+        }
+        if (applied.code === "todo_not_found") {
+          return fail("todo_not_found", `No checkbox at index ${String(extra.index ?? 0)} in block ${String(extra.block_id ?? "")} (found ${String(extra.block_checkboxes ?? 0)} checkboxes). Read GET /pages/${id}?todos=all.`);
+        }
+        return c.text(errText(applied.code as Parameters<typeof errText>[0], 400).body, 400);
       }
 
-      const nextContent = blocksToMarkdown(blocks);
-      // A patch that leaves nothing behind would erase the note without saying so; PUT
-      // refuses empty content, so PATCH must match it (`ERR|empty_content`).
-      if (!nextContent.trim()) return c.text(errText("empty_content", 400).body, 400);
-      const nextTitle = extractTitle(nextContent);
-      const nextVersion = row.version + 1;
-      const now = new Date().toISOString();
-      const nextTags =
-        explicitTags.tags !== undefined
-          ? mergeTags(explicitTags.tags, nextContent)
-          : computeTags(row.tags_json, row.content, nextContent);
-      if (nextTags.length > MAX_TAGS) return c.text(errText("too_many_tags", 400).body, 400);
-      const nextHash = await memoIngestHash(nextContent);
-
-      // Optimistic lock and history stay in one transaction: the snapshot only inserts when
-      // the guarded UPDATE applied, so a failed write can never leave a stray snapshot behind.
-      // One `batch()` is one D1 round trip: the row update, its history snapshot and the
-      // ingest-hash clash decision (a `CASE` over the same table) all travel together.
-      const patchRes = await timer.step("batch", () => deps.storage.batch([
-        {
-          sql: `UPDATE memos SET content = ?, title = ?, summary_l0 = ?, headings_json = ?, tags_json = ?, version = ?, last_actor = ?, updated_at = ?, ingest_hash = CASE WHEN EXISTS (SELECT 1 FROM memos WHERE ingest_hash = ? AND id != ?) THEN NULL ELSE ? END, folder = ?, pinned = ?, status = ?
-                WHERE id = ? AND version = ? AND status != 'trashed'`,
-          params: [
-            nextContent,
-            nextTitle,
-            extractSummaryL0(nextContent),
-            JSON.stringify(extractHeadingsL1(nextContent)),
-            JSON.stringify(nextTags),
-            nextVersion,
-            auth.agentId,
-            now,
-            nextHash,
-            id,
-            nextHash,
-            meta.folder ?? (row.folder ?? ""),
-            meta.pinned === undefined ? Number(row.pinned ?? 0) : meta.pinned ? 1 : 0,
-            meta.status ?? (row.status === "archived" ? "archived" : "normal"),
-            id,
-            Number(body.expected_version),
-          ],
-        },
-        {
-          sql: `INSERT INTO memo_snapshots (id, memo_id, version, content, reason, actor, created_at, edit_reason)
-                SELECT ?, ?, ?, ?, 'patch', ?, ?, ?
-                WHERE EXISTS (SELECT 1 FROM memos WHERE id = ? AND version = ? AND content = ? AND status != 'trashed')
-                  AND NOT EXISTS (SELECT 1 FROM memo_snapshots WHERE memo_id = ? AND version = ?)`,
-          params: [
-            crypto.randomUUID(),
-            id,
-            row.version,
-            row.content,
-            auth.agentId,
-            now,
-            reason.value,
-            id,
-            nextVersion,
-            nextContent,
-            id,
-            row.version,
-          ],
-        },
-      ]));
-      // D-2: the snapshot commits only when this request's guarded UPDATE actually applied.
-      if (batchChanges(patchRes[0]) !== 1 && !(await memoWriteApplied(id, nextVersion, nextContent))) {
-        return raceConflictResponse(c, deps, actorSet, id, Number(body.expected_version));
-      }
-      // The note is committed here. Everything below is derived state (graph edges, the mention
-      // inbox, the vector index): it runs after the response on Workers, and a lost pass is
-      // rebuilt by the next graph repair instead of being paid for by the person saving.
-      await scheduleWriteTail(c, "patch.blocks", id, timer, [
-        ["tail.wikilinks", () => safeSyncWikilinkEdges(id, nextContent)],
-        ["tail.wikilink_rename", nextTitle !== row.title ? () => syncRenamedWikilinks(id, nextTitle) : null],
-        ["tail.mentions", () => syncNoteMentions(deps, actorSet, id, nextContent, auth.agentId)],
-        [
-          "tail.vector",
-          deps.vector
-            ? () => deps.vector!.upsert(id, `${nextTitle}\n${nextContent}`, { status: "normal" }).catch(() => undefined)
-            : null,
-        ],
-      ]);
-
-      await emitChange(c, "note.updated", { id, title: nextTitle, version: nextVersion }, auth.agentId, {
+      const committed = await commitNoteContent({
+        c,
+        ctx,
+        row,
+        auth,
+        nextContent: applied.content,
+        expectedVersion: Number(body.expected_version),
+        reason: "patch",
+        route: "patch.blocks",
         via: "blocks",
-        folder: meta.folder ?? (row.folder ?? ""),
+        editReason: reason.value,
+        timer,
+        meta: { folder: meta.folder, pinned: meta.pinned, status: meta.status },
+        explicitTags: explicitTags.tags,
       });
+      if (!committed.ok) {
+        if (committed.code === "conflict") {
+          return raceConflictResponse(c, deps, actorSet, id, Number(body.expected_version));
+        }
+        return c.text(errText(committed.code, 400).body, 400);
+      }
       logWriteTiming("patch.blocks", id, timer, { phase: "response" });
-      return c.json({ ok: true, id, version: nextVersion, title: nextTitle, url: noteWebUrl(id) });
+      return c.json({
+        ok: true,
+        id,
+        version: committed.version,
+        title: committed.title,
+        url: noteWebUrl(id),
+        replaced: applied.replaced,
+        blocks: applied.blocks,
+        ...(applied.toggled ? { toggled: applied.toggled } : {}),
+        ...(applied.section ? { section: applied.section } : {}),
+      });
     });
 
 }
@@ -588,7 +677,7 @@ export function registerNoteWriteRoutes(app: App, prefix: ApiPrefix, ctx: AppCon
       if (authErr) return authErr;
       timer.mark("auth", nowMs() - startedAt);
       const auth = c.get("auth");
-      const id = c.req.param("id");
+      const id = (await resolveMemoId(deps.storage, c.req.param("id"))).id;
       const row = await timer.step("read", () => deps.storage.first<MemoRow>("SELECT * FROM memos WHERE id = ? AND status != 'trashed'", [id]));
       if (!row) {
         // A normal save must never quietly pull a trashed note back out of the trash: say which
@@ -823,7 +912,7 @@ export function registerNoteWriteRoutes(app: App, prefix: ApiPrefix, ctx: AppCon
     app.patch(`${prefix}/pages/:id`, async (c) => {
       const authErr = await authenticate(c, true);
       if (authErr) return authErr;
-      const id = c.req.param("id");
+      const id = (await resolveMemoId(deps.storage, c.req.param("id"))).id;
       const row = await deps.storage.first<MemoRow>("SELECT * FROM memos WHERE id = ? AND status != 'trashed'", [id]);
       if (!row) return c.text(errText("page_not_found", 404).body, 404);
       const read = await readJsonBody(c, MAX_INGEST_BYTES);
@@ -991,7 +1080,7 @@ export function registerNoteWriteRoutes(app: App, prefix: ApiPrefix, ctx: AppCon
       app.post(`${prefix}/pages/${route.suffix}`, async (c) => {
         const authErr = await authenticate(c, true);
         if (authErr) return authErr;
-        const id = c.req.param("id") ?? "";
+        const id = (await resolveMemoId(deps.storage, c.req.param("id") ?? "")).id;
         const row = await deps.storage.first<MemoRow>("SELECT * FROM memos WHERE id = ? AND status != 'trashed'", [id]);
         if (!row) return c.text(errText("page_not_found", 404).body, 404);
         // Pin/archive is still a write: a locked or out-of-scope note is refused the same way.
@@ -1018,7 +1107,7 @@ export function registerNoteDeleteRoutes(app: App, prefix: ApiPrefix, ctx: AppCo
       const authErr = await authenticate(c, true);
       if (authErr) return authErr;
       const auth = c.get("auth");
-      const id = c.req.param("id");
+      const id = (await resolveMemoId(deps.storage, c.req.param("id"))).id;
       if (c.req.query("hard") === "true") {
         if (auth.role !== "admin") {
           return c.text(errText("hard_delete_forbidden", 403).body, 403);
@@ -1104,7 +1193,7 @@ export function registerNoteDeleteRoutes(app: App, prefix: ApiPrefix, ctx: AppCo
       const authErr = await authenticate(c, true);
       if (authErr) return authErr;
       const auth = c.get("auth");
-      const id = c.req.param("id");
+      const id = (await resolveMemoId(deps.storage, c.req.param("id"))).id;
       const row = await deps.storage.first<MemoRow>("SELECT * FROM memos WHERE id = ? AND status = 'trashed'", [id]);
       if (!row) return c.text(errText("trashed_page_not_found", 404).body, 404);
       // Restoring is a write like trashing: the same lock and folder scope decide it, so a scoped
@@ -1141,7 +1230,7 @@ export function registerNoteDeleteRoutes(app: App, prefix: ApiPrefix, ctx: AppCo
     app.post(`${prefix}/pages/:id/reindex`, async (c) => {
       const authErr = await authenticate(c, true);
       if (authErr) return authErr;
-      const id = c.req.param("id");
+      const id = (await resolveMemoId(deps.storage, c.req.param("id"))).id;
       const row = await deps.storage.first<MemoRow>("SELECT * FROM memos WHERE id = ? AND status = 'normal'", [id]);
       if (!row) return c.text(errText("page_not_found", 404).body, 404);
       // Reindex rewrites title/summary/headings/tags and bumps `version`, so it is a write: a
@@ -1192,7 +1281,7 @@ export function registerNoteLockRoutes(app: App, prefix: ApiPrefix, ctx: AppCont
             403,
           );
         }
-        const id = c.req.param("id");
+        const id = (await resolveMemoId(deps.storage, c.req.param("id"))).id;
         const row = await deps.storage.first<MemoRow>("SELECT * FROM memos WHERE id = ? AND status != 'trashed'", [id]);
         if (!row) return c.text(errText("page_not_found", 404).body, 404);
         const now = new Date().toISOString();

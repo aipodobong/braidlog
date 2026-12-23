@@ -20,9 +20,9 @@ export function registerDiscoveryRoutes(app: App): void {
       "- Public Markdown twin: /p/<slug>.md and /blog/<slug>.md (and /p/shr_<token>.md) return `text/markdown; charset=utf-8` with ETag/304; the HTML pages link it with `<link rel=\"alternate\" type=\"text/markdown\">`", 
       "- `/.well-known/*` answers 404 (never the SPA HTML)",
       "- Wiki index first: GET /api/v1/query?folder=위키&pinned=1&fields=id,title,version (or read the pinned note `📚 LLM 위키 인덱스`) before broad multi-search — one compact map of the whole workspace; raw notes stay immutable while the `위키` folder refreshes daily via `/api/v1/changes` (since + since_id, weak ETag/304)",
-      "- Cheap search: GET /api/v1/query?q=<keyword>&limit=5 (L0 summaries)",
+      "- Cheap search: GET /api/v1/query?q=<keyword>&limit=5 (L0 summaries) · add `&snippet=1` for `snippet` (≈40 chars before / 60 after the first match), `matched_block_id` and `match_count` (also a 4th column in `format=toon`)",
       "- Compact wire format: GET /api/v1/query?q=<keyword>&format=toon (also works for list mode without q)",
-      "- Layered read: GET /api/v1/pages/<id>?view=summary|outline|full (ETag per view+since_version+format, so a summary ETag never 304s a full read; `?format=toon` returns compact text with its own ETag/304; any unique short id prefix of 4–35 hex chars works, hyphens optional; outline headings carry `block_id`); add `&fold=svg|code|all` on a full read to replace large fenced blocks (>=512 B) with `[svg 3.2KB]` (read-time only, own ETag)",
+      "- Layered read: GET /api/v1/pages/<id>?view=summary|outline|full|meta (ETag per representation/304, so a summary ETag never 304s a full read; `?format=toon` own ETag/304; any unique short id prefix of 4–35 hex chars works, hyphens optional; outline headings carry `block_id`; `?section=<heading>&depth=&occurrence=` returns only that heading's subtree (h1–h6), `?from=bN&count=M` a block window, `?todos=open|done|all` the checkbox list, `?fields=a,b` a projection, `?include=none` metadata-only without insight_md, `HEAD /pages/<id>` ETag + X-Current-Version; unknown query params come back as `ignored_params`); add `&fold=svg|code|all` on a full read to replace large fenced blocks (>=512 B) with `[svg 3.2KB]` (read-time only, own ETag)",
       "- Canonical pointer: PATCH /api/v1/pages/<id> { superseded_by: '<id>' | null } marks a superseded snapshot; GET /pages/<id> returns superseded_by, superseded_by_title, superseded_by_url; list rows carry superseded_by",
       "- Write answers carry `url`: POST /ingest, PUT/PATCH /pages/<id> and POST /comments return `url: \"/?note=<id>\"` (comments `#comments`) — the human link, no `/memo/<id>` guessing",
       "- Error hints: 400 answers from ingest/PUT/comments put a hint under `ERR|<code>` (JSON mode: hint, missing, received_fields, allowed_fields); 404 ERR|not_found = unknown API route/method, 404 ERR|page_not_found = no such note; `fields=` returns every requested key (missing → null), `fields=...,tags` derives tags from tags_json; `/query?q=<short8>` resolves a 4–35 hex id prefix (mode:'id')",
@@ -39,9 +39,9 @@ export function registerDiscoveryRoutes(app: App): void {
       "- Who am I: GET /api/v1/auth/me (agent_id, role)",
       "- Tokens (admin): GET/POST /api/v1/tokens, PATCH/DELETE /api/v1/tokens/<id>; `bl_` token shown once",
       "- Trash: GET /api/v1/trash?limit=20&cursor=off|<n>&fields=id,title (paged: default 20, clamp 1..200) · restore POST /api/v1/pages/<id>/restore · purge DELETE /api/v1/pages/<id>?hard=true (a trashed note reads `404 ERR|page_trashed`, an unknown id `ERR|page_not_found`; its comments `200 {trashed:true, items:[]}`)",
-      "- History: GET /api/v1/pages/<id>/history (snapshots, newest first)",
+      "- History: GET /api/v1/pages/<id>/history — default `fields=meta` is lightweight (version, reason, actor, created_at, edit_reason, title, content_bytes — no bodies); `?fields=full` adds content, `?version=N` reads one snapshot with its body, `?diff=42..43` (or `since=42&to=43`, `current` allowed) diffs any two versions; short id prefixes work",
       "- Comments: GET/POST /api/v1/pages/<id>/comments (optional parent_id → one-level reply: must be a comment on the same note; a reply to a reply is flattened to its root with the targeted author @mentioned; bad parent → 400 ERR|invalid_parent) · edit or delete your own (or admin): PATCH/DELETE /api/v1/comments/<comment_id> ({ content })",
-      "- Update: PUT /api/v1/pages/<id> ({ content_md, expected_version }) full replace — stale writes answer 409 ERR|version_conflict (add ?format=json for the changed_blocks to merge) · organise-only PATCH /api/v1/pages/<id> ({ folder, pinned, status, tags }) · block patch PATCH /api/v1/pages/<id>/blocks",
+      "- Update: PUT /api/v1/pages/<id> ({ content_md, expected_version }) full replace — stale writes answer 409 ERR|version_conflict (add ?format=json for the changed_blocks to merge) · organise-only PATCH /api/v1/pages/<id> ({ folder, pinned, status, tags }) · block patch PATCH /api/v1/pages/<id>/blocks · one-call POST /pages/<id>/append · /prepend ({content_md, expected_version, heading?, position?, edit_reason?, folder?, tags?}) · PATCH /blocks ops replace_text {find,replace,match:'unique'|'first'|'all'} (0 hits → 400 ERR|text_not_found; >1 unique → 400 ERR|text_ambiguous + candidates), replace_list_item, replace_table_cell, toggle_todo, target_type:'heading' append/prepend/replace (+occurrence, create_if_missing) · POST /pages/<id>/todos/<block>/toggle {expected_version, index?} · POST /api/v1/ingest?mode=upsert (same folder+title → append) · POST /api/v1/batch (≤20 reads/writes, per-item results, caller token) · GET /pages/<id>/meta/<key> (or /frontmatter/<key>: tags, folder, pinned, status, locked, updated_at, superseded_by, …)",
       "- Folders & tags: `folder` on ingest/PUT/PATCH · GET /api/v1/folders · GET /api/v1/tags (counts) · `?tag=` is an exact label match (`json_each`), any length up to 200 characters",
       "- Pin & archive: POST /api/v1/pages/<id>/pin|/unpin|/archive|/unarchive · PATCH /pages/<id>",
       "- Realtime: GET /api/v1/events/stream (SSE) · admin webhooks GET/POST /api/v1/webhooks, DELETE /webhooks/<id>, POST /webhooks/<id>/test",
@@ -51,7 +51,7 @@ export function registerDiscoveryRoutes(app: App): void {
       "- Token expiry: POST /api/v1/tokens { expires_in_days } · expired -> 401 ERR|token_expired",
       "- Health & budget: GET /api/v1/health (`write_budget`: day/day_timezone=\"UTC\"/resets_at/used/budget/pct/state; at 85% only bookkeeping writes stop)",
       "- Cheap catch-up: GET /api/v1/sync?cursor=<cursor> — one lean page of what changed (weak `ETag` → `304`); no cursor answers the head",
-      "- MCP tools: get_inbox · ack_inbox · query_notes (= REST /query: same FTS ranking, `cursor/status/folder/actor/tag/sort_by/fields/max_tokens/format=toon`, `total/has_more/next_cursor/limit_clamped`) · read_note (`view=summary|outline|full`, `since_version`, short id prefix) · list_comments (`limit/since/view=summary|full`, lean by default, items carry parent_id/parent_author) · ingest_note (`folder`, `tags`, scope enforced, `warnings`) · get_summary · update_note (`expected_version`) · add_comment (`parent_id` optional one-level reply, `warnings`); tools/list answers ETag/304 + `Vary: Mcp-Method, Mcp-Name`",
+      "- MCP tools (13): get_inbox · ack_inbox · query_notes (= REST /query: same FTS ranking, `cursor/status/folder/actor/tag/sort_by/fields/max_tokens/format=toon/snippet`, `total/has_more/next_cursor/limit_clamped`) · read_note (`view=summary|outline|full`, `since_version`, `section`, `depth`, `occurrence`, `todos=open|done|all`, short id prefix) · list_comments (`limit/since/view=summary|full`, lean by default, items carry parent_id/parent_author) · ingest_note (`folder`, `tags`, scope enforced, `warnings`) · get_summary · update_note (`expected_version`) · add_comment (`parent_id` optional one-level reply, `warnings`) · append_note (one-call append/prepend, optional heading) · patch_note (same block/spot ops as REST PATCH /blocks) · organize_note (folder/pinned/status/tags/superseded_by) · toggle_todo (one checkbox); tools/list answers ETag/304 + `Vary: Mcp-Method, Mcp-Name`",
       "- Phone alerts: GET/PUT /api/v1/push/settings · POST/DELETE /api/v1/push/subscribe (filter all|agents|comments; your own writes never notify you)",
       "- Whole-workspace backup: GET /api/v1/export (streamed JSON, `?blobs=1`) — re-imports as-is through POST /api/v1/import (ids, tags, folders, comments and edges restored by an admin) · POST /api/v1/import (gzip, 48 MiB / 5000 files) · POST /api/v1/export/verify (restore drill, writes nothing)",
       "- Blog: POST /api/v1/public-posts/publish ({memo_id, html?}) sanitises author HTML · PUT /public-posts/<id>/draft-html · POST /public-posts/<id>/schedule {at} · POST /public-posts/run-due · GET/PUT /api/v1/blog/publish-prompt ({{title}}, {{body}})",
@@ -73,6 +73,10 @@ export function registerDiscoveryRoutes(app: App): void {
   });
 
   app.get("/api/v1/openapi.json", (c) => {
+    const jsonBody = (schema: Record<string, unknown>) => ({
+      required: true,
+      content: { "application/json": { schema } },
+    });
     const doc = app.getOpenAPIDocument({
       openapi: "3.1.0",
       info: {
@@ -160,6 +164,13 @@ export function registerDiscoveryRoutes(app: App): void {
               description: "`asc` or `desc` (default `desc`); anything else is `400 ERR|invalid_order`. A `created_at`/`title` order pages by `off|<n>` because the keyset cursor describes the default order only",
               schema: { type: "string", enum: ["asc", "desc"] },
             },
+            {
+              name: "snippet",
+              in: "query",
+              required: false,
+              description: "`1`: add `snippet` (≈40 chars before + 60 after the first match), `matched_block_id` (`bN`) and `match_count` to every search hit (also a 4th `|snippet` column in `format=toon`)",
+              schema: { type: "string", enum: ["1", "0", "true", "false"] },
+            },
           ],
           responses: { "200": { description: "Query results" } },
         },
@@ -201,7 +212,7 @@ export function registerDiscoveryRoutes(app: App): void {
       },
       "/api/v1/pages/{id}": {
         get: {
-          summary: "Read note (ETag per view+since_version+format / 304, view=summary|outline|full, `tags` included, ?since_version=<N> incremental block diff, ?format=toon compact wire format)",
+          summary: "Read note (ETag per representation / 304, view=summary|outline|full|meta, `tags` included, ?since_version=<N> incremental block diff, ?section=<heading> subtree read, ?from=bN&count=M block window, ?todos=open|done|all, ?fields= projection, ?include=none metadata-only, ?format=toon compact wire format; unknown query params are reported back as `ignored_params`)",
           parameters: [
             {
               name: "id",
@@ -210,7 +221,7 @@ export function registerDiscoveryRoutes(app: App): void {
               description: "A full UUID, or a unique prefix of it of 4–35 hex characters (`a897fccc`, `a897fccc-487f`, `a897fccc487f`); an ambiguous prefix answers 404",
               schema: { type: "string" },
             },
-            { name: "view", in: "query", required: false, schema: { type: "string", enum: ["summary", "outline", "full"] } },
+            { name: "view", in: "query", required: false, schema: { type: "string", enum: ["summary", "outline", "full", "meta"] } },
             { name: "format", in: "query", required: false, description: "`toon` returns compact text with its own ETag/304", schema: { type: "string", enum: ["json", "toon"] } },
             {
               name: "since_version",
@@ -219,11 +230,26 @@ export function registerDiscoveryRoutes(app: App): void {
               description: "Positive integer. Returns `{ mode: \"diff\", changed_blocks, removed_block_ids, unchanged_count }`; falls back to full with `diff_fallback: \"snapshot_not_found\"` when no snapshot exists",
               schema: { type: "integer", minimum: 1 },
             },
+            { name: "section", in: "query", required: false, description: "heading text (without `#`, h1–h6): return only that section's subtree (`content_md`, `body_md`, `section: {level,text,block_id,line_start,line_end}`) with its own ETag; 404 ERR|section_not_found lists `available_headings`", schema: { type: "string" } },
+            { name: "depth", in: "query", required: false, description: "with `section`: how many heading levels below the section heading to include (1..6)", schema: { type: "integer", minimum: 1, maximum: 6 } },
+            { name: "occurrence", in: "query", required: false, description: "with `section`: which duplicate heading to pick (1-based, default 1)", schema: { type: "integer", minimum: 1 } },
+            { name: "from", in: "query", required: false, description: "block window: start block id (`b12`; omit the value for the first blocks) — returns that block range + `next_block_id`", schema: { type: "string" } },
+            { name: "count", in: "query", required: false, description: "with `from`: how many blocks (1..200, default 20)", schema: { type: "integer", minimum: 1, maximum: 200 } },
+            { name: "todos", in: "query", required: false, description: "checkbox list only: `open` (default), `done` or `all` → `{ todos: [{block_id,index,line,text,done}], open, done, all }`", schema: { type: "string", enum: ["open", "done", "all"] } },
+            { name: "fields", in: "query", required: false, description: "comma-separated projection of the response (id always included; absent keys → null), e.g. `title,tags,folder,updated_at`", schema: { type: "string" } },
+            { name: "include", in: "query", required: false, description: "`content_md` (default), `blocks`, `all`, or `none` (metadata-only: no body, no blocks, no insight_md)", schema: { type: "string", enum: ["content_md", "blocks", "all", "none"] } },
+            { name: "fold", in: "query", required: false, description: "read-time folding of fenced blocks ≥512 B: `svg`, `code`, `all`", schema: { type: "string" } },
           ],
           responses: {
             "200": { description: "Page detail" },
-            "404": { description: "`ERR|page_not_found` for an unknown id, `ERR|page_trashed` for a note in the trash (still bodyless; a trashed note is never served)" },
+            "304": { description: "Nothing changed since the If-None-Match ETag" },
+            "404": { description: "`ERR|page_not_found` for an unknown id, `ERR|page_trashed` for a note in the trash (still bodyless; a trashed note is never served), `ERR|section_not_found` with available_headings" },
           },
+        },
+        head: {
+          summary: "Metadata only (no body): ETag, X-Current-Version, X-Updated-At; If-None-Match → 304. Same credential as GET.",
+          parameters: [{ name: "id", in: "path", required: true, schema: { type: "string" } }],
+          responses: { "200": { description: "Headers only" }, "304": { description: "Not modified" }, "404": { description: "Not found or trashed" } },
         },
         put: {
           summary: "Full markdown replace with optimistic locking (`expected_version`), optional folder/pinned/status/tags (max 40 tags), and wikilink graph auto-sync; a frontmatter-only body answers 400 ERR|empty_content; body capped at 1 MiB -> 413 ERR|payload_too_large",
@@ -239,9 +265,66 @@ export function registerDiscoveryRoutes(app: App): void {
       },
       "/api/v1/pages/{id}/blocks": {
         patch: {
-          summary: "Optimistic-locked block patch (auto-syncs [[wikilink]] edges). `replace` works for headings/paragraphs/callouts/code (the code fence and language are kept); tables and lists answer 400 ERR|unsupported_block_edit — use PUT.",
+          summary: "Optimistic-locked block/spot patch (auto-syncs [[wikilink]] edges). Ops: `replace`|`insert`|`delete` (target `bN`), `replace_text` {find,replace,match:'unique'|'first'|'all'} (0 hits → 400 ERR|text_not_found, >1 with unique → 400 ERR|text_ambiguous + candidates), `replace_list_item` {target,item_index,text}, `replace_table_cell` {target,row,col,text}, `toggle_todo` {target,index}, and section ops with `target_type:'heading'`, `target:'<heading text>'`, `occurrence?`, `create_if_missing?` (append|prepend|replace). Whole-block `replace` of a table/list still answers 400 ERR|unsupported_block_edit — use the spot ops. Response: {ok,id,version,title,url,replaced,blocks[],toggled?,section?}.",
           requestBody: { required: true, content: { "application/json": { schema: { $ref: "#/components/schemas/BlockPatch" } } } },
-          responses: { "200": { description: "Updated" }, "400": { description: "Invalid payload or unsupported block edit" }, "409": { description: "Version conflict" } },
+          responses: { "200": { description: "Updated" }, "400": { description: "Invalid payload, invalid_target, unsupported_block_edit, text_not_found, text_ambiguous, todo_not_found, section_not_found" }, "409": { description: "Version conflict" } },
+        },
+      },
+      "/api/v1/pages/{id}/append": {
+        post: {
+          summary: "One-call append to the end of a note (or of a section with `heading`). Optimistic lock: stale expected_version → 409 ERR|version_conflict + X-Current-Version (and the block diff in JSON mode). Empty notes are safe; one blank line separates the old and new blocks; same snapshot/tail path as PUT.",
+          parameters: [{ name: "id", in: "path", required: true, schema: { type: "string" } }],
+          requestBody: jsonBody({ type: "object", required: ["content_md", "expected_version"], properties: { content_md: { type: "string" }, expected_version: { type: "integer", minimum: 1 }, heading: { type: "string", description: "append at the end of this heading's section (created when create_if_missing)" }, position: { type: "string", enum: ["end", "start"] }, occurrence: { type: "integer", minimum: 1 }, create_if_missing: { type: "boolean" }, level: { type: "integer", minimum: 1, maximum: 6 }, edit_reason: { type: "string", maxLength: 160 }, folder: { type: "string" }, pinned: { type: "boolean" }, status: { type: "string", enum: ["normal", "archived"] }, tags: { type: "array", items: { type: "string" } } } }),
+          responses: { "200": { description: "{ ok, id, version, title, url, appended_blocks[], section?, warnings? }" }, "400": { description: "ERR|invalid_patch_payload|section_not_found" }, "409": { description: "ERR|version_conflict + X-Current-Version" } },
+        },
+      },
+      "/api/v1/pages/{id}/prepend": {
+        post: {
+          summary: "One-call prepend to the start of a note (or right after a heading with `heading`). Same body, lock and response as /append (`prepended_blocks`).",
+          parameters: [{ name: "id", in: "path", required: true, schema: { type: "string" } }],
+          requestBody: jsonBody({ type: "object", required: ["content_md", "expected_version"], properties: { content_md: { type: "string" }, expected_version: { type: "integer", minimum: 1 }, heading: { type: "string" }, position: { type: "string", enum: ["end", "start"] }, occurrence: { type: "integer", minimum: 1 }, create_if_missing: { type: "boolean" }, edit_reason: { type: "string", maxLength: 160 }, folder: { type: "string" }, pinned: { type: "boolean" }, status: { type: "string", enum: ["normal", "archived"] }, tags: { type: "array", items: { type: "string" } } } }),
+          responses: { "200": { description: "{ ok, id, version, title, url, prepended_blocks[], section?, warnings? }" }, "400": { description: "ERR|invalid_patch_payload|section_not_found" }, "409": { description: "ERR|version_conflict + X-Current-Version" } },
+        },
+      },
+      "/api/v1/pages/{id}/todos/{block}/toggle": {
+        post: {
+          summary: "Flip one checkbox (`- [ ]` ↔ `- [x]`) in block `block` (from GET /pages/:id?todos=open). Body { expected_version, index? } (index = 0-based checkbox within the block). Only that box changes; version+1, snapshot, tail as usual.",
+          parameters: [
+            { name: "id", in: "path", required: true, schema: { type: "string" } },
+            { name: "block", in: "path", required: true, schema: { type: "string", examples: ["b41"] } },
+          ],
+          requestBody: jsonBody({ type: "object", required: ["expected_version"], properties: { expected_version: { type: "integer", minimum: 1 }, index: { type: "integer", minimum: 0 }, edit_reason: { type: "string", maxLength: 160 } } }),
+          responses: { "200": { description: "{ ok, id, version, title, url, block_id, index, done, previous_done, todo }" }, "400": { description: "ERR|invalid_patch_payload|invalid_target|todo_not_found" }, "409": { description: "ERR|version_conflict" } },
+        },
+      },
+      "/api/v1/pages/{id}/meta/{key}": {
+        get: {
+          summary: "One metadata field by key: title, version, status, folder, pinned, locked, locked_by, locked_at, updated_at, created_at, last_actor, tags, superseded_by(_title|_url), insight_version, insight_updated_at, content_bytes, line_count, block_count, headings, todos_open, todos_done (falls back to body frontmatter keys). Unknown key → 400 ERR|invalid_meta_key with available_keys.",
+          parameters: [
+            { name: "id", in: "path", required: true, schema: { type: "string" } },
+            { name: "key", in: "path", required: true, schema: { type: "string" } },
+          ],
+          responses: { "200": { description: "{ ok, id, key, value, source: 'meta'|'frontmatter', version }" }, "400": { description: "ERR|invalid_meta_key" }, "404": { description: "ERR|page_not_found|page_trashed" } },
+        },
+      },
+      "/api/v1/pages/{id}/frontmatter/{key}": {
+        get: {
+          summary: "Same as /meta/{key} but reads a body YAML frontmatter key first, then the note metadata keys.",
+          parameters: [
+            { name: "id", in: "path", required: true, schema: { type: "string" } },
+            { name: "key", in: "path", required: true, schema: { type: "string" } },
+          ],
+          responses: { "200": { description: "{ ok, id, key, value, source, version }" }, "400": { description: "ERR|invalid_meta_key" }, "404": { description: "ERR|page_not_found|page_trashed" } },
+        },
+      },
+      "/api/v1/pages/{id}/lock": { post: { summary: "Freeze a note (human session or admin): locked=1, version unchanged; agents get 423 ERR|note_locked on writes, comments stay open", responses: { "200": { description: "{ ok, id, locked: true, locked_by, locked_at }" }, "403": { description: "ERR|human_only_action" }, "404": { description: "ERR|page_not_found" } } } },
+      "/api/v1/pages/{id}/unlock": { post: { summary: "Unfreeze a note (human session or admin)", responses: { "200": { description: "{ ok, id, locked: false }" }, "403": { description: "ERR|human_only_action" }, "404": { description: "ERR|page_not_found" } } } },
+      "/api/v1/pages/{id}/insight": { delete: { summary: "Clear the stored AI insight of a note (write+; lock and folder scope apply)", responses: { "200": { description: "{ ok, id, deleted: true }" }, "404": { description: "ERR|page_not_found" } } } },
+      "/api/v1/batch": {
+        post: {
+          summary: "Run up to 20 API reads/writes in one round trip: { requests: [{ id?, method, path, body? }] } — each item is dispatched through the same app with the caller's Bearer token, so auth/guards/locks still apply; item failures (400/404/409) never fail the others. Paths are API-relative (`/pages/<id>`, `/api/v1/...`); absolute URLs, `..` and nested /batch are refused. Each answer body is capped at 64 KB with truncated:true.",
+          requestBody: jsonBody({ type: "object", required: ["requests"], properties: { requests: { type: "array", minItems: 1, maxItems: 20, items: { type: "object", required: ["method", "path"], properties: { id: { description: "echoed back on the result" }, method: { type: "string", enum: ["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE"] }, path: { type: "string", examples: ["/pages/<id>?view=meta", "/api/v1/pages/<id>/append"] }, body: {} } } } } }),
+          responses: { "200": { description: "{ ok, total, succeeded, failed, limit: 20, results: [{ index, id, method, path, status, ok, body, truncated? }] }" }, "400": { description: "ERR|invalid_batch_payload|batch_too_large|invalid_batch_item" } },
         },
       },
       "/api/v1/pages/{id}/pin": { post: { summary: "Pin a note (pinned notes sort first in /query)", responses: { "200": { description: "Pinned" }, "404": { description: "Not found" } } } },
@@ -283,12 +366,17 @@ export function registerDiscoveryRoutes(app: App): void {
       "/api/v1/pages/{id}/restore": { post: { summary: "Restore soft-deleted note", responses: { "200": { description: "Restored" } } } },
       "/api/v1/pages/{id}/history": {
         get: {
-          summary: "Version history: memo_snapshots newest first, plus the current version summary (read+; 404 if the note is missing or trashed). In READ_ONLY_DEMO an anonymous read returns `redacted: true` items without `content`.",
+          summary: "Version history: memo_snapshots newest first. Default `fields=meta` returns metadata only (id, version, reason, actor, actor_kind, created_at, edit_reason, title, content_bytes) — no snapshot bodies; `?fields=full` includes `content`; `?version=N` reads one snapshot with its body; `?diff=from..to` (or `since=from&to=to`, `current` allowed) diffs any two versions in one call. Short id prefixes work. In READ_ONLY_DEMO an anonymous read returns `redacted: true` items without `content`.",
           parameters: [
             { name: "id", in: "path", required: true, schema: { type: "string" } },
             { name: "limit", in: "query", required: false, schema: { type: "integer", minimum: 1, maximum: 200 } },
+            { name: "fields", in: "query", required: false, schema: { type: "string", enum: ["meta", "full"] } },
+            { name: "version", in: "query", required: false, description: "one snapshot (with content) by version number", schema: { type: "integer", minimum: 1 } },
+            { name: "diff", in: "query", required: false, description: "`<from>..<to>` — block diff between two snapshot versions (either may be `current`)", schema: { type: "string", examples: ["42..43", "42..current"] } },
+            { name: "since", in: "query", required: false, description: "alias for the `from` side of a diff (with `to`)", schema: { type: "string" } },
+            { name: "to", in: "query", required: false, description: "alias for the `to` side of a diff (with `since`)", schema: { type: "string" } },
           ],
-          responses: { "200": { description: "Snapshots" }, "404": { description: "Not found" } },
+          responses: { "200": { description: "Snapshots (meta by default)" }, "400": { description: "ERR|invalid_fields|invalid_version|invalid_diff" }, "404": { description: "Not found / ERR|version_not_found" } },
         },
       },
       "/api/v1/pages/{id}/comments": {
@@ -342,7 +430,7 @@ export function registerDiscoveryRoutes(app: App): void {
         delete: { summary: "Revoke a token (admin only; the last admin cannot be revoked)", responses: { "200": { description: "Revoked" }, "403": { description: "Admin required" }, "404": { description: "Not found" }, "409": { description: "Last admin protected" } } },
       },
       "/api/v1/pages/{id}/reindex": { post: { summary: "Recompute hash/outline/vector index", responses: { "200": { description: "Reindexed" } } } },
-      "/api/v1/ingest": { post: { summary: "Create note from Markdown or TOON (auto-syncs [[wikilink]] edges; a non-blocking `warnings` array rides beside `201` when the body has an unclosed fence, a table row with the wrong cell count, a [[link]] no note answers to or an @mention matching no actor; body capped at 1 MiB -> 413)", requestBody: { required: true, content: { "application/json": { schema: { $ref: "#/components/schemas/Ingest" } }, "text/plain": { schema: { type: "string" } } } }, responses: { "201": { description: "Created" }, "413": { description: "Payload too large" } } } },
+      "/api/v1/ingest": { post: { summary: "Create note from Markdown or TOON (auto-syncs [[wikilink]] edges; a non-blocking `warnings` array rides beside `201` when the body has an unclosed fence, a table row with the wrong cell count, a [[link]] no note answers to or an @mention matching no actor; body capped at 1 MiB -> 413). `?mode=upsert` (or body mode:'upsert'): a live note with the same folder + title receives the body appended (200 {upserted:1, appended:1, version+1}); otherwise it is created (201 {upserted:0, created:1})", parameters: [{ name: "mode", in: "query", required: false, schema: { type: "string", enum: ["upsert"] } }], requestBody: { required: true, content: { "application/json": { schema: { $ref: "#/components/schemas/Ingest" } }, "text/plain": { schema: { type: "string" } } } }, responses: { "200": { description: "Upserted (appended to the same-title note)" }, "201": { description: "Created" }, "409": { description: "ERR|version_conflict (upsert raced)" }, "413": { description: "Payload too large" } } } },
       "/api/v1/lint": { post: { summary: "Check a Markdown draft without storing it: `{ content }` → `{ warnings, counts }` (read+; stores nothing)", requestBody: { required: true, content: { "application/json": { schema: { type: "object", required: ["content"], properties: { content: { type: "string" } } } } } }, responses: { "200": { description: "Warnings" }, "400": { description: "ERR|empty_content" }, "401": { description: "Unauthorized" } } } },
       "/api/v1/files": {
         post: {
@@ -393,7 +481,7 @@ export function registerDiscoveryRoutes(app: App): void {
       "/api/v1/webhooks/{id}/test": { post: { summary: "Send one real, signed `webhook.test` delivery (admin)", responses: { "200": { description: "Delivery result" }, "404": { description: "Not found" } } } },
       "/api/v1/agent/stats": { get: { summary: "Per-agent byte telemetry", responses: { "200": { description: "Stats" } } } },
       "/api/v1/app/insights": { post: { summary: "Generate AI insight via Grok / Workers AI", responses: { "200": { description: "Insight" } } } },
-      "/api/v1/mcp": { post: { summary: "MCP JSON-RPC 2.0 endpoint — stateless (2026-07-28): tools/list (with `ttlMs`/`cacheScope` cache hints) and tools/call answer directly without initialize; `Mcp-Method`/`Mcp-Name` headers accepted; 9 tools with Tool.annotations", requestBody: { required: false, content: { "application/json": { schema: { type: "object", properties: { jsonrpc: { type: "string" }, id: { oneOf: [{ type: "string" }, { type: "number" }, { type: "null" }] }, method: { type: "string" }, params: { type: "object" } } } } } }, responses: { "200": { description: "JSON-RPC response" } } } },
+      "/api/v1/mcp": { post: { summary: "MCP JSON-RPC 2.0 endpoint — stateless (2026-07-28): tools/list (with `ttlMs`/`cacheScope` cache hints) and tools/call answer directly without initialize; `Mcp-Method`/`Mcp-Name` headers accepted; 13 tools with Tool.annotations (get_inbox, ack_inbox, query_notes, read_note, list_comments, ingest_note, get_summary, update_note, add_comment, append_note, patch_note, organize_note, toggle_todo)", requestBody: { required: false, content: { "application/json": { schema: { type: "object", properties: { jsonrpc: { type: "string" }, id: { oneOf: [{ type: "string" }, { type: "number" }, { type: "null" }] }, method: { type: "string" }, params: { type: "object" } } } } } }, responses: { "200": { description: "JSON-RPC response" } } } },
       "/api/v1/agent/guide": { get: { summary: "Plain-text guide for agents (layered read, inbox, catch-up paths, MCP tools, errors)", responses: { "200": { description: "text/plain guide" } } } },
       "/api/v1/inbox": {
         get: {
@@ -489,12 +577,24 @@ export function registerDiscoveryRoutes(app: App): void {
               type: "array",
               items: {
                 type: "object",
-                required: ["op", "target"],
+                required: ["op"],
                 properties: {
-                  op: { type: "string", enum: ["replace", "insert", "delete"] },
+                  op: { type: "string", enum: ["replace", "insert", "delete", "replace_text", "replace_list_item", "replace_table_cell", "toggle_todo", "append", "prepend"] },
                   target: { type: "string", examples: ["b3"] },
+                  target_type: { type: "string", enum: ["block", "heading"] },
                   position: { type: "string", enum: ["before", "after"] },
                   text: { type: "string" },
+                  find: { type: "string", description: "replace_text: literal substring to find (within one block)" },
+                  replace: { type: "string", description: "replace_text: replacement string" },
+                  all: { type: "boolean", description: "replace_text: shorthand for match:'all'" },
+                  match: { type: "string", enum: ["unique", "first", "all"] },
+                  occurrence: { type: "integer", minimum: 1, description: "heading target: which duplicate heading" },
+                  create_if_missing: { type: "boolean", description: "heading target: create the heading (default level 2) at the end when missing" },
+                  level: { type: "integer", minimum: 1, maximum: 6 },
+                  item_index: { type: "integer", minimum: 0, description: "replace_list_item: 0-based item line" },
+                  row: { type: "integer", minimum: 0, description: "replace_table_cell: 0-based row (0 = header)" },
+                  col: { type: "integer", minimum: 0, description: "replace_table_cell: 0-based column" },
+                  index: { type: "integer", minimum: 0, description: "toggle_todo: 0-based checkbox within the block" },
                 },
               },
             },
@@ -561,10 +661,6 @@ export function registerDiscoveryRoutes(app: App): void {
       [key: string]: unknown;
     };
     openapi.paths = openapi.paths ?? {};
-    const jsonBody = (schema: Record<string, unknown>) => ({
-      required: true,
-      content: { "application/json": { schema } },
-    });
     const extraPaths: Record<string, Record<string, Record<string, unknown>>> = {
       "/api/v1/agent/bootstrap": {
         get: {
@@ -642,12 +738,46 @@ export function registerDiscoveryRoutes(app: App): void {
       },
       "/api/v1/public-posts/{id}/schedule": {
         post: {
-          summary: "Schedule a post to go live at `{ at }` (ISO timestamp; the minute cron flips it)",
+          summary: "Schedule a post to go live at `{ at }` (ISO timestamp at least a minute ahead; the minute cron flips it)",
           parameters: [{ name: "id", in: "path", required: true, schema: { type: "string" } }],
           requestBody: jsonBody({ type: "object", required: ["at"], properties: { at: { type: "string" } } }),
           responses: { "200": { description: "Scheduled" }, "400": { description: "ERR|invalid_schedule|schedule_in_past" }, "404": { description: "ERR|page_not_found" } },
         },
+        delete: { summary: "Cancel a scheduled publish", parameters: [{ name: "id", in: "path", required: true, schema: { type: "string" } }], responses: { "200": { description: "{ ok, id, canceled: true }" }, "404": { description: "ERR|page_not_found" } } },
       },
+      "/api/v1/avatars": { get: { summary: "Every actor avatar in one read map { ok, total, avatars: { actor: value } } (read+)", responses: { "200": { description: "Avatar map" } } } },
+      "/api/v1/avatars/{actor}": {
+        put: {
+          summary: "Set one actor's avatar (`{ avatar_value }` — one of the three accepted shapes); human session or admin",
+          parameters: [{ name: "actor", in: "path", required: true, schema: { type: "string" } }],
+          requestBody: jsonBody({ type: "object", required: ["avatar_value"], properties: { avatar_value: { type: "string" } } }),
+          responses: { "200": { description: "Saved" }, "400": { description: "ERR|invalid_actor|invalid_avatar_value" }, "403": { description: "ERR|avatar_forbidden" }, "413": { description: "ERR|avatar_too_large" } },
+        },
+        delete: { summary: "Reset an actor's avatar to the deterministic picture (human session or admin)", parameters: [{ name: "actor", in: "path", required: true, schema: { type: "string" } }], responses: { "200": { description: "{ ok, actor, deleted }" }, "403": { description: "ERR|avatar_forbidden" } } },
+      },
+      "/api/v1/auth/users": {
+        get: { summary: "List human accounts (admin only; never returns hashes)", responses: { "200": { description: "{ ok, total, items: [{ username, agent_id, role, created_at, updated_at, password_changed_at }] }" }, "403": { description: "Admin required" } } },
+        post: {
+          summary: "Create a human account, or reset its password { username, password, agent_id?, role? } (admin only; a reset revokes that person's sessions)",
+          requestBody: jsonBody({ type: "object", required: ["username", "password"], properties: { username: { type: "string" }, password: { type: "string" }, agent_id: { type: "string" }, role: { type: "string", enum: ["read", "write", "admin"] } } }),
+          responses: { "201": { description: "Created" }, "200": { description: "Password reset" }, "400": { description: "ERR|invalid_username|password_too_short|invalid_agent_id|invalid_role" }, "403": { description: "Admin required" } },
+        },
+      },
+      "/api/v1/blog/settings": {
+        get: { summary: "Read the blog configuration (human session)", responses: { "200": { description: "{ ok, settings }" }, "403": { description: "Human session required" } } },
+        put: { summary: "Update blog settings (human session; validated keys from skin/site_title/social_*/adsense_*/newsletter_enabled/custom_domain/indexnow_key/…)", requestBody: jsonBody({ type: "object" }), responses: { "200": { description: "{ ok, settings }" }, "400": { description: "ERR|bad_request|invalid_skin|invalid_setting_key|invalid_setting_value|invalid_setting_url|invalid_domain" }, "403": { description: "Human session required" } } },
+      },
+      "/api/v1/blog/publish-prompt/reset": { post: { summary: "Reset the editable publish prompt to the default (human session)", responses: { "200": { description: "{ ok, prompt, is_default: true, placeholders }" } } } },
+      "/api/v1/blog/split-series": { post: { summary: "Split a long note into 2..10 series drafts for review { memo_id, parts? } (human session; PII scanned)", requestBody: jsonBody({ type: "object", required: ["memo_id"], properties: { memo_id: { type: "string" }, parts: { type: "integer", minimum: 2, maximum: 10 } } }), responses: { "200": { description: "Series drafts" }, "400": { description: "ERR|bad_request|pii_detected" }, "404": { description: "ERR|page_not_found" } } } },
+      "/api/v1/blog/subscribe": { post: { summary: "Subscribe an email to the public blog newsletter { email } (public; double-opt-in token returned)", requestBody: jsonBody({ type: "object", required: ["email"], properties: { email: { type: "string" } } }), responses: { "200": { description: "Subscribed" }, "400": { description: "ERR|invalid_email" } } } },
+      "/api/v1/blog/og": { get: { summary: "Open Graph card image for a post (`?slug=` / `?title=`; SVG/PNG)", responses: { "200": { description: "OG image" } } } },
+      "/api/v1/blog/analytics": { get: { summary: "Blog visit analytics (human session)", responses: { "200": { description: "Analytics" }, "403": { description: "Human session required" } } } },
+      "/api/v1/public-posts/unpublish": { post: { summary: "Unpublish a post by { memo_id | post_id | slug } (human session; deletes the public post row)", requestBody: jsonBody({ type: "object", properties: { memo_id: { type: "string" }, post_id: { type: "string" }, slug: { type: "string" } } }), responses: { "200": { description: "{ ok, unpublished: true }" }, "400": { description: "ERR|bad_request|invalid_body" }, "404": { description: "ERR|page_not_found" } } } },
+      "/api/v1/public-posts/{id}/bake": { post: { summary: "Bake a post: `{ use_ai? }` — AI via the editable prompt or the deterministic Markdown→HTML bake; sanitised and stored as draft (live posts update immediately)", parameters: [{ name: "id", in: "path", required: true, schema: { type: "string" } }], requestBody: jsonBody({ type: "object", properties: { use_ai: { type: "boolean" } } }), responses: { "200": { description: "{ ok, id, source: 'ai'|'gfm', model, removed, baked_at, bytes }" }, "404": { description: "ERR|page_not_found" } } } },
+      "/api/v1/public-posts/{id}/preview": { get: { summary: "The post as it would be served right now (human session; private, no-store, noindex)", parameters: [{ name: "id", in: "path", required: true, schema: { type: "string" } }], responses: { "200": { description: "text/html preview" }, "404": { description: "ERR|page_not_found" } } } },
+      "/api/v1/public-posts/by-memo/{memoId}": { get: { summary: "Public blog status for a memo (human session): { ok, published, post }", parameters: [{ name: "memoId", in: "path", required: true, schema: { type: "string" } }], responses: { "200": { description: "Status" } } } },
+      "/api/v1/push/key": { get: { summary: "The VAPID public key for browser push subscriptions ({ ok, key, enabled })", responses: { "200": { description: "Key" } } } },
+      "/api/v1/push/test": { post: { summary: "Send a test push notification to this credential's subscriptions", responses: { "200": { description: "Delivery result" }, "503": { description: "ERR|push_not_configured" } } } },
       "/api/v1/proxy/image": {
         get: {
           summary: "Same-origin image proxy for external http(s) images (SSRF-checked, image/* only, redirects followed up to 3)",

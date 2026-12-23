@@ -299,7 +299,8 @@ export function useCollabSurfaces(deps: CollabDeps) {
     setHistoryPick(null);
     setHistoryCurrent(detail.version);
     try {
-      const res = await fetch(`/api/v1/pages/${encodeURIComponent(targetId)}/history`, { headers: authHeaders() });
+      // Snapshot bodies are opt-in since 2026-12-23 (default history is metadata only).
+      const res = await fetch(`/api/v1/pages/${encodeURIComponent(targetId)}/history?fields=full`, { headers: authHeaders() });
       if (openNoteIdRef.current !== targetId) return;
       if (res.ok) {
         const data = await res.json();

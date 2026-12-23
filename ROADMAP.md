@@ -1123,6 +1123,17 @@ Animate UI·Uiverse·Aceternity UI·Magic UI 등 검증된 모션 패턴 참고,
 - **CI**: GitHub Actions `CI` · `CodeQL` · `Secret scan` 모두 `e1b8fe3` **success**.
 - **라이브 검증**: `tool-results/vooy-qa/live_verify.py` **26/26 PASS** (테스트 노트 3건·임시 토큰 1건 발급 후 전부 hard purge/revoke 확인). 위키 인덱스 `ef400c8c` v7(144줄, 라우터 20줄, 민감 0) · 리포트 `a2cf87bd` v5(정본 포인터 오타 수정 반영).
 
+## Phase 8 — API 갭 15건 (P1 4 · P2 6 · P3 5) · 2026-12-23
+
+> 근거: `notes/braidlog-api-gap-audit-2026-12-23.md` — Braidlog API를 노션(2026-12-01)·옵시디언 Local REST·어파인과 전수 대조한 점수표(94→36점)의 진짜 갭 15건. 사용자 지시 "로드맵 잇는거 싹 다 진행해"로 일괄 구현.
+
+- **P1 쓰기 1콜 경로**: `POST /pages/:id/append` · `/prepend` (heading 섹션 타겟, `expected_version` 409 + `X-Current-Version`, 빈 노트 안전, 빈 줄 1개 결합, PUT과 같은 스냅샷·tail) · `PATCH /blocks` `replace_text`(unique/first/all, 0건 `ERR|text_not_found`, 다건 unique `ERR|text_ambiguous`+후보) · `target_type:"heading"` `append/prepend/replace`(+`occurrence`, `create_if_missing`) · `replace_list_item` · `replace_table_cell`(표·리스트 부분 편집).
+- **P1 읽기**: `GET /pages/:id?section=<heading>&depth=&occurrence=` (h1–h6 서브트리, 전용 ETag/304, `format=toon`, 404 + `available_headings`) · `?from=bN&count=M` 블록 윈도우 · 미지원 쿼리는 `ignored_params`로 회신.
+- **P2**: `GET /query?q=…&snippet=1`(`snippet`·`matched_block_id`·`match_count`, toon 4번째 열) · MCP 9→**13 도구**(`append_note`, `patch_note`, `organize_note`, `toggle_todo`; `read_note` `section/todos`, `query_notes` `snippet`) · `?todos=open|done|all` + `POST /pages/:id/todos/:block/toggle` + `PATCH toggle_todo` · `?view=meta` · `?fields=` · `?include=none`(insight_md 제외) · `HEAD /pages/:id` · `/history` 기본 `fields=meta`(본문 제외·`content_bytes`) + `?fields=full` + `?version=N` + `?diff=from..to`.
+- **P3**: `POST /ingest?mode=upsert`(폴더+제목 동일 → append 200, 없으면 생성 201) · `POST /api/v1/batch`(≤20건, 호출자 토큰 재사용, 항목별 독립 결과, 64 KB 캡, 절대 URL·`..`·중첩 batch 거부) · 전 `:id` 라우트 `resolveMemoId`(짧은 ID) · OpenAPI 누락 20여 경로 + 신규 전부 등록(코드-문서 패리티 테스트 포함) · `GET /pages/:id/meta/:key` · `/frontmatter/:key`.
+- **모듈 분리**: `src/lib/note-section.ts`, `src/lib/note-todos.ts`, `src/lib/note-edit.ts`, `src/lib/note-snippet.ts`, `src/app/notes/commit.ts`, `src/app/routes/note-edits.ts`, `src/app/routes/batch.ts`.
+- **검증**: `npm test` **666/666 (51파일)** — 신규 `tests/api-gap-15.test.ts` 18건, 기존 가이드 줄 수 65→69·MCP 도구 수 9→13·history 기본 메타 계약에 맞춰 갱신. `tsc` 0. (배포·라이브 실측 수치는 아래 커밋·배포·검증 절에 갱신)
+
 ## How to verify a phase
 
 ```bash

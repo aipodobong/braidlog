@@ -2,7 +2,8 @@
 import { errText } from "../errors.js";
 import { escapeLike, parseCursor } from "../http/keys.js";
 import { respondJsonWithEtag, shapePage } from "../http/respond.js";
-import { classifyActor, normalizeFolder } from "../../lib/note-utils.js";
+import { classifyActor, diffBlocks, extractTitle, normalizeFolder, publicBlocks } from "../../lib/note-utils.js";
+import { resolveMemoId } from "./notes.js";
 import { carriesScope } from "../notes/guardrails.js";
 import { intParam, intParamClamped } from "../../lib/params.js";
 import type { AppContext } from "../context.js";
@@ -455,13 +456,20 @@ export function registerLibraryRoutes(app: App, prefix: ApiPrefix, ctx: AppConte
     });
 
     // 2d. Version history — read+ (public in READ_ONLY_DEMO for a live note).
+    //
+    // 2026-12-23: the default answer is metadata only (`fields=meta`: version, reason, actor,
+    // created_at, edit_reason, content_bytes, title) instead of every snapshot's full body
+    // (limit=3 used to be 181 KB, limit=50 ≈ 2 MB). `?fields=full` brings the bodies back,
+    // `?version=N` reads one snapshot with its body, and `?diff=42..43` (or `since=42&to=43`,
+    // either side may be `current`) diffs any two versions in one call.
     app.get(`${prefix}/pages/:id/history`, async (c) => {
       const authErr = await authenticate(c, false);
       if (authErr) return authErr;
-      const id = c.req.param("id");
+      const resolved = await resolveMemoId(deps.storage, c.req.param("id"));
+      const id = resolved.id;
       const row = await deps.storage.first<MemoRow>("SELECT * FROM memos WHERE id = ? AND status != 'trashed'", [id]);
       if (!row) return c.text(errText("page_not_found", 404).body, 404);
-      const limit = intParam(c.req.query("limit"), 50, 1, 200);
+      c.header("X-Current-Version", String(row.version));
       // A public demo should not hand an anonymous visitor text that was deliberately
       // deleted from the current note: snapshot metadata stays, the old body does not.
       const presented = (c.req.header("authorization") ?? "").startsWith("Bearer ");
@@ -470,6 +478,137 @@ export function registerLibraryRoutes(app: App, prefix: ApiPrefix, ctx: AppConte
       // (an owner's own token) sees snapshot bodies.
       const demoVisitor = c.get("auth").agentId === "demo-visitor";
       const redact = Boolean(deps.readOnlyDemo) && (!presented || demoVisitor);
+      const humans = await actorSet();
+      const currentSummary = { version: row.version, title: row.title, updated_at: row.updated_at, last_actor: row.last_actor };
+      const bytesOf = (text: string) => new TextEncoder().encode(text).byteLength;
+
+      // One snapshot by version, with its body.
+      const versionRaw = (c.req.query("version") ?? "").trim();
+      if (versionRaw) {
+        if (!/^\d+$/.test(versionRaw) || Number(versionRaw) < 1) return c.text(errText("invalid_version", 400).body, 400);
+        const version = Number(versionRaw);
+        const item = await deps.storage.first<Record<string, unknown>>(
+          "SELECT id, version, content, reason, actor, created_at, edit_reason FROM memo_snapshots WHERE memo_id = ? AND version = ? ORDER BY created_at DESC LIMIT 1",
+          [id, version],
+        );
+        if (!item) {
+          const versions = await deps.storage.query<{ version: number }>(
+            "SELECT DISTINCT version FROM memo_snapshots WHERE memo_id = ? ORDER BY version DESC LIMIT 50",
+            [id],
+          );
+          return c.json(
+            {
+              ok: false,
+              error: "ERR|version_not_found",
+              id,
+              requested_version: version,
+              current_version: row.version,
+              available_versions: versions.map((v) => Number(v.version)),
+            },
+            404,
+          );
+        }
+        const content = String(item.content ?? "");
+        const base = {
+          id: item.id,
+          version: item.version,
+          reason: item.reason,
+          actor: item.actor,
+          actor_kind: classifyActor(item.actor, humans),
+          created_at: item.created_at,
+          edit_reason: item.edit_reason ?? null,
+          title: extractTitle(content),
+          content_bytes: bytesOf(content),
+        };
+        const itemOut = redact ? { ...base, redacted: true } : { ...base, content };
+        return c.json({
+          ok: true,
+          id,
+          version,
+          current: currentSummary,
+          fields: "full",
+          ...(redact ? { redacted: true } : {}),
+          item: itemOut,
+        });
+      }
+
+      // Arbitrary two-version diff: `?diff=from..to` (or `since=from&to=to`).
+      const diffRaw = (c.req.query("diff") ?? "").trim();
+      const sinceRaw = (c.req.query("since") ?? "").trim();
+      const toRaw = (c.req.query("to") ?? "").trim();
+      const diffSpec = diffRaw || (sinceRaw && toRaw ? `${sinceRaw}..${toRaw}` : "");
+      if (diffSpec) {
+        const m = /^(current|head|now|\d+)\.\.(current|head|now|\d+)$/i.exec(diffSpec);
+        if (!m) return c.text(errText("invalid_diff", 400).body, 400);
+        const resolveSide = async (token: string): Promise<{ ok: true; version: number; content: string } | { ok: false; version: number }> => {
+          const t = token.toLowerCase();
+          if (t === "current" || t === "head" || t === "now") return { ok: true, version: row.version, content: row.content };
+          const version = Number(token);
+          if (version === row.version) return { ok: true, version, content: row.content };
+          const snap = await deps.storage.first<{ content: string }>(
+            "SELECT content FROM memo_snapshots WHERE memo_id = ? AND version = ? ORDER BY created_at DESC LIMIT 1",
+            [id, version],
+          );
+          return snap ? { ok: true, version, content: String(snap.content ?? "") } : { ok: false, version };
+        };
+        const [fromSide, toSide] = await Promise.all([resolveSide(m[1]), resolveSide(m[2])]);
+        const missing = [!fromSide.ok ? fromSide.version : null, !toSide.ok ? toSide.version : null].filter((v): v is number => v !== null);
+        if (!fromSide.ok || !toSide.ok) {
+          const versions = await deps.storage.query<{ version: number }>(
+            "SELECT DISTINCT version FROM memo_snapshots WHERE memo_id = ? ORDER BY version DESC LIMIT 50",
+            [id],
+          );
+          return c.json(
+            {
+              ok: false,
+              error: "ERR|version_not_found",
+              id,
+              missing_versions: missing,
+              current_version: row.version,
+              available_versions: [...new Set([row.version, ...versions.map((v) => Number(v.version))])],
+            },
+            404,
+          );
+        }
+        const diff = diffBlocks(fromSide.content, toSide.content);
+        const changed = publicBlocks(diff.changed_blocks);
+        if (redact) {
+          // A demo visitor learns which block ids changed, never the removed text.
+          return c.json({
+            ok: true,
+            id,
+            mode: "diff",
+            from_version: fromSide.version,
+            to_version: toSide.version,
+            changed_block_ids: changed.map((b) => b.id),
+            changed_blocks: [],
+            removed_block_ids: diff.removed_block_ids,
+            unchanged_count: diff.unchanged_count,
+            redacted: true,
+            current: currentSummary,
+          });
+        }
+        return c.json({
+          ok: true,
+          id,
+          mode: "diff",
+          from_version: fromSide.version,
+          to_version: toSide.version,
+          changed_blocks: changed,
+          removed_block_ids: diff.removed_block_ids,
+          unchanged_count: diff.unchanged_count,
+          from_bytes: bytesOf(fromSide.content),
+          to_bytes: bytesOf(toSide.content),
+          current: currentSummary,
+        });
+      }
+
+      const limit = intParam(c.req.query("limit"), 50, 1, 200);
+      const fieldsRaw = (c.req.query("fields") ?? "").trim().toLowerCase();
+      if (fieldsRaw && fieldsRaw !== "meta" && fieldsRaw !== "full") {
+        return c.text(errText("invalid_fields", 400).body, 400);
+      }
+      const fields = fieldsRaw === "full" ? "full" : "meta";
       const [countRows, items] = (await deps.storage.batch([
         { sql: "SELECT COUNT(*) AS c FROM memo_snapshots WHERE memo_id = ?", params: [id] },
         {
@@ -478,25 +617,32 @@ export function registerLibraryRoutes(app: App, prefix: ApiPrefix, ctx: AppConte
           params: [id, limit],
         },
       ])) as [Array<{ c: number }>, Array<Record<string, unknown>>];
-      const humans = await actorSet();
-      const rows = redact
-        ? items.map((item) => ({
-            id: item.id,
-            version: item.version,
-            reason: item.reason,
-            actor: item.actor,
-            actor_kind: classifyActor(item.actor, humans),
-            created_at: item.created_at,
-            edit_reason: item.edit_reason ?? null,
-            redacted: true,
-          }))
-        : items.map((item) => ({ ...item, actor_kind: classifyActor(item.actor, humans) }));
+      const rows = items.map((item) => {
+        const content = String(item.content ?? "");
+        const base = {
+          id: item.id,
+          version: item.version,
+          reason: item.reason,
+          actor: item.actor,
+          actor_kind: classifyActor(item.actor, humans),
+          created_at: item.created_at,
+          edit_reason: item.edit_reason ?? null,
+        };
+        if (fields === "full" && !redact) return { ...base, content };
+        return {
+          ...base,
+          title: extractTitle(content),
+          content_bytes: bytesOf(content),
+          ...(redact ? { redacted: true } : {}),
+        };
+      });
       return c.json({
         ok: true,
         id,
-        current: { version: row.version, title: row.title, updated_at: row.updated_at, last_actor: row.last_actor },
+        current: currentSummary,
         total: countRows[0]?.c ?? items.length,
         limit,
+        fields,
         ...(redact ? { redacted: true } : {}),
         items: rows,
       });

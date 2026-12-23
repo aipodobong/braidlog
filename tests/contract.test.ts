@@ -95,7 +95,10 @@ describe("Braidlog Contract Suite (48 checks)", () => {
     // the 위키 folder's pinned LLM wiki index as the orientation read before repeated searches.
     // 56–63 add the vooy QA round: write `url`, /auth/me scope fields, short-id search +
     // fields=tags, superseded_by, fold=svg, error hints, source labels and scoped-token guidance.
-    expect(guideText.split("\n").length).toBe(65);
+    // 64–67 add the 2026-12-23 API gap round: one-call append/prepend + todo toggle, block spot
+    // ops (replace_text / list item / table cell / heading target), spot reads (section, meta,
+    // fields, HEAD), history meta default + version diff, upsert ingest, batch and MCP parity.
+    expect(guideText.split("\n").length).toBe(69);
     expect(guideText).toContain("GET /api/v1/sync");
     expect(guideText).toContain("write_budget");
     expect(guideText).toContain("/api/v1/tokens");
@@ -374,6 +377,11 @@ describe("Braidlog Contract Suite (48 checks)", () => {
       get_inbox: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
       ack_inbox: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
       list_comments: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+      // 2026-12-23 API gap round: one-call writers and the toggle.
+      append_note: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
+      patch_note: { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: false },
+      organize_note: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
+      toggle_todo: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
     };
     expect(list.result.tools.map((t) => t.name).sort()).toEqual(Object.keys(expected).sort());
     for (const tool of list.result.tools) {
@@ -3017,10 +3025,20 @@ describe("Batch 2 second audit: streaming stats, block edits, demo history, impo
     expect(anonJson.items[0].content).toBeUndefined();
     expect(anonJson.items[0].redacted).toBe(true);
 
-    const authed = (await asJson(
+    // The default answer is metadata-only now (fields=meta, no snapshot bodies); ?fields=full
+    // brings the bodies back for a real read+ token.
+    const defaultMeta = (await asJson(
       await app.request(`/api/v1/pages/${id}/history`, { headers: { Authorization: "Bearer tok-read" } }),
-    )) as { redacted?: boolean; items: Array<{ content?: string }> };
+    )) as { fields?: string; redacted?: boolean; items: Array<{ content?: string; content_bytes?: number }> };
+    expect(defaultMeta.redacted).toBeUndefined();
+    expect(defaultMeta.fields).toBe("meta");
+    expect(defaultMeta.items[0].content).toBeUndefined();
+    expect(defaultMeta.items[0].content_bytes).toBeGreaterThan(0);
+    const authed = (await asJson(
+      await app.request(`/api/v1/pages/${id}/history?fields=full`, { headers: { Authorization: "Bearer tok-read" } }),
+    )) as { redacted?: boolean; fields?: string; items: Array<{ content?: string }> };
     expect(authed.redacted).toBeUndefined();
+    expect(authed.fields).toBe("full");
     expect(authed.items[0].content).toContain("SECRET-DRAFT-ONE");
 
     // The demo's published read token is anonymous in effect and gets the same redaction.
@@ -3344,13 +3362,19 @@ describe("Collaboration & admin features (14 checks)", () => {
         await app.request(`/api/v1/pages/${note.id}`, { method: "PUT", headers: H_WRITE_ONLY, body: JSON.stringify({ expected_version: fresh.version, content_md: `# History Note\n\n${body}` }) });
       }
     }
-    const history = (await asJson(await app.request(`/api/v1/pages/${note.id}/history`, { headers: H_READ_ONLY }))) as any;
-    expect(history.ok).toBe(true);
-    expect(history.current.version).toBe(3);
-    expect(history.items.map((it: any) => it.version)).toEqual([2, 1]);
+    // Default fields=meta: snapshot metadata only (no bodies; content_bytes instead).
+    const metaOnly = (await asJson(await app.request(`/api/v1/pages/${note.id}/history`, { headers: H_READ_ONLY }))) as any;
+    expect(metaOnly.ok).toBe(true);
+    expect(metaOnly.current.version).toBe(3);
+    expect(metaOnly.items.map((it: any) => it.version)).toEqual([2, 1]);
+    expect(metaOnly.fields).toBe("meta");
+    expect(metaOnly.items[0].content).toBeUndefined();
+    expect(metaOnly.items[0].content_bytes).toBeGreaterThan(0);
+    expect(metaOnly.total).toBe(2);
+    // ?fields=full returns the snapshot bodies (the old default).
+    const history = (await asJson(await app.request(`/api/v1/pages/${note.id}/history?fields=full`, { headers: H_READ_ONLY }))) as any;
     expect(history.items[0].content).toContain("v2 body");
     expect(history.items[1].content).toContain("v1 body");
-    expect(history.total).toBe(2);
 
     const limited = (await asJson(await app.request(`/api/v1/pages/${note.id}/history?limit=1`, { headers: H_READ_ONLY }))) as any;
     expect(limited.items.length).toBe(1);
@@ -3372,7 +3396,7 @@ describe("Collaboration & admin features (14 checks)", () => {
     const { app } = setupAdminApp();
     const note = await seed(app, "# Rollback\n\nfirst draft");
     await app.request(`/api/v1/pages/${note.id}`, { method: "PUT", headers: H_WRITE_ONLY, body: JSON.stringify({ expected_version: 1, content_md: "# Rollback\n\nsecond draft" }) });
-    const history = (await asJson(await app.request(`/api/v1/pages/${note.id}/history`, { headers: H_READ_ONLY }))) as any;
+    const history = (await asJson(await app.request(`/api/v1/pages/${note.id}/history?fields=full`, { headers: H_READ_ONLY }))) as any;
     const snapshot = history.items[0];
     const restore = await app.request(`/api/v1/pages/${note.id}`, {
       method: "PUT",
