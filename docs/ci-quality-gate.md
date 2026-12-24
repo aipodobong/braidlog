@@ -62,7 +62,31 @@ The scripts it runs are on `main` and are exercised locally (`npm run e2e`, `npm
 pushing a new job means touching `.github/workflows/ci.yml`. It runs in about five seconds on a
 machine that can start `workerd` (Miniflare downloads its own runtime), which is what made it worth
 breaking the tests out of Node's SQLite in the first place — it caught a D1 `exec()` bug on its
-first run (batch 9-D, `ROADMAP.md` Phase 6).
+first run (batch 9-D, `ROADMAP.md` Phase 6). The job snippet to paste beside `quality-gate`:
+
+```yaml
+  workerd:
+    name: Worker in workerd (local D1)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - name: workerd suite (batch 9-D)
+        run: npm run test:workerd
+```
+
+**2026-12-25 re-check:** pushing the `quality-gate` + `workerd` jobs to `.github/workflows/ci.yml`
+was attempted again and is still refused with the same error
+(`refusing to allow a GitHub App to create or update workflow … without workflows permission`).
+Land it by granting the App's **Workflows** permission and pushing the commit, or by pasting the
+two jobs above by hand. Until then the gates run locally / in the deploy step (`npm test`,
+`npm run e2e`, `npm run perf:gate`, `npm run test:workerd`) and CI keeps running the
+`test` job (typecheck · build · contract tests).
 
 ## A check against a deployed worker (`npm run probe`)
 
