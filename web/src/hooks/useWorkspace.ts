@@ -27,6 +27,7 @@ import {
 import {
   appendMarkdownImages,
   htmlHasImage,
+  htmlHasProse,
   imageFilesFromDataTransfer,
   imageNameFromUrl,
   imageUrlsFromUriList,
@@ -49,7 +50,7 @@ import {
   type MotionSetting,
 } from "../lib/motion";
 import { actorKind } from "../lib/actor";
-import { getDraftText, setDraftText } from "../lib/draft-store";
+import { beginDraftGroup, endDraftGroup, getDraftText, setDraftText, type DraftWriteMode } from "../lib/draft-store";
 import { clearAvatarMap, loadAvatars } from "../lib/avatars";
 import { avatarActorList } from "../lib/avatar-actors";
 import { notePath, noteTargetFromLocation, noteTargetFromUrl, type NoteLinkTarget } from "../lib/note-link";
@@ -232,7 +233,7 @@ export function useWorkspace() {
   // used to be state at this root, so every keystroke — and every chunk of a long paste — repainted
   // the sidebar tree, the 40-card list and the modals. Only the textarea subscribes now; the
   // handlers below read the store when they run, so an async reply writes over what was typed.
-  const setDraft = (next: string | ((prev: string) => string)) => setDraftText("draft", next);
+  const setDraft = (next: string | ((prev: string) => string), mode: DraftWriteMode = "record") => setDraftText("draft", next, mode);
   const [submitting, setSubmitting] = useState(false);
   const [demoMode, setDemoMode] = useState(false);
   const [blobEnabled, setBlobEnabled] = useState(false);
@@ -348,7 +349,7 @@ export function useWorkspace() {
   const [copied, setCopied] = useState(false);
   const [deleteOpen, setDeleteOpen] = useState(false);
   const [editing, setEditing] = useState(false);
-  const setEditDraft = (next: string | ((prev: string) => string)) => setDraftText("edit", next);
+  const setEditDraft = (next: string | ((prev: string) => string), mode: DraftWriteMode = "record") => setDraftText("edit", next, mode);
   const [editSaving, setEditSaving] = useState(false);
   const [editError, setEditError] = useState<string | null>(null);
   // Batch 9-D: the non-blocking remarks the server sent back with a write, kept per note so the
@@ -1113,7 +1114,7 @@ export function useWorkspace() {
     setDetailLoading(false);
     setDetailError(null);
     setEditing(false);
-    setEditDraft("");
+    setEditDraft("", "reset");
     setEditFolder("");
     setEditFolderBase("");
     setEditError(null);
@@ -1141,7 +1142,7 @@ export function useWorkspace() {
     setActivityRows([]);
     setActivityError(false);
     setActivityLoading(false);
-    setDraft("");
+    setDraft("", "reset");
     setComposerFolder("");
     setComposerTab("write");
     setComposerFull(false);
@@ -1979,7 +1980,7 @@ export function useWorkspace() {
   const openDetailForEdit = (id: string) => {
     editAfterLoadRef.current = id;
     if (detail?.id === id && !detailBodyPending) {
-      setEditDraft(detail.content_md);
+      setEditDraft(detail.content_md, "reset");
       setEditFolder(detail.folder ?? "");
       setEditFolderBase(detail.folder ?? "");
       setEditorTab("write");
@@ -2074,7 +2075,7 @@ export function useWorkspace() {
     if (cached && editAfterLoadRef.current === id) {
       // "Edit" on a note whose body is already cached: the editor opens in the same frame.
       editAfterLoadRef.current = null;
-      setEditDraft(cached.content_md);
+      setEditDraft(cached.content_md, "reset");
       setEditFolder(cached.folder ?? "");
       setEditFolderBase(cached.folder ?? "");
       setEditorTab("write");
@@ -2114,7 +2115,7 @@ export function useWorkspace() {
       setDetailPreview(null);
       if (editAfterLoadRef.current === id) {
         editAfterLoadRef.current = null;
-        setEditDraft(loaded.content_md);
+        setEditDraft(loaded.content_md, "reset");
         setEditFolder(loaded.folder ?? "");
         setEditFolderBase(loaded.folder ?? "");
         setEditorTab("write");
@@ -2131,7 +2132,7 @@ export function useWorkspace() {
         const shown = cached ?? cache.detailOf(id);
         editAfterLoadRef.current = null;
         if (shown) {
-          setEditDraft(shown.content_md);
+          setEditDraft(shown.content_md, "reset");
           setEditFolder(shown.folder ?? "");
           setEditFolderBase(shown.folder ?? "");
           setEditorTab("write");
@@ -2323,7 +2324,7 @@ export function useWorkspace() {
       // intentional move would be silently undone by someone else's older change.
       const folderUntouched = myFolder.trim() === editFolderBase.trim();
       setDetail(fresh);
-      setEditDraft(fresh.content_md ?? "");
+      setEditDraft(fresh.content_md ?? "", "reset");
       if (folderUntouched) {
         setEditFolder(fresh.folder ?? "");
         setEditFolderBase(fresh.folder ?? "");
@@ -2688,6 +2689,9 @@ export function useWorkspace() {
       return false;
     }
     setUploading(true);
+    // One paste is one undo step: the placeholder insert and every upload that settles into
+    // Markdown later share a history group (Ctrl+Z removes the picture in one press).
+    const group = beginDraftGroup(kind);
     const jobIds = insertPendingEditorImages(kind, files, caret);
     let allOk = true;
     let compressedCount = 0;
@@ -2726,6 +2730,7 @@ export function useWorkspace() {
       }
       return allOk;
     } finally {
+      endDraftGroup(kind, group);
       setUploading(false);
     }
   };
@@ -2754,6 +2759,7 @@ export function useWorkspace() {
         : insertText(value, range.start, range.end, text);
       applyEditorResult(kind, result);
     };
+    let group: string | null = null;
     try {
       const converted = await convertHtmlToMarkdown(html);
       let markdown = converted.markdown || plain;
@@ -2783,6 +2789,8 @@ export function useWorkspace() {
         jobs.push({ jobId, src, alt });
       }
 
+      // Placeholder insert + each upload settling share one undo step.
+      group = beginDraftGroup(kind);
       insertClipMarkdown(markdown);
       if (jobs.length === 0) {
         showToast(t("attach.done"));
@@ -2800,6 +2808,8 @@ export function useWorkspace() {
       showToast(failed > 0 ? t("attach.failed") : t("attach.done"));
     } catch {
       showToast(t("attach.failed"));
+    } finally {
+      if (group !== null) endDraftGroup(kind, group);
     }
   };
 
@@ -2816,6 +2826,15 @@ export function useWorkspace() {
     // The caret is read synchronously NOW; nothing below may read it again after an await.
     const caret = captureCaret(kind);
     event.preventDefault();
+    // Chrome/Whale/Edge "Copy image" puts BOTH the bitmap (items/files) and a bare
+    // `<img src="…">` HTML fragment on the clipboard. Upload the bitmap: it is the exact picture
+    // the reader saw, while the URL may be hotlink-blocked, a foreign blob:, or the original
+    // site Google's preview loads from — none of which the proxy can fetch. HTML that carries
+    // prose is a real text clip and still goes through the rich-clip conversion.
+    if (imageFiles.length > 0 && !htmlHasProse(html)) {
+      await uploadImageFiles(kind, imageFiles, caret);
+      return;
+    }
     if (html.trim()) {
       await insertRichClip(kind, html, plain, caret);
       return;
@@ -2866,6 +2885,11 @@ export function useWorkspace() {
         }
       }
       await uploadImageFiles(kind, imageFiles, pos);
+      return;
+    }
+    // A dragged picture can carry an <img src> fragment too; the bitmap wins over the URL.
+    if (imageFiles.length > 0 && !htmlHasProse(html)) {
+      await uploadImageFiles(kind, imageFiles, caret);
       return;
     }
     if (html.trim()) {
@@ -3153,7 +3177,7 @@ export function useWorkspace() {
       });
       if (res.ok) {
         const created = (await res.json().catch(() => ({}))) as { id?: string; title?: string; warnings?: unknown };
-        setDraft("");
+        setDraft("", "reset");
         // Warnings for the note that was just written belong to that note, not to a toast that
         // scrolls away: they are filed under its id and wait in its pane (batch 9-D).
         if (created.id) rememberWarnings(created.id, created.warnings);

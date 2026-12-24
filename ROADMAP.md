@@ -988,6 +988,17 @@ Animate UI·Uiverse·Aceternity UI·Magic UI 등 검증된 모션 패턴 참고,
 
 ---
 
+## 2026-12-24 — 편집기 Ctrl+Z · 구글 이미지 복사→붙여넣기 수리 · 이미지 프록시 제한
+
+사용자 제보("브레이드로그 콘트를z안먹음 / 구글에서 이미지복사 붙여넣기 하면 안들어감") 2건.
+
+- **원인 ① Ctrl+Z**: composer·인라인 편집기는 `draft-store` 제어 textarea라서 붙여넣기·툴바·이미지 삽입마다 `textarea.value`를 대입(React가 씀) → Chromium 네이티브 undo 스택이 지워져 직후 Ctrl+Z가 무동작. **수정**: 자체 히스토리 스택 `web/src/lib/editor-history.ts`(순수 모듈) + `draft-store` 연동 — Ctrl+Z/Ctrl+Shift+Z/Ctrl+Y(+macOS Cmd, `KeyboardEvent.code`로 한글 IME "ㅋ"도 인식), 컨텍스트 메뉴 `historyUndo/Redo` beforeinput. 타이핑은 1초 버스트 병합, 이미지 붙여넣기(placeholder→업로드 마크다운)는 그룹 1스텝, 노트 열기/취소/생성 후 비우기는 reset(히스토리 초기화).
+- **원인 ② 구글 이미지 복사**: Chrome/웨일 "이미지 복사" 클립보드에는 **비트맵(image/png, items·files)과 `<img src>` HTML이 함께** 오는데, 기존 코드가 HTML을 먼저 처리해 원본 사이트 URL을 프록시로 재다운로드(핫링크 차단·외부 `blob:`·구글 프리뷰 원본에서 실패) → 아무것도 안 들어감. 또한 같은 그림이 items·files 양쪽에 서로 다른 `lastModified`로 들어오면 2번 업로드됨. **수정**: HTML에 본문 텍스트가 없으면 비트맵 우선 업로드(`htmlHasProse`), 중복 판정 시그니처에서 `lastModified` 제거, `html-to-markdown` 프로토콜-상대 `//`→https 정규화·`srcset` 최대 후보 폴백·줄바꿈 alt 평탄화. 읽기 화면 Ctrl+V 즉시 첨부·`DraftImageStrip`은 불변.
+- **프록시 강화**(`/api/v1/proxy/image`): https만(리다이렉트 포함), 사설 IP/localhost/metadata 차단 유지, `image/png|jpeg|gif|webp|avif`만, 본문 **1.5 MiB** 상한(스트림 캡, `413 ERR|image_too_large`).
+- **테스트**: 691/691(52파일, +25) — `tests/editor-history.test.ts` 15, `tests/qa-image-paste-strip.test.tsx` +2, `tests/html-to-markdown.test.ts` +3, `tests/image-proxy.test.ts` +5. 서버·웹 `tsc` 0.
+
+---
+
 ## 2026-12-23 — 하이브리드(짬뽕) 스피드 다이얼 FAB — 수직 글래스 컬럼 · 블러 스크림 · 펄스 링 · 360/20 스프링
 
 사용자 승인("진행"): 기존 부채꼴 FAB(`2861645`·`95dfd60`, 128px 90° 아크)의 4가지 문제 — 배경 분리

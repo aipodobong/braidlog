@@ -17,8 +17,26 @@
 
 import { useCallback, useSyncExternalStore } from "react";
 import type { EditorKind } from "./editor";
+import {
+  caretAfterChange,
+  createHistory,
+  recordChange,
+  redoChange,
+  resetHistory,
+  undoChange,
+  type EditorHistory,
+} from "./editor-history";
 
 export type DraftKind = EditorKind;
+
+/**
+ * How a write to the store should meet the undo history:
+ * - `record` (default): a programmatic edit — its own undo step (toolbar, clip, settled upload).
+ * - `typing`: a keystroke from `onChange`; bursts coalesce into one step.
+ * - `reset`: new baseline (another note opened, cancelled, cleared) — history is emptied.
+ * - `silent`: write without touching the history (undo/redo applying a snapshot).
+ */
+export type DraftWriteMode = "record" | "typing" | "reset" | "silent";
 
 const STORE_KEY: Record<DraftKind, string> = {
   draft: "sn2.composerDraft.v1",
@@ -50,6 +68,14 @@ function readInitialComposer(): string {
 
 values.draft = readInitialComposer();
 
+const histories: Record<DraftKind, EditorHistory> = {
+  draft: createHistory(values.draft),
+  edit: createHistory(values.edit),
+};
+/** Operation ids in flight per textarea: every write inside one collapses into one undo step. */
+const activeGroups: Record<DraftKind, string | null> = { draft: null, edit: null };
+let groupSeq = 0;
+
 // Never lose the last half second of typing to a reload or a tab close.
 if (typeof window !== "undefined") {
   window.addEventListener("pagehide", () => persist("draft", true));
@@ -78,8 +104,7 @@ export function getDraftText(kind: DraftKind): string {
   return values[kind];
 }
 
-export function setDraftText(kind: DraftKind, next: string | ((prev: string) => string)): void {
-  const value = typeof next === "function" ? (next as (prev: string) => string)(values[kind]) : next;
+function writeValue(kind: DraftKind, value: string): void {
   if (value === values[kind]) return;
   values[kind] = value;
   // Off the keystroke path: a long paste no longer runs a synchronous localStorage write per
@@ -88,11 +113,75 @@ export function setDraftText(kind: DraftKind, next: string | ((prev: string) => 
   for (const listener of listeners[kind]) listener();
 }
 
+export function setDraftText(
+  kind: DraftKind,
+  next: string | ((prev: string) => string),
+  mode: DraftWriteMode = "record",
+): void {
+  const value = typeof next === "function" ? (next as (prev: string) => string)(values[kind]) : next;
+  const history = histories[kind];
+  if (mode === "reset") {
+    // Even when the text is unchanged, opening the same note again starts a fresh history.
+    resetHistory(history, value);
+    writeValue(kind, value);
+    return;
+  }
+  if (value === values[kind]) return;
+  if (mode !== "silent") {
+    recordChange(history, value, mode === "typing" ? "typing" : "edit", {
+      group: mode === "typing" ? null : activeGroups[kind],
+    });
+  } else {
+    history.current = value;
+  }
+  writeValue(kind, value);
+}
+
+/**
+ * Open a history group: every programmatic change until `endDraftGroup(kind, id)` (including ones
+ * that land after an await, like an image upload settling) is undone together in one Ctrl+Z.
+ */
+export function beginDraftGroup(kind: DraftKind): string {
+  groupSeq += 1;
+  const id = `g${groupSeq}`;
+  activeGroups[kind] = id;
+  return id;
+}
+
+export function endDraftGroup(kind: DraftKind, id: string): void {
+  if (activeGroups[kind] === id) activeGroups[kind] = null;
+}
+
+/** Step this textarea back one undo snapshot. Returns the restored text + caret, or null. */
+export function undoDraftText(kind: DraftKind): { text: string; caret: number } | null {
+  const before = values[kind];
+  const next = undoChange(histories[kind]);
+  if (next === null) return null;
+  writeValue(kind, next);
+  return { text: next, caret: caretAfterChange(before, next) };
+}
+
+/** Step this textarea forward one redo snapshot. Returns the restored text + caret, or null. */
+export function redoDraftText(kind: DraftKind): { text: string; caret: number } | null {
+  const before = values[kind];
+  const next = redoChange(histories[kind]);
+  if (next === null) return null;
+  writeValue(kind, next);
+  return { text: next, caret: caretAfterChange(before, next) };
+}
+
+/** Test/diagnostic view of one textarea's history depth. */
+export function draftHistoryDepth(kind: DraftKind): { past: number; future: number } {
+  return { past: histories[kind].past.length, future: histories[kind].future.length };
+}
+
 /**
  * Subscribe one component to a text. The tuple is `[value, setValue]`, the same shape as
  * `useState`, so a textarea swaps over without any other change.
  */
-export function useDraftText(kind: DraftKind): [string, (next: string | ((prev: string) => string)) => void] {
+export function useDraftText(
+  kind: DraftKind,
+): [string, (next: string | ((prev: string) => string), mode?: DraftWriteMode) => void] {
   const subscribe = useCallback(
     (onStoreChange: () => void) => {
       listeners[kind].add(onStoreChange);
@@ -104,6 +193,9 @@ export function useDraftText(kind: DraftKind): [string, (next: string | ((prev: 
   );
   const read = useCallback(() => values[kind], [kind]);
   const value = useSyncExternalStore(subscribe, read, read);
-  const setValue = useCallback((next: string | ((prev: string) => string)) => setDraftText(kind, next), [kind]);
+  const setValue = useCallback(
+    (next: string | ((prev: string) => string), mode?: DraftWriteMode) => setDraftText(kind, next, mode),
+    [kind],
+  );
   return [value, setValue];
 }

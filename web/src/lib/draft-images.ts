@@ -109,7 +109,10 @@ export function imageFilesFromDataTransfer<T extends ImageFileLike = File>(
   if (!data) return [];
   const picked: T[] = [];
   const seen = new Set<string>();
-  const signature = (file: T) => `${file.type ?? ""}|${file.name ?? ""}|${file.size ?? ""}|${file.lastModified ?? ""}`;
+  // Not `lastModified`: Chromium stamps a fresh timestamp each time `item.getAsFile()` builds a
+  // File for the clipboard, so the same copied picture listed in both `items` and `files` got
+  // two different signatures and was pasted twice. Type + name + size identifies the bytes.
+  const signature = (file: T) => `${file.type ?? ""}|${file.name ?? ""}|${file.size ?? ""}`;
   const add = (file: T | null | undefined) => {
     if (!file) return;
     const sig = signature(file);
@@ -159,6 +162,25 @@ export function dragCarriesImages(types: ArrayLike<string> | null | undefined): 
 
 export function htmlHasImage(html: string): boolean {
   return /<img\b/i.test(html);
+}
+
+/**
+ * Does an HTML clip carry any readable prose (vs. nothing but picture tags)?
+ *
+ * A copied picture arrives as an `text/html` fragment that is just `<img src>` (Chrome does this
+ * for "Copy image", along with the bitmap). That is not a text clip, so the bitmap should win;
+ * a copied paragraph with a picture in it still needs the rich-clip conversion.
+ */
+export function htmlHasProse(html: string): boolean {
+  if (!html) return false;
+  const text = html
+    .replace(/<!--[\s\S]*?-->/g, " ")
+    .replace(/<(script|style)\b[\s\S]*?<\/\1>/gi, " ")
+    .replace(/<[^>]*>/g, " ")
+    .replace(/&nbsp;|&#160;|&#x?[aA]0;/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+  return text.length > 0;
 }
 
 /** A readable file/alt name from an image URL (`…/photo%201.jpg?w=800` -> `photo 1.jpg`). */

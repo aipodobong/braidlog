@@ -23,6 +23,7 @@ import { actorKind, actorName } from "../lib/actor";
 import { Avatar } from "./Avatar";
 import { MarkdownWarnings } from "./MarkdownWarnings";
 import { setDraftText, useDraftText } from "../lib/draft-store";
+import { useEditorHistoryKeys } from "../lib/use-editor-history";
 import { formatStamp } from "../lib/note-utils";
 import { markdownToHtml } from "../lib/html-sandbox-core";
 import { lineDiff } from "../lib/diff";
@@ -221,6 +222,7 @@ function EditBody({
   setLightbox: Dispatch<SetStateAction<{ src: string; alt: string } | null>>;
 }) {
   const [draft, setDraft] = useDraftText("edit");
+  const historyKeys = useEditorHistoryKeys("edit", editRef);
   const frameRef = useRef<number | null>(null);
 
   const syncHeight = () => {
@@ -296,7 +298,9 @@ function EditBody({
         ref={editRef}
         rows={editorFull ? 24 : 4}
         value={draft}
-        onChange={(e) => setDraft(e.target.value)}
+        onChange={(e) => setDraft(e.target.value, "typing")}
+        onKeyDown={historyKeys.onKeyDown}
+        onBeforeInput={historyKeys.onBeforeInput}
         onPaste={(e) => onPaste("edit", e)}
         onDrop={(e) => onDrop("edit", e)}
         className={`w-full rounded-xl border p-3 font-mono text-[13px] leading-relaxed outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)] ${
@@ -675,7 +679,7 @@ export function NoteDetail({
                           editAfterLoadRef.current = detail.id;
                           return;
                         }
-                        setDraftText("edit", detail.content_md);
+                        setDraftText("edit", detail.content_md, "reset");
                         setEditFolder(detail.folder ?? "");
                         setEditFolderBase(detail.folder ?? "");
                         setEditorTab("write");

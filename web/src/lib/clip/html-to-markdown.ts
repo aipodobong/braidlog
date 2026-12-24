@@ -8,15 +8,45 @@ interface ConverterModules {
   TurndownService: typeof import("turndown").default;
 }
 
-/** An image source a note may keep: http(s), a same-origin path, or an inline raster data URI. */
-const SAFE_IMAGE_SOURCE = /^(?:https?:\/\/|\/(?!\/)|data:image\/(?:png|jpe?g|gif|webp|avif);base64,)/i;
+/** An image source a note may keep: http(s), protocol-relative, a same-origin path, or an inline raster data URI. */
+const SAFE_IMAGE_SOURCE = /^(?:https?:\/\/|\/\/(?!\/)|\/(?!\/)|data:image\/(?:png|jpe?g|gif|webp|avif);base64,)/i;
+
+/** `//host/x.jpg` borrows the page's scheme; on this https app that means https. */
+function normalizeImageSource(value: string): string {
+  const raw = value.trim();
+  return raw.startsWith("//") ? `https:${raw}` : raw;
+}
+
+/** First (or widest, when a `w`/`x` descriptor is present) candidate of a `srcset` attribute. */
+function pickFromSrcset(srcset: string | null): string | null {
+  if (!srcset) return null;
+  let bestUrl = "";
+  let bestScore = -1;
+  for (const part of srcset.split(/,\s+(?=\S)/)) {
+    const [urlPart, descriptor = ""] = part.trim().split(/\s+/, 2);
+    if (!urlPart) continue;
+    const score = parseFloat(descriptor) || 1;
+    if (score > bestScore) {
+      bestScore = score;
+      bestUrl = urlPart;
+    }
+  }
+  const normalized = bestUrl ? normalizeImageSource(bestUrl) : null;
+  return normalized && SAFE_IMAGE_SOURCE.test(normalized) ? normalized : null;
+}
 
 function pickImageSource(image: Element): string | null {
   for (const attribute of ["src", "data-src", "data-original"]) {
-    const value = (image.getAttribute(attribute) ?? "").trim();
-    if (value && SAFE_IMAGE_SOURCE.test(value)) return value;
+    const raw = (image.getAttribute(attribute) ?? "").trim();
+    if (!raw) continue;
+    const value = normalizeImageSource(raw);
+    // A root-relative path (`/images/a.jpg`) belongs to the page that copied it, not to Braidlog;
+    // only protocol-relative and absolute sources mean anything here.
+    if (/^\//.test(value) && !/^\/\//.test(value)) continue;
+    if (SAFE_IMAGE_SOURCE.test(value)) return value;
   }
-  return null;
+  // Responsive images: the clipboard often keeps only `srcset`. Take the widest candidate.
+  return pickFromSrcset(image.getAttribute("srcset"));
 }
 
 let converterModulesPromise: Promise<ConverterModules> | undefined;
@@ -42,7 +72,7 @@ export async function convertHtmlToMarkdown(rawHtml: string): Promise<HtmlClipRe
     FORBID_TAGS: ["script", "style", "iframe", "object", "embed", "form", "input", "button"],
     FORBID_ATTR: ["style", "srcdoc", "formaction"],
     ALLOWED_URI_REGEXP:
-      /^(?:(?:https?|blob):|data:image\/(?:png|jpe?g|gif|webp|avif);base64,)/i,
+      /^(?:(?:https?|blob):|\/\/(?!\/)|data:image\/(?:png|jpe?g|gif|webp|avif);base64,)/i,
   });
   const document = new DOMParser().parseFromString(sanitizedHtml, "text/html");
 
@@ -80,7 +110,9 @@ export async function convertHtmlToMarkdown(rawHtml: string): Promise<HtmlClipRe
       // (QA P1/Q5). Only http(s), a same-origin path, or an inline image data URI is kept.
       const source = pickImageSource(node);
       if (!source) return "";
-      const alt = (node.getAttribute("alt") ?? "").replace(/\[/g, "\\[").replace(/\]/g, "\\]");
+      // One line inside the brackets, or the markdown image regex (and its pending: replacement)
+      // would not match an alt with a line break in it.
+      const alt = (node.getAttribute("alt") ?? "").replace(/\s+/g, " ").replace(/\[/g, "\\[").replace(/\]/g, "\\]");
       return `![${alt}](${source})`;
     },
   });

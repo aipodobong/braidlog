@@ -15,6 +15,7 @@ import { useMemo, useState } from "react";
 import { Send } from "lucide-react";
 import type { createTranslator } from "../i18n";
 import { useDraftText } from "../lib/draft-store";
+import { useEditorHistoryKeys } from "../lib/use-editor-history";
 import type { EditorKind } from "../lib/editor";
 import { MarkdownView } from "../lib/markdown";
 import { MarkdownToolbar, type ToolbarAction } from "../lib/markdown-toolbar";
@@ -74,6 +75,7 @@ export function NoteComposer({
   setLightbox,
 }: NoteComposerProps) {
   const [draft, setDraft] = useDraftText("draft");
+  const historyKeys = useEditorHistoryKeys("draft", draftRef);
   const [focused, setFocused] = useState(false);
   // While the cursor is in the composer (FAB 「새 글」 or a tap), the phone's Back button drops
   // focus and keeps the draft instead of leaving the app mid-sentence. The text itself lives in
@@ -166,7 +168,9 @@ export function NoteComposer({
             ref={draftRef}
             rows={composerFull ? 20 : 1}
             value={draft}
-            onChange={(e) => setDraft(e.target.value)}
+            onChange={(e) => setDraft(e.target.value, "typing")}
+            onKeyDown={historyKeys.onKeyDown}
+            onBeforeInput={historyKeys.onBeforeInput}
             onFocus={() => {
               setFocused(true);
               setBackProtected(true);

@@ -780,9 +780,9 @@ export function registerDiscoveryRoutes(app: App): void {
       "/api/v1/push/test": { post: { summary: "Send a test push notification to this credential's subscriptions", responses: { "200": { description: "Delivery result" }, "503": { description: "ERR|push_not_configured" } } } },
       "/api/v1/proxy/image": {
         get: {
-          summary: "Same-origin image proxy for external http(s) images (SSRF-checked, image/* only, redirects followed up to 3)",
+          summary: "Same-origin image proxy for external https images (SSRF-checked, https only, image/* only, 1.5 MiB cap, redirects followed up to 3)",
           parameters: [{ name: "url", in: "query", required: true, schema: { type: "string" } }],
-          responses: { "200": { description: "Image bytes" }, "400": { description: "ERR|invalid_url" }, "403": { description: "ERR|blocked_target" }, "502": { description: "ERR|upstream_failed" } },
+          responses: { "200": { description: "Image bytes" }, "400": { description: "ERR|invalid_url" }, "403": { description: "ERR|blocked_target" }, "413": { description: "ERR|image_too_large" }, "415": { description: "ERR|not_an_image" }, "502": { description: "ERR|upstream_failed" } },
         },
       },
     };

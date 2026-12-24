@@ -65,4 +65,49 @@ describe("image proxy", () => {
     expect(res.status).toBe(502);
     expect(await res.text()).toBe("ERR|upstream_failed");
   });
+  it("refuses plain http targets — https only", async () => {
+    const fetchMock = vi.fn(async () => new Response(new Uint8Array([1, 2, 3]), { status: 200, headers: { "content-type": "image/png" } }));
+    vi.stubGlobal("fetch", fetchMock);
+    const res = await app.request(`/api/v1/proxy/image?url=${encodeURIComponent("http://example.com/a.png")}`);
+    expect(res.status).toBe(400);
+    expect(await res.text()).toBe("ERR|invalid_url");
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+  it("rejects a redirect to plain http", async () => {
+    vi.stubGlobal("fetch", vi.fn(async () => new Response(null, { status: 302, headers: { location: "http://example.com/a.png" } })));
+    const res = await app.request(`/api/v1/proxy/image?url=${encodeURIComponent("https://example.com/")}`);
+    expect(res.status).toBe(403);
+    expect(await res.text()).toBe("ERR|blocked_target");
+  });
+  it("caps the body at 1.5 MiB (declared content-length)", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () => new Response(new Uint8Array(16), { status: 200, headers: { "content-type": "image/png", "content-length": String(1_572_865) } })),
+    );
+    const res = await app.request(`/api/v1/proxy/image?url=${encodeURIComponent("https://example.com/a.png")}`);
+    expect(res.status).toBe(413);
+    expect(await res.text()).toBe("ERR|image_too_large");
+  });
+  it("caps the body at 1.5 MiB when the stream is larger than declared", async () => {
+    const big = new Uint8Array(1_572_865);
+    const stream = new ReadableStream<Uint8Array>({
+      start(controller) {
+        controller.enqueue(big.subarray(0, 800_000));
+        controller.enqueue(big.subarray(800_000));
+        controller.close();
+      },
+    });
+    vi.stubGlobal("fetch", vi.fn(async () => new Response(stream, { status: 200, headers: { "content-type": "image/png" } })));
+    const res = await app.request(`/api/v1/proxy/image?url=${encodeURIComponent("https://example.com/a.png")}`);
+    expect(res.status).toBe(413);
+    expect(await res.text()).toBe("ERR|image_too_large");
+  });
+  it("allows an image right at the 1.5 MiB cap", async () => {
+    const exact = new Uint8Array(1_572_864);
+    vi.stubGlobal("fetch", vi.fn(async () => new Response(exact, { status: 200, headers: { "content-type": "image/png" } })));
+    const res = await app.request(`/api/v1/proxy/image?url=${encodeURIComponent("https://example.com/a.png")}`);
+    expect(res.status).toBe(200);
+    expect(res.headers.get("content-length")).toBe("1572864");
+    expect((await res.arrayBuffer()).byteLength).toBe(1_572_864);
+  });
 });

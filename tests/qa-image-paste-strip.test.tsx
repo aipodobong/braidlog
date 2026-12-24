@@ -25,7 +25,15 @@ import { NoteDetail } from "../web/src/components/NoteDetail";
 import { NoteComposer } from "../web/src/components/NoteComposer";
 import { MarkdownView } from "../web/src/lib/markdown";
 import { createTranslator } from "../web/src/i18n";
-import { setDraftText } from "../web/src/lib/draft-store";
+import {
+  beginDraftGroup,
+  draftHistoryDepth,
+  endDraftGroup,
+  getDraftText,
+  redoDraftText,
+  setDraftText,
+  undoDraftText,
+} from "../web/src/lib/draft-store";
 import { clearPendingPreview, registerPendingPreview } from "../web/src/lib/pending-previews";
 import type { MemoDetail } from "../web/src/types";
 
@@ -58,8 +66,8 @@ function unmountAll() {
 
 afterEach(() => {
   unmountAll();
-  setDraftText("draft", "");
-  setDraftText("edit", "");
+  setDraftText("draft", "", "reset");
+  setDraftText("edit", "", "reset");
   clearPendingPreview("job-test");
   vi.restoreAllMocks();
 });
@@ -505,5 +513,40 @@ describe("code block copy button", () => {
     const { container } = mount(<MarkdownView content={"```mermaid\ngraph TD\nA-->B\n```"} codeLabels={{ copy: "복사", copied: "복사됨" }} />);
     // The lazy mermaid chunk is not awaited here; what matters is that this path is not CodeBlock.
     expect(container.querySelector("[data-sn2='code-block']")).toBeNull();
+  });
+});
+
+describe("draft-store history wiring", () => {
+  it("undoes a programmatic insert (image paste), then a typed line, and redoes them", () => {
+    setDraftText("edit", "# 메모\n\n본문", "reset");
+    // 1) image paste: placeholder, then the uploaded markdown (same group = one step)
+    const group = beginDraftGroup("edit");
+    setDraftText("edit", getDraftText("edit") + "\n\n![image](pending://j1)");
+    setDraftText("edit", getDraftText("edit").replace("pending://j1", "/api/v1/files/1.png"));
+    endDraftGroup("edit", group);
+    // 2) typing
+    setDraftText("edit", getDraftText("edit") + "!", "typing");
+    expect(getDraftText("edit")).toBe("# 메모\n\n본문\n\n![image](/api/v1/files/1.png)!");
+    expect(draftHistoryDepth("edit")).toEqual({ past: 2, future: 0 });
+
+    let r = undoDraftText("edit");
+    expect(r?.text).toBe("# 메모\n\n본문\n\n![image](/api/v1/files/1.png)");
+    expect(r?.caret).toBe(r?.text.length);
+    r = undoDraftText("edit");
+    expect(r?.text).toBe("# 메모\n\n본문");
+    expect(undoDraftText("edit")).toBeNull();
+    r = redoDraftText("edit");
+    expect(r?.text).toBe("# 메모\n\n본문\n\n![image](/api/v1/files/1.png)");
+    expect(getDraftText("edit")).toBe(r?.text);
+    expect(redoDraftText("edit")?.text.endsWith("!")).toBe(true);
+  });
+
+  it("a reset (opening another note) empties the history instead of becoming an undo step", () => {
+    setDraftText("edit", "첫 번째 메모", "reset");
+    setDraftText("edit", "첫 번째 메모 수정", "typing");
+    setDraftText("edit", "두 번째 메모", "reset");
+    expect(draftHistoryDepth("edit")).toEqual({ past: 0, future: 0 });
+    expect(undoDraftText("edit")).toBeNull();
+    expect(getDraftText("edit")).toBe("두 번째 메모");
   });
 });

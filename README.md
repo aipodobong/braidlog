@@ -76,6 +76,15 @@ Every image below is a live capture on seed data (no personal data). Five are th
 | --- | --- |
 | <img src="docs/assets/mobile-gallery-390.png" width="240" alt="Braidlog gallery at 390x844: note cards laid out in two columns"> | <img src="docs/assets/mobile-detail-390.png" width="240" alt="Braidlog note at 390x844: the note toolbar over the body"> |
 
+## What changed on 2026-12-24 — editor Ctrl+Z, Google image copy → paste, image proxy limits
+
+Two editor bugs reported on staging ("브레이드로그 콘트를z안먹음 / 구글에서 이미지복사 붙여넣기 하면 안들어감") are fixed.
+
+- **Ctrl+Z answers again.** The composer and inline editors are controlled textareas: every paste, toolbar action or image insert assigns `textarea.value`, which wipes the browser's native undo stack — so Ctrl+Z after an edit/paste did nothing. Both textareas now keep their own snapshot history (`web/src/lib/editor-history.ts`, wired through `draft-store`): Ctrl+Z undo, Ctrl+Shift+Z / Ctrl+Y redo (Cmd on macOS, matched by `KeyboardEvent.code` so a Korean IME's "ㅋ" still triggers undo), plus the context-menu `historyUndo`/`historyRedo` beforeinput. Typing bursts coalesce into one step (1 s); an image paste (placeholder → uploaded Markdown) is one undo step; opening/cancelling a note resets the history instead of becoming undoable.
+- **Google "이미지 복사" → Ctrl+V lands.** Chrome/Whale put *both* the bitmap (`items`/`files`) and a bare `<img src>` HTML fragment on the clipboard; the editor used to follow the HTML and re-fetch a URL the proxy often could not read (hotlink-blocked original, foreign `blob:`, Google preview source). The bitmap now wins whenever the HTML carries no prose; HTML-with-prose clips keep the rich conversion. Fixes in `handleEditorPaste`/`handleEditorDrop`, plus `html-to-markdown` now normalises protocol-relative `//…` sources to https, falls back to the widest `srcset` candidate, and flattens multi-line alt text. A copied picture listed in both `items` and `files` is no longer uploaded twice (dedup signature no longer includes the per-call `lastModified`). Read-view Ctrl+V attach and `DraftImageStrip` are unchanged.
+- **Image proxy hardened** (`/api/v1/proxy/image`): https targets only (a redirect to http is refused), still SSRF-checked (private IP / localhost / metadata blocked), `image/png|jpeg|gif|webp|avif` only, and the body is capped at **1.5 MiB** (`413 ERR|image_too_large`, streamed with a cap so a hostile body is never fully buffered).
+- **Tests.** `npm test` 691/691 (52 files): new `tests/editor-history.test.ts` (15), +2 draft-store history tests in `tests/qa-image-paste-strip.test.tsx`, +3 clipboard/HTML shapes in `tests/html-to-markdown.test.ts`, +5 proxy cases in `tests/image-proxy.test.ts`.
+
 ## What changed on 2026-12-23 (2nd batch) — API gap 15: one-call edits, section reads, history meta, batch, MCP 13
 
 The API audit against Notion / Obsidian Local REST / AFFiNE scored 15 gaps; all 15 are implemented, deployed and verified live.

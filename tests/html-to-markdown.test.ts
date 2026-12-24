@@ -41,4 +41,30 @@ describe("html-to-markdown", () => {
     );
     expect(wrapHtmlAsSandboxBlock("   ")).toBe("");
   });
+describe("html-to-markdown — Google clipboard image shapes", () => {
+  it("normalises a protocol-relative <img src> to https instead of dropping it", async () => {
+    const { markdown, imageSources } = await convertHtmlToMarkdown(
+      '<img src="//encrypted-tbn0.gstatic.com/images?q=tbn:abc&amp;s=10" alt="cat">',
+    );
+    expect(imageSources).toEqual(["https://encrypted-tbn0.gstatic.com/images?q=tbn:abc&s=10"]);
+    expect(markdown).toContain("![cat](https://encrypted-tbn0.gstatic.com/images?q=tbn:abc&s=10)");
+  });
+
+  it("falls back to the widest srcset candidate and flattens a multi-line alt", async () => {
+    const { markdown, imageSources } = await convertHtmlToMarkdown(
+      '<img srcset="https://cdn.example.com/s.jpg 300w, https://cdn.example.com/l.jpg 1200w" alt="long\n  alt text">',
+    );
+    expect(imageSources).toEqual(["https://cdn.example.com/l.jpg"]);
+    expect(markdown).toContain("![long alt text](https://cdn.example.com/l.jpg)");
+  });
+
+  it("drops a root-relative src it cannot resolve but keeps the data: thumbnail", async () => {
+    const src = "data:image/jpeg;base64,/9j/4AAQSkZJRgABAQ==";
+    const rootRelative = await convertHtmlToMarkdown('<img src="/images/local.jpg" alt="local">');
+    expect(rootRelative.imageSources).toEqual([]);
+    const dataUri = await convertHtmlToMarkdown(`<img src="${src}" alt="thumb">`);
+    expect(dataUri.imageSources).toEqual([src]);
+    expect(dataUri.markdown).toContain(`![thumb](${src})`);
+  });
+});
 });
