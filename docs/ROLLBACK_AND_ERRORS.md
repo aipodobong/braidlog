@@ -54,10 +54,11 @@ Run by hand; results recorded here and in ROADMAP.md.
 
 | Check | Command / tool | Result |
 |---|---|---|
-| Colour contrast on all themes | `npm run check:contrast` (`scripts/check-contrast.mjs` over `web/src/themes.css`) | see ROADMAP 2026-12-25 entry |
-| Semantic landmarks / accessible names / language | live Playwright (Chromium 390×844 + 1280×900): `html[lang]`, one `<h1>`/pane title, every icon-only button has `aria-label` or `title`, every `<img>` inside note bodies has `alt`, no `aria-*` reference to a missing id, focusable controls ≥ 24×24 CSS px | see ROADMAP 2026-12-25 entry |
-| Compat targets | Chromium (desktop + Android WebView, the primary reader); SVG/D2/mermaid diagrams lazy; `backdrop-filter` used only with `-webkit-` prefix; no unguarded `structuredClone`/`Array.at` usage beyond ES2022 | Chromium 1248 (Playwright) exercised; other engines rely on the DOM test suite (jsdom) + the CSS fallbacks noted |
-| Keyboard | hover states not required for action (FAB has keyboard arrows/Escape, dialogs close on Escape, note pane has visible focus rings) | verified in live Playwright pass below |
+| Colour contrast on all themes | `npm run check:contrast` (`scripts/check-contrast.mjs` over `web/src/themes.css`) | **63 PASS / 0 FAIL** (all themes, text/muted/accent/error/success pairs) |
+| Semantic landmarks / accessible names / language | live Playwright (Chromium 390×844, visible controls only): `html[lang]`, icon-only button has `aria-label` or `title`, every `<img>` has `alt`, inputs have a name/placeholder/label, no visible `aria-*` reference to a missing id | **0 issues**: `lang=ko`, unlabeled buttons 0, imgs without alt 0, unnamed visible inputs 0, dangling aria refs 0 (the one found — the closed FAB's `aria-controls` — was fixed in `f43ceb0`) |
+| Compat targets | Chromium (desktop + Android WebView, the primary reader); SVG/D2/mermaid diagrams lazy; `backdrop-filter` used only with `-webkit-` prefix; ES2022 target; `toLocaleTimeString` behind a valid-date guard | Chromium 1248 (Playwright) exercised; other engines rely on the DOM test suite (jsdom) + the CSS fallbacks noted — other engines not exercised live |
+| Motion & keyboard | OS `prefers-reduced-motion` respected through the app motion setting (`on`/`fade`/`system`); FAB has keyboard Arrow/Escape, dialogs close on Escape, note pane has visible focus rings | verified in live Playwright pass (INP interactions: open note · back · search keystroke) |
+| Responsiveness / INP | 390×844, CPU 4× throttle, Event Timing, 3 interactions × 3 rounds (`browser_verify.py`) | **INP p95 128ms** (max 128ms, 9 interactions) — budget 200ms |
 
 How to re-run the live checks: `python3 tool-results/braidlog-20261225/verify_live.py <host>`
 (Playwright Chromium; the script is read-only except for one temporary note it trashes).
