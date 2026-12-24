@@ -60,5 +60,7 @@ Run by hand; results recorded here and in ROADMAP.md.
 | Motion & keyboard | OS `prefers-reduced-motion` respected through the app motion setting (`on`/`fade`/`system`); FAB has keyboard Arrow/Escape, dialogs close on Escape, note pane has visible focus rings | verified in live Playwright pass (INP interactions: open note · back · search keystroke) |
 | Responsiveness / INP | 390×844, CPU 4× throttle, Event Timing, 3 interactions × 3 rounds (`browser_verify.py`) | **INP p95 128ms** (max 128ms, 9 interactions) — budget 200ms |
 
-How to re-run the live checks: `python3 tool-results/braidlog-20261225/verify_live.py <host>`
-(Playwright Chromium; the script is read-only except for one temporary note it trashes).
+How to re-run the live checks: the 2026-12-25 probes were `http_verify.py` (32 HTTP checks —
+health, export verify, context pack, work marker, privacy, bundle) and `browser_verify.py`
+(Playwright Chromium 16 checks + the INP pass), kept in the task's `tool-results/braidlog-20261225/`
+folder. Both create one temporary note and hard-purge it at the end; nothing else is written.
