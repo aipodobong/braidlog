@@ -355,6 +355,8 @@ export interface NoteFeedProps {
   search: string;
   /** True while the reader is still typing: the list is the loaded page filtered locally. */
   typingSearch?: boolean;
+  /** The current search/filter view has no settled answer yet (the chip must not print the old total). */
+  listPending?: boolean;
   /** The column that scrolls the feed (the shell's `main`): the window is computed from it. */
   scrollRef?: RefObject<HTMLElement | null>;
   applySearch: (q: string) => void;
@@ -432,6 +434,7 @@ export function NoteFeed({
   setSearchText,
   search,
   typingSearch,
+  listPending,
   scrollRef,
   applySearch,
   clearSearch,
@@ -797,7 +800,7 @@ export function NoteFeed({
                     : tagFilter
                       ? `#${tagFilter} · ${visibleItems.length} / ${totalNotes}`
                       : search
-                        ? listLoading
+                        ? listLoading || listPending
                           ? `${t("search.applied")} · “${search}”`
                           : `“${search}” · ${visibleItems.length} / ${totalNotes}`
                         : listError

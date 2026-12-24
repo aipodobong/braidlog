@@ -43,7 +43,11 @@ export function registerHealthRoute(app: App, prefix: ApiPrefix, ctx: AppContext
         },
       },
     });
-    app.openapi(healthRoute, (c) => {
+    app.openapi(healthRoute, async (c) => {
+      // Adopt today's stored count before answering: a fresh isolate used to report `used: 0`
+      // until its first telemetry flush hydrated the budget (the "write budget used 0" question
+      // from the 2026-12-23 launch gate).
+      await ctx.ensureBudgetHydrated();
       const budget = writeBudget.snapshot();
       return c.json({
         ok: true,

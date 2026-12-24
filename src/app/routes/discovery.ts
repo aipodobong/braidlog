@@ -23,7 +23,8 @@ export function registerDiscoveryRoutes(app: App): void {
       "- Cheap search: GET /api/v1/query?q=<keyword>&limit=5 (L0 summaries) · add `&snippet=1` for `snippet` (≈40 chars before / 60 after the first match), `matched_block_id` and `match_count` (also a 4th column in `format=toon`)",
       "- Compact wire format: GET /api/v1/query?q=<keyword>&format=toon (also works for list mode without q)",
       "- Layered read: GET /api/v1/pages/<id>?view=summary|outline|full|meta (ETag per representation/304, so a summary ETag never 304s a full read; `?format=toon` own ETag/304; any unique short id prefix of 4–35 hex chars works, hyphens optional; outline headings carry `block_id`; `?section=<heading>&depth=&occurrence=` returns only that heading's subtree (h1–h6), `?from=bN&count=M` a block window, `?todos=open|done|all` the checkbox list, `?fields=a,b` a projection, `?include=none` metadata-only without insight_md, `HEAD /pages/<id>` ETag + X-Current-Version; unknown query params come back as `ignored_params`); add `&fold=svg|code|all` on a full read to replace large fenced blocks (>=512 B) with `[svg 3.2KB]` (read-time only, own ETag)",
-      "- Canonical pointer: PATCH /api/v1/pages/<id> { superseded_by: '<id>' | null } marks a superseded snapshot; GET /pages/<id> returns superseded_by, superseded_by_title, superseded_by_url; list rows carry superseded_by",
+      "- Canonical pointer: PATCH /api/v1/pages/<id> { superseded_by: '<id>' | null } marks a superseded snapshot; GET /pages/<id> returns superseded_by, superseded_by_title, superseded_by_url; list rows carry superseded_by · Work marker: PUT /api/v1/pages/<id>/work { state: 'doing' | 'done' | 'clear', until?, note? } (DELETE clears; default claim 2 h; never bumps version) — page reads carry `work`, /query?work=doing|done|any filters",
+      "- Context pack: GET /api/v1/context-pack (pinned notes, or `?tags=anchor,brief&pinned=1&max_chars=1500&limit=12`) → one Markdown pack ≤ max_chars of the latest `- decision:` and `- open:` lines of the anchoring notes + notes[] — deterministic 0 LLM tokens, ETag/304",
       "- Write answers carry `url`: POST /ingest, PUT/PATCH /pages/<id> and POST /comments return `url: \"/?note=<id>\"` (comments `#comments`) — the human link, no `/memo/<id>` guessing",
       "- Error hints: 400 answers from ingest/PUT/comments put a hint under `ERR|<code>` (JSON mode: hint, missing, received_fields, allowed_fields); 404 ERR|not_found = unknown API route/method, 404 ERR|page_not_found = no such note; `fields=` returns every requested key (missing → null), `fields=...,tags` derives tags from tags_json; `/query?q=<short8>` resolves a 4–35 hex id prefix (mode:'id')",
       "- GET /api/v1/auth/me also reports expires_at, allowed_folders (null = every folder) and comment_only. Issue external agent tokens scoped: POST /api/v1/tokens { agent_id, role, allowed_folders: [\"아이디어\",\"생활행정/기기\"], expires_in_days } — scope guards writes/comments/exports (reads are not filtered); NULL stays full access for existing tokens",
@@ -51,7 +52,7 @@ export function registerDiscoveryRoutes(app: App): void {
       "- Token expiry: POST /api/v1/tokens { expires_in_days } · expired -> 401 ERR|token_expired",
       "- Health & budget: GET /api/v1/health (`write_budget`: day/day_timezone=\"UTC\"/resets_at/used/budget/pct/state; at 85% only bookkeeping writes stop)",
       "- Cheap catch-up: GET /api/v1/sync?cursor=<cursor> — one lean page of what changed (weak `ETag` → `304`); no cursor answers the head",
-      "- MCP tools (13): get_inbox · ack_inbox · query_notes (= REST /query: same FTS ranking, `cursor/status/folder/actor/tag/sort_by/fields/max_tokens/format=toon/snippet`, `total/has_more/next_cursor/limit_clamped`) · read_note (`view=summary|outline|full`, `since_version`, `section`, `depth`, `occurrence`, `todos=open|done|all`, short id prefix) · list_comments (`limit/since/view=summary|full`, lean by default, items carry parent_id/parent_author) · ingest_note (`folder`, `tags`, scope enforced, `warnings`) · get_summary · update_note (`expected_version`) · add_comment (`parent_id` optional one-level reply, `warnings`) · append_note (one-call append/prepend, optional heading) · patch_note (same block/spot ops as REST PATCH /blocks) · organize_note (folder/pinned/status/tags/superseded_by) · toggle_todo (one checkbox); tools/list answers ETag/304 + `Vary: Mcp-Method, Mcp-Name`",
+      "- MCP tools (15): get_inbox · ack_inbox · query_notes (= REST /query: same FTS ranking, `cursor/status/folder/actor/tag/sort_by/fields/max_tokens/format=toon/snippet/work`, `total/has_more/next_cursor/limit_clamped`) · read_note (`view=summary|outline|full`, `since_version`, `section`, `depth`, `occurrence`, `todos=open|done|all`, short id prefix) · list_comments (`limit/since/view=summary|full`, lean by default, items carry parent_id/parent_author) · ingest_note (`folder`, `tags`, scope enforced, `warnings`) · get_summary · update_note (`expected_version`) · add_comment (`parent_id` optional one-level reply, `warnings`) · append_note (one-call append/prepend, optional heading) · patch_note (same block/spot ops as REST PATCH /blocks) · organize_note (folder/pinned/status/tags/superseded_by) · toggle_todo (one checkbox) · context_pack (one-call decision pack) · set_work_status (doing/done marker); tools/list answers ETag/304 + `Vary: Mcp-Method, Mcp-Name`",
       "- Phone alerts: GET/PUT /api/v1/push/settings · POST/DELETE /api/v1/push/subscribe (filter all|agents|comments; your own writes never notify you)",
       "- Whole-workspace backup: GET /api/v1/export (streamed JSON, `?blobs=1`) — re-imports as-is through POST /api/v1/import (ids, tags, folders, comments and edges restored by an admin) · POST /api/v1/import (gzip, 48 MiB / 5000 files) · POST /api/v1/export/verify (restore drill, writes nothing)",
       "- Blog: POST /api/v1/public-posts/publish ({memo_id, html?}) sanitises author HTML · PUT /public-posts/<id>/draft-html · POST /public-posts/<id>/schedule {at} · POST /public-posts/run-due · GET/PUT /api/v1/blog/publish-prompt ({{title}}, {{body}})",
@@ -170,6 +171,13 @@ export function registerDiscoveryRoutes(app: App): void {
               required: false,
               description: "`1`: add `snippet` (≈40 chars before + 60 after the first match), `matched_block_id` (`bN`) and `match_count` to every search hit (also a 4th `|snippet` column in `format=toon`)",
               schema: { type: "string", enum: ["1", "0", "true", "false"] },
+            },
+            {
+              name: "work",
+              in: "query",
+              required: false,
+              description: "Filter by the per-note agent work marker: `doing` (active claims only — an expired claim is excluded), `done`, or `any` (any marker)",
+              schema: { type: "string", enum: ["doing", "done", "any"] },
             },
           ],
           responses: { "200": { description: "Query results" } },
@@ -320,6 +328,28 @@ export function registerDiscoveryRoutes(app: App): void {
       "/api/v1/pages/{id}/lock": { post: { summary: "Freeze a note (human session or admin): locked=1, version unchanged; agents get 423 ERR|note_locked on writes, comments stay open", responses: { "200": { description: "{ ok, id, locked: true, locked_by, locked_at }" }, "403": { description: "ERR|human_only_action" }, "404": { description: "ERR|page_not_found" } } } },
       "/api/v1/pages/{id}/unlock": { post: { summary: "Unfreeze a note (human session or admin)", responses: { "200": { description: "{ ok, id, locked: false }" }, "403": { description: "ERR|human_only_action" }, "404": { description: "ERR|page_not_found" } } } },
       "/api/v1/pages/{id}/insight": { delete: { summary: "Clear the stored AI insight of a note (write+; lock and folder scope apply)", responses: { "200": { description: "{ ok, id, deleted: true }" }, "404": { description: "ERR|page_not_found" } } } },
+      "/api/v1/pages/{id}/work": {
+        get: { summary: "The per-note agent work marker (doing/done): { ok, id, work: { state, by, until, at, note, expired } | null }", parameters: [{ name: "id", in: "path", required: true, schema: { type: "string" } }], responses: { "200": { description: "Work marker" }, "404": { description: "ERR|page_not_found|page_trashed" } } },
+        put: {
+          summary: "Set the work marker: { state: 'doing' | 'done' | 'clear', until?, note? } — `by` is your token-derived actor; a `doing` claim lasts 2 h by default (until: null = no expiry); never bumps the note version. Write+; read token/comment-only 403",
+          parameters: [{ name: "id", in: "path", required: true, schema: { type: "string" } }],
+          requestBody: jsonBody({ type: "object", required: ["state"], properties: { state: { type: "string", enum: ["doing", "done", "clear"] }, until: { type: ["string", "null"], description: "ISO instant (future) for doing; null = no expiry; omitted = now + 2 h" }, note: { type: "string", maxLength: 120 } } }),
+          responses: { "200": { description: "{ ok, id, work, url, caller }" }, "400": { description: "ERR|invalid_work_state|invalid_work_until|invalid_work_note" }, "403": { description: "ERR|forbidden_read_only_token|comment_only_token|folder_scope_denied" }, "404": { description: "ERR|page_not_found|page_trashed" } },
+        },
+        delete: { summary: "Clear the work marker (same auth as PUT)", parameters: [{ name: "id", in: "path", required: true, schema: { type: "string" } }], responses: { "200": { description: "{ ok, id, work: null, cleared: true }" }, "403": { description: "ERR|forbidden_read_only_token" }, "404": { description: "ERR|page_not_found|page_trashed" } } },
+      },
+      "/api/v1/context-pack": {
+        get: {
+          summary: "One-click context pack: the pinning notes (pinned, or ?tags=anchor,brief) folded into one Markdown pack ≤ max_chars (default 1500, 200..8000, limit 1..50 default 12) carrying the latest `- decision:` and `- open:` lines per note; deterministic 0 LLM tokens, ETag/304 over the content",
+          parameters: [
+            { name: "tags", in: "query", required: false, description: "comma-separated tags (any match); leading # accepted", schema: { type: "string" } },
+            { name: "pinned", in: "query", required: false, description: "include pinned notes (default true when no tag is given)", schema: { type: "boolean" } },
+            { name: "max_chars", in: "query", required: false, schema: { type: "integer", minimum: 200, maximum: 8000 } },
+            { name: "limit", in: "query", required: false, schema: { type: "integer", minimum: 1, maximum: 50 } },
+          ],
+          responses: { "200": { description: "{ ok, generated_at, selection, max_chars, limit, chars, truncated, selected_notes, note_count, omitted_notes, notes[], pack }" }, "304": { description: "Not modified" }, "400": { description: "ERR|invalid_context_pack" } },
+        },
+      },
       "/api/v1/batch": {
         post: {
           summary: "Run up to 20 API reads/writes in one round trip: { requests: [{ id?, method, path, body? }] } — each item is dispatched through the same app with the caller's Bearer token, so auth/guards/locks still apply; item failures (400/404/409) never fail the others. Paths are API-relative (`/pages/<id>`, `/api/v1/...`); absolute URLs, `..` and nested /batch are refused. Each answer body is capped at 64 KB with truncated:true.",

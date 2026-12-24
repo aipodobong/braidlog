@@ -182,8 +182,12 @@ describe("Batch 8-D — the workspace starts from the boot snapshot", () => {
     expect(ws).toContain("useState<MemoSummary[]>(() => boot.feed?.items ?? [])");
     expect(ws).toContain("useState(() => boot.feed === null)");
     expect(ws).toContain("useState(() => boot.feed?.total ?? 0)");
-    expect(ws).toContain("useState<WorkspaceSummary | null>(() => boot.summary)");
-    expect(ws).toContain("useState(() => boot.summary !== null)");
+    // 2026-12-25: the note cards paint from the snapshot, but the sidebar's numbers do NOT — the
+    // cached summary showed yesterday's counts (99→75, 117→153, 125→139 in the launch gate).
+    // They wait for a fresh /summary (or a 304 confirming the cached copy) and show a dash until.
+    expect(ws).toContain("const [summary, setSummary] = useState<WorkspaceSummary | null>(null);");
+    expect(ws).toContain("const [summaryLoaded, setSummaryLoaded] = useState(false);");
+    expect(ws).toContain("const [workspaceTotal, setWorkspaceTotal] = useState<number | null>(null);");
     // The order the snapshot was written under is the order the picker shows.
     expect(ws).toContain("useState<SortOrder>(() => boot.sort)");
   });

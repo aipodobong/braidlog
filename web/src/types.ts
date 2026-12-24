@@ -38,6 +38,17 @@ export interface MemoDetail {
   locked?: boolean;
   locked_by?: string | null;
   locked_at?: string | null;
+  /** Per-note agent work marker (0017): doing/done claim. Null on a note nobody claimed. */
+  work?: WorkInfo | null;
+}
+
+export interface WorkInfo {
+  state: "doing" | "done";
+  by: string | null;
+  until: string | null;
+  at: string | null;
+  note: string | null;
+  expired: boolean;
 }
 
 /**

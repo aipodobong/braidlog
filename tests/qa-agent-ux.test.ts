@@ -148,7 +148,7 @@ describe("inbox + MCP expansion", () => {
     expect(after.total).toBe(0);
   });
 
-  it("tools/list carries cache hints and the thirteen tools; headers drive stateless calls without initialize", async () => {
+  it("tools/list carries cache hints and the fifteen tools; headers drive stateless calls without initialize", async () => {
     const { app, write } = setup();
     const list = await mcp(app, write, { jsonrpc: "2.0", id: 1, method: "tools/list" });
     expect(list.result.ttlMs).toBe(3_600_000);
@@ -166,7 +166,7 @@ describe("inbox + MCP expansion", () => {
     expect(byHeader.status).toBe(200);
     const byHeaderBody = (await asJson(byHeader)) as { result?: { tools: Array<{ name: string }>; ttlMs: number } };
     expect(byHeaderBody.result?.ttlMs).toBe(3_600_000);
-    expect(byHeaderBody.result?.tools.length).toBe(13);
+    expect(byHeaderBody.result?.tools.length).toBe(15);
 
     // Mcp-Name supplies the tool name for tools/call.
     await seed(app, write, "# 헤더 콜\n\n@hark에게 헤더로 호출");

@@ -152,6 +152,10 @@ export function StatsView({ t, locale, token, rows, error, loading, onRefresh, o
         </div>
       </div>
 
+      {/* The sidebar's "에이전트" is the note authors; this table is every API token/client, so
+          the two numbers differ (15 rows vs 5 agents at the 2026-12-23 gate). Say so in one line. */}
+      <p className="text-[11px] leading-relaxed text-muted-foreground">{t("stats.tokenNote")}</p>
+
       {error === "forbidden" ? (
         <div className="rounded-md border border-border bg-muted/30 p-4 text-xs text-muted-foreground">
           {t("stats.forbidden")}

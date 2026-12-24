@@ -70,7 +70,9 @@ export async function readWorkspaceSummary(ctx: AppContext): Promise<Record<stri
     .sort((a, b) => b.count - a.count || a.name.localeCompare(b.name));
 
   // Phase 3: the chrome also carries the day's write budget, so the person sees the breaker
-  // before a bookkeeping write is skipped rather than after.
+  // before a bookkeeping write is skipped rather than after. Adopt today's stored row first:
+  // an isolate that just woke up used to answer `used: 0` until its first telemetry flush.
+  await ctx.ensureBudgetHydrated();
   const budget = writeBudget.snapshot();
   return {
     notes: Number(noteRows[0]?.notes ?? 0),

@@ -441,12 +441,12 @@ describe("P2 #5 — query match snippet / location", () => {
 });
 
 describe("P2 #6 — MCP parity (append_note, patch_note, organize_note, toggle_todo, read_note section)", () => {
-  it("exposes 13 tools and runs the new writers end-to-end", async () => {
+  it("exposes 15 tools and runs the new writers end-to-end", async () => {
     const { app, write } = setup();
     const list = await mcp(app, write, "tools/list");
     const names = list.result.tools.map((t: any) => t.name);
-    for (const tool of ["append_note", "patch_note", "organize_note", "toggle_todo"]) expect(names).toContain(tool);
-    expect(names.length).toBe(13);
+    for (const tool of ["append_note", "patch_note", "organize_note", "toggle_todo", "context_pack", "set_work_status"]) expect(names).toContain(tool);
+    expect(names.length).toBe(15);
 
     const note = await create(app, write, "# MCP\n\n## Tasks\n\n- [ ] first\n- [ ] second\n\n## Notes\n\nold value");
     const appended = await callTool(app, write, "append_note", { id: note.id, content: "- minted", expected_version: 1, heading: "Tasks" });

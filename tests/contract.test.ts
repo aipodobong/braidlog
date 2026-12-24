@@ -23,7 +23,7 @@ import {
 import { isSafeUrl } from "../web/src/lib/safe-url.js";
 import { resolveBootstrapToken } from "../src/lib/bootstrap-token.js";
 import { parseInlineLink, splitTableRow } from "../web/src/lib/markdown-inline.js";
-import { createTranslator } from "../web/src/i18n.js";
+import { createTranslator, loadLocale } from "../web/src/i18n.js";
 import { insertText, localStamp, prefixLines, toggleHeading, wrapSelection } from "../web/src/lib/editor.js";
 import {
   buildSandboxDocument,
@@ -98,7 +98,8 @@ describe("Braidlog Contract Suite (48 checks)", () => {
     // 64–67 add the 2026-12-23 API gap round: one-call append/prepend + todo toggle, block spot
     // ops (replace_text / list item / table cell / heading target), spot reads (section, meta,
     // fields, HEAD), history meta default + version diff, upsert ingest, batch and MCP parity.
-    expect(guideText.split("\n").length).toBe(69);
+    // 68–69 add the context pack (GET /api/v1/context-pack) and the per-note work marker.
+    expect(guideText.split("\n").length).toBe(71);
     expect(guideText).toContain("GET /api/v1/sync");
     expect(guideText).toContain("write_budget");
     expect(guideText).toContain("/api/v1/tokens");
@@ -125,8 +126,8 @@ describe("Braidlog Contract Suite (48 checks)", () => {
     // it gets". The vooy QA round added write urls, superseded_by, fold=svg, error hints,
     // /auth/me scope fields, scoped-token guidance and source labels → ceiling 55.
     // The HTML fenced-block contract (sandbox="", exact CSP, stripped tags, DO/DON'T checklist)
-    // added six lines → ceiling 60.
-    expect(llmsText.split("\n").length).toBeLessThanOrEqual(60);
+    // added six lines → ceiling 60; the context-pack line (2026-12-25) → ceiling 61.
+    expect(llmsText.split("\n").length).toBeLessThanOrEqual(61);
     expect(llmsText).toContain("/api/v1/sync");
     expect(llmsText).toContain("/api/v1/push/settings");
     expect(llmsText).toContain("folder=위키&pinned=1");
@@ -382,6 +383,9 @@ describe("Braidlog Contract Suite (48 checks)", () => {
       patch_note: { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: false },
       organize_note: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
       toggle_todo: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
+      // 2026-12-25 backlogs: the one-call context pack (read) and the doing/done work marker.
+      context_pack: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+      set_work_status: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
     };
     expect(list.result.tools.map((t) => t.name).sort()).toEqual(Object.keys(expected).sort());
     for (const tool of list.result.tools) {
@@ -1370,6 +1374,8 @@ describe("Braidlog Contract Suite (48 checks)", () => {
     const en = createTranslator("en");
     expect(en("note.editConflict")).toContain("Reload");
     for (const locale of ["ko", "ja", "zh", "es"] as const) {
+      // ja/zh/es are lazy chunks now: fetch the table first, exactly as the app does on locale switch.
+      await loadLocale(locale);
       const message = createTranslator(locale)("note.editConflict");
       expect(message.length).toBeGreaterThan(10);
       expect(message).not.toBe(en("note.editConflict"));

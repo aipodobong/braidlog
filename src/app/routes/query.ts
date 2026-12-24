@@ -7,6 +7,7 @@ import { MAX_TAG_LEN } from "../constants.js";
 import { respondJsonWithEtag, respondTextWithEtag, shapeRows } from "../http/respond.js";
 import { classifyActor, normalizeFolder, normalizeTags } from "../../lib/note-utils.js";
 import { buildSearchSnippet } from "../../lib/note-snippet.js";
+import { workFilterClause, workFromRow, type WorkColumns } from "../../lib/note-work.js";
 import { idPrefixBounds } from "../../lib/note-id.js";
 import { reciprocalRankFusion } from "../../lib/search.js";
 import type { AppContext } from "../context.js";
@@ -31,6 +32,8 @@ export interface QueryInput {
   format?: string | null;
   /** `snippet=1`: add `snippet`, `matched_block_id` and `match_count` to each search hit. */
   snippet?: string | number | boolean | null;
+  /** `work=doing|done|any`: filter by the per-note agent work marker (0017). */
+  work?: string | null;
 }
 
 export type QueryOutcome =
@@ -129,6 +132,13 @@ export async function executeNoteQuery(ctx: AppContext, input: QueryInput): Prom
     filters.push("EXISTS (SELECT 1 FROM json_each(m.tags_json) WHERE json_each.value = ?)");
     filterParams.push(tagList[0]);
   }
+  // Per-note agent work marker filter (0017): `work=doing` excludes expired claims.
+  const workFilter = workFilterClause(input.work, new Date().toISOString());
+  if (workFilter && "error" in workFilter) return { ok: false, status: 400, error: workFilter.error };
+  if (workFilter) {
+    filters.push(workFilter.sql);
+    filterParams.push(...workFilter.params);
+  }
   const scopeWhere = filters.join(" AND ");
 
   // Sorting: a whitelist, never a column name from the query string.
@@ -168,6 +178,8 @@ export async function executeNoteQuery(ctx: AppContext, input: QueryInput): Prom
   const withActorKind = (row: Record<string, unknown>): Record<string, unknown> => ({
     ...row,
     actor_kind: classifyActor(row.last_actor, humanActorsForRequest),
+    // The work marker as one object (null on a note nobody claimed); the raw columns stay too.
+    work: workFromRow(row as WorkColumns),
   });
   const toToon = (mode: string, total: number, echoOffset: number, rows: Array<Record<string, unknown>>) => {
     const header = `OK|mode=${mode}|total=${total}|limit=${limit}|offset=${echoOffset}${wantsSnippet ? "|snippet=1" : ""}`;
@@ -186,12 +198,12 @@ export async function executeNoteQuery(ctx: AppContext, input: QueryInput): Prom
     const useKeyset = Boolean(listKeyset) && keysetEligible;
     const echoOffset = useKeyset ? 0 : pageOffset;
     const listSql = useKeyset
-      ? `SELECT m.id, m.title, m.summary_l0, m.tags_json, m.version, m.last_actor, m.updated_at, m.folder, m.pinned, m.status, m.superseded_by
+      ? `SELECT m.id, m.title, m.summary_l0, m.tags_json, m.version, m.last_actor, m.updated_at, m.folder, m.pinned, m.status, m.superseded_by, m.work_state, m.work_actor, m.work_until, m.work_at, m.work_note
            FROM memos m
           WHERE ${scopeWhere}
             AND (m.pinned < ? OR (m.pinned = ? AND (m.updated_at < ? OR (m.updated_at = ? AND m.id < ?))))
           ${orderBy} LIMIT ?`
-      : `SELECT m.id, m.title, m.summary_l0, m.tags_json, m.version, m.last_actor, m.updated_at, m.folder, m.pinned, m.status, m.superseded_by
+      : `SELECT m.id, m.title, m.summary_l0, m.tags_json, m.version, m.last_actor, m.updated_at, m.folder, m.pinned, m.status, m.superseded_by, m.work_state, m.work_actor, m.work_until, m.work_at, m.work_note
            FROM memos m
           WHERE ${scopeWhere}
           ${orderBy} LIMIT ? OFFSET ?`;
@@ -265,7 +277,7 @@ export async function executeNoteQuery(ctx: AppContext, input: QueryInput): Prom
         params: [...filterParams, idPrefix.lo, idPrefix.hi, idPrefix.pattern],
       },
       {
-        sql: `SELECT m.id, m.title, m.summary_l0, m.tags_json, m.version, m.last_actor, m.updated_at, m.folder, m.pinned, m.status, m.superseded_by
+        sql: `SELECT m.id, m.title, m.summary_l0, m.tags_json, m.version, m.last_actor, m.updated_at, m.folder, m.pinned, m.status, m.superseded_by, m.work_state, m.work_actor, m.work_until, m.work_at, m.work_note
                 FROM memos m
                WHERE ${scopeWhere} AND m.id >= ? AND m.id < ? AND m.id LIKE ? ESCAPE '\\'
                ${orderBy} LIMIT ? OFFSET ?`,
@@ -298,7 +310,7 @@ export async function executeNoteQuery(ctx: AppContext, input: QueryInput): Prom
     if (pageIds.length === 0) return false;
     const placeholders = pageIds.map(() => "?").join(",");
     const rows = await deps.storage.query<Record<string, unknown>>(
-      `SELECT m.id, m.title, m.summary_l0, m.tags_json, m.version, m.last_actor, m.updated_at, m.folder, m.pinned, m.status, m.superseded_by
+      `SELECT m.id, m.title, m.summary_l0, m.tags_json, m.version, m.last_actor, m.updated_at, m.folder, m.pinned, m.status, m.superseded_by, m.work_state, m.work_actor, m.work_until, m.work_at, m.work_note
          FROM memos m WHERE ${scopeWhere} AND m.id IN (${placeholders})`,
       [...filterParams, ...pageIds],
     );
@@ -338,7 +350,7 @@ export async function executeNoteQuery(ctx: AppContext, input: QueryInput): Prom
           params: [ftsExpr, ...filterParams, ],
         },
         {
-          sql: `SELECT m.id, m.title, m.summary_l0, m.tags_json, m.version, m.last_actor, m.updated_at, m.folder, m.pinned, m.status, m.superseded_by
+          sql: `SELECT m.id, m.title, m.summary_l0, m.tags_json, m.version, m.last_actor, m.updated_at, m.folder, m.pinned, m.status, m.superseded_by, m.work_state, m.work_actor, m.work_until, m.work_at, m.work_note
                 FROM memos_fts f
                 JOIN memos m ON m.id = f.memo_id
                 WHERE memos_fts MATCH ? AND ${scopeWhere}
@@ -370,7 +382,7 @@ export async function executeNoteQuery(ctx: AppContext, input: QueryInput): Prom
     const [cntRows, listRows] = (await deps.storage.batch([
       { sql: `SELECT COUNT(*) AS cnt FROM memos m WHERE ${scopeWhere} AND ${where}`, params: [...filterParams, ...params] },
       {
-        sql: `SELECT m.id, m.title, m.summary_l0, m.tags_json, m.version, m.last_actor, m.updated_at, m.folder, m.pinned, m.status, m.superseded_by
+        sql: `SELECT m.id, m.title, m.summary_l0, m.tags_json, m.version, m.last_actor, m.updated_at, m.folder, m.pinned, m.status, m.superseded_by, m.work_state, m.work_actor, m.work_until, m.work_at, m.work_note
               FROM memos m WHERE ${scopeWhere} AND ${where}
               ORDER BY m.pinned DESC,
                        (CASE WHEN lower(m.title) = lower(?) THEN 1 ELSE 0 END) DESC,
@@ -398,7 +410,7 @@ export async function executeNoteQuery(ctx: AppContext, input: QueryInput): Prom
       const ids = ranked.map((m) => m.id);
       const ph = ids.map(() => "?").join(",");
       const rows = await deps.storage.query<Record<string, unknown>>(
-        `SELECT m.id, m.title, m.summary_l0, m.tags_json, m.version, m.last_actor, m.updated_at, m.folder, m.pinned, m.status, m.superseded_by
+        `SELECT m.id, m.title, m.summary_l0, m.tags_json, m.version, m.last_actor, m.updated_at, m.folder, m.pinned, m.status, m.superseded_by, m.work_state, m.work_actor, m.work_until, m.work_at, m.work_note
            FROM memos m WHERE ${scopeWhere} AND m.id IN (${ph})`,
         [...filterParams, ...ids],
       );
@@ -427,7 +439,7 @@ export async function executeNoteQuery(ctx: AppContext, input: QueryInput): Prom
       const [countRows, rows] = (await deps.storage.batch([
         { sql: `SELECT COUNT(*) AS cnt FROM memos m WHERE ${scopeWhere} AND (${where})`, params: [...filterParams, ...params] },
         {
-          sql: `SELECT m.id, m.title, m.summary_l0, m.tags_json, m.version, m.last_actor, m.updated_at, m.folder, m.pinned, m.status, m.superseded_by
+          sql: `SELECT m.id, m.title, m.summary_l0, m.tags_json, m.version, m.last_actor, m.updated_at, m.folder, m.pinned, m.status, m.superseded_by, m.work_state, m.work_actor, m.work_until, m.work_at, m.work_note
                 FROM memos m WHERE ${scopeWhere} AND (${where})
                 ORDER BY m.pinned DESC, m.updated_at DESC LIMIT ? OFFSET ?`,
           params: [...filterParams, ...params, limit, pageOffset],
@@ -513,6 +525,7 @@ export function registerQueryRoute(app: App, prefix: ApiPrefix, ctx: AppContext)
         max_tokens: c.req.query("max_tokens"),
         format: c.req.query("format"),
         snippet: c.req.query("snippet"),
+        work: c.req.query("work"),
       });
       if (!outcome.ok) return c.text(errText(outcome.error, outcome.status).body, outcome.status);
       if (outcome.format === "toon") {

@@ -104,6 +104,12 @@ interface MemoRow {
   locked_at?: string | null;
   // Canonical pointer (migration 0016): the id of the note that supersedes this one, or NULL.
   superseded_by?: string | null;
+  // Per-note agent work marker (migration 0017): doing/done claim — state, actor, expiry, when, note.
+  work_state?: string | null;
+  work_actor?: string | null;
+  work_until?: string | null;
+  work_at?: string | null;
+  work_note?: string | null;
   // Public blog snapshot columns added after 0011 (Phase 4 · 9-B). Absent on a database that has
   // not run the additive path yet.
   draft_html?: string | null;

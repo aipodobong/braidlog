@@ -12,6 +12,7 @@ import { parseFieldsParam, projectFields } from "../../lib/search.js";
 import { blocksToMarkdown, classifyActor, diffBlocks, extractHeadingsL1, extractSummaryL0, extractTitle, foldLargeBlocks, markdownToBlocks, publicBlocks, replaceCodeBlockText, stripFrontmatter } from "../../lib/note-utils.js";
 import { applyDocumentEdge, blockWindow, extractSection, scanHeadings } from "../../lib/note-section.js";
 import { filterTodos, normalizeTodoFilter, parseTodos } from "../../lib/note-todos.js";
+import { workFromRow, workToonCell } from "../../lib/note-work.js";
 import { BLOCK_OPS, applyBlockOps, type BlockOp } from "../../lib/note-edit.js";
 import { checkNoteWrite, knownMentionActors, syncMentions, clearMentions, type GuardFailure } from "../notes/guardrails.js";
 import { createWriteTimer, logWriteTiming, nowMs, scheduleWriteTail } from "../notes/after-write.js";
@@ -123,8 +124,14 @@ export function registerNoteReadRoute(app: App, prefix: ApiPrefix, ctx: AppConte
     "fields",
   ]);
 
+  // The work marker (0017) changes what a page read returns without bumping `version`, so its
+  // state + actor + expiry enter the ETag as a short ASCII token (the actor id may be Hangul).
+  const workTag = (row: MemoRow) =>
+    row.work_state
+      ? `-W${weakEtagOf(`${row.work_state}|${row.work_actor ?? ""}|${row.work_until ?? ""}|${row.work_at ?? ""}|${row.work_note ?? ""}`).replace(/^W\/"/, "").replace(/"$/, "")}`
+      : "";
   const pageEtag = (row: MemoRow, representation: string, format: string) =>
-    `"v${row.version}-${row.updated_at}-${row.insight_updated_at ?? ""}${row.locked ? `-L${row.locked_at ?? ""}` : ""}-${representation}-${format}"`;
+    `"v${row.version}-${row.updated_at}-${row.insight_updated_at ?? ""}${row.locked ? `-L${row.locked_at ?? ""}` : ""}${workTag(row)}-${representation}-${format}"`;
 
   // HEAD /pages/:id — metadata only: ETag + X-Current-Version, no body (item #9).
   app.on("HEAD", `${prefix}/pages/:id`, async (c) => {
@@ -223,10 +230,13 @@ export function registerNoteReadRoute(app: App, prefix: ApiPrefix, ctx: AppConte
           .catch(() => null);
         supersededByTitle = canonical?.title ?? null;
       }
+      // Per-note agent work marker (0017): `work` is null on a note nobody claimed.
+      const work = workFromRow(row);
       const canonicalFields = {
         superseded_by: supersededBy,
         superseded_by_title: supersededByTitle,
         superseded_by_url: supersededBy ? noteWebUrl(supersededBy) : null,
+        work,
       };
       let tags: string[] = [];
       try {
@@ -461,7 +471,7 @@ export function registerNoteReadRoute(app: App, prefix: ApiPrefix, ctx: AppConte
         const actorKind = classifyActor(row.last_actor, await actorSet());
         if (format === "toon") {
           return toonText(
-            `OK|mode=page|view=meta|id=${row.id}|version=${row.version}|title=${cell(row.title)}|status=${row.status}|folder=${cell(row.folder ?? "")}|pinned=${row.pinned ? 1 : 0}|tags=${cell(tags.join(","))}|locked=${row.locked ? 1 : 0}|updated_at=${row.updated_at}|bytes=${contentBytes}|blocks=${counts.blocks}|todos_open=${counts.todos_open}|todos_done=${counts.todos_done}|superseded_by=${supersededBy ?? ""}${ignoredToon}`,
+            `OK|mode=page|view=meta|id=${row.id}|version=${row.version}|title=${cell(row.title)}|status=${row.status}|folder=${cell(row.folder ?? "")}|pinned=${row.pinned ? 1 : 0}|tags=${cell(tags.join(","))}|locked=${row.locked ? 1 : 0}|updated_at=${row.updated_at}|bytes=${contentBytes}|blocks=${counts.blocks}|todos_open=${counts.todos_open}|todos_done=${counts.todos_done}|superseded_by=${supersededBy ?? ""}|work=${workToonCell(work)}${ignoredToon}`,
           );
         }
         const metaBody: Record<string, unknown> = {
@@ -498,7 +508,7 @@ export function registerNoteReadRoute(app: App, prefix: ApiPrefix, ctx: AppConte
         ? foldLargeBlocks(row.content, { svg: foldSvg, code: foldCode })
         : { content: row.content, folded: [] as Array<{ lang: string; bytes: number; placeholder: string }> };
       if (format === "toon") {
-        const header = `OK|mode=page|view=full|id=${row.id}|version=${row.version}|status=${row.status}|folder=${cell(row.folder ?? "")}|pinned=${row.pinned ? 1 : 0}|tags=${cell(tags.join(","))}|title=${cell(row.title)}${include === "none" ? `|bytes=${contentBytes}` : ""}${ignoredToon}`;
+        const header = `OK|mode=page|view=full|id=${row.id}|version=${row.version}|status=${row.status}|folder=${cell(row.folder ?? "")}|pinned=${row.pinned ? 1 : 0}|tags=${cell(tags.join(","))}|title=${cell(row.title)}|work=${workToonCell(work)}${include === "none" ? `|bytes=${contentBytes}` : ""}${ignoredToon}`;
         return toonText(include === "none" ? header : `${header}\n${foldResult.content}`);
       }
 

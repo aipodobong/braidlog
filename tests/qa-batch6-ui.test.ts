@@ -50,7 +50,8 @@ describe("Batch 6 — diagrams render without leaving the page", () => {
   });
 
   it("names the diagram fallbacks in every locale", () => {
-    const i18n = read("../web/src/i18n.ts");
+    // en/ko live in i18n.ts; ja/zh/es are lazy locale chunks (2026-12-25 bundle diet).
+    const i18n = ["i18n.ts", "i18n.ja.ts", "i18n.zh.ts", "i18n.es.ts"].map((file) => read(`../web/src/${file}`)).join("\n");
     for (const key of ["diagram.svgError", "diagram.d2Error", "diagram.d2Loading", "note.editSaving", "note.editSaved"]) {
       const hits = i18n.split(`"${key}"`).length - 1;
       // en, ko, ja, zh, es — a missing translation falls back to English, but the key itself

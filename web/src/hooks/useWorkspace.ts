@@ -10,7 +10,7 @@
 
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { ClipboardEvent as ReactClipboardEvent, DragEvent as ReactDragEvent } from "react";
-import { createTranslator, type Locale } from "../i18n";
+import { createTranslator, isLocaleLoaded, loadLocale, type Locale } from "../i18n";
 import { insertBlockText, insertText, isImageOnlyMarkdown, type EditorKind } from "../lib/editor";
 import { wrapHtmlAsSandboxBlock } from "../lib/html-sandbox-core";
 import { compressImage, formatBytes } from "../lib/image-compress";
@@ -54,7 +54,7 @@ import { beginDraftGroup, endDraftGroup, getDraftText, setDraftText, type DraftW
 import { clearAvatarMap, loadAvatars } from "../lib/avatars";
 import { avatarActorList } from "../lib/avatar-actors";
 import { notePath, noteTargetFromLocation, noteTargetFromUrl, type NoteLinkTarget } from "../lib/note-link";
-import { headingsOf, previewSummary, readInviteToken, stripWikiMarks, tagsOf } from "../lib/note-utils";
+import { headingsOf, previewSummary, readInviteToken, stripWikiMarks } from "../lib/note-utils";
 import { useNoteCache } from "./useNoteCache";
 import { listCacheKey, useListCache } from "./useListCache";
 import {
@@ -101,6 +101,21 @@ function nextImageJobId(prefix: string): string {
 
 export function useWorkspace() {
   const [locale, setLocale] = useState<Locale>(() => (localStorage.getItem("sn2.locale") as Locale) || "ko");
+  // ja/zh/es live in lazy locale chunks (2026-12-25 bundle diet): fetch the table on first use and
+  // re-render once it lands. en/ko are already in the entry bundle, so the default never waits.
+  const [, setLocaleEpoch] = useState(0);
+  useEffect(() => {
+    if (isLocaleLoaded(locale)) return;
+    let alive = true;
+    void loadLocale(locale)
+      .then(() => {
+        if (alive) setLocaleEpoch((n) => n + 1);
+      })
+      .catch(() => {});
+    return () => {
+      alive = false;
+    };
+  }, [locale]);
   const t = createTranslator(locale);
 
   const [theme, setTheme] = useState<string>(() => localStorage.getItem("sn2.theme") || "midnight-indigo");
@@ -160,10 +175,17 @@ export function useWorkspace() {
 
   const [items, setItems] = useState<MemoSummary[]>(() => boot.feed?.items ?? []);
   const [allItems, setAllItems] = useState<MemoSummary[]>(() => boot.feed?.items ?? []);
-  const [workspaceTotal, setWorkspaceTotal] = useState<number | null>(() => boot.feed?.total ?? null);
+  // Sidebar count: not seeded from the boot snapshot — the cached number is yesterday's truth,
+  // and a count that starts wrong then corrects itself read as a defect (2026-12-23 gate). The
+  // note cards still paint from the snapshot; the sidebar's numbers wait for a fresh answer.
+  const [workspaceTotal, setWorkspaceTotal] = useState<number | null>(null);
   // A painted snapshot is not a loading list: the skeleton belongs to a reader with nothing to
   // show, and this one has their last page on screen from the first frame.
   const [listLoading, setListLoading] = useState(() => boot.feed === null);
+  // The view key (`JSON.stringify([q, scope, folder, actor, tag, sort])`) the last settled answer
+  // belongs to. A filter/search change makes it stale at once, so the toolbar chip can say
+  // "검색 중" instead of printing the previous view's total for a frame (gate P3: 75건 flicker).
+  const [listSettledKey, setListSettledKey] = useState<string | null>(null);
   const [listError, setListError] = useState<"auth" | "error" | null>(null);
   const [totalNotes, setTotalNotes] = useState(() => boot.feed?.total ?? 0);
   const [nextCursor, setNextCursor] = useState<string | null>(() => boot.feed?.nextCursor ?? null);
@@ -186,8 +208,10 @@ export function useWorkspace() {
   // The workspace's own totals (`/api/v1/summary`): notes, tags and actors in one batched read.
   // `summaryLoaded` is what the chrome checks before painting a count — a number that starts wrong
   // and corrects itself reads as a bug, so the first frames show a dash instead.
-  const [summary, setSummary] = useState<WorkspaceSummary | null>(() => boot.summary);
-  const [summaryLoaded, setSummaryLoaded] = useState(() => boot.summary !== null);
+  const [summary, setSummary] = useState<WorkspaceSummary | null>(null);
+  // False until a fresh `/summary` (or a 304 confirming the cached copy) answers: the chrome shows
+  // a dash, never a cached number that may be a day old.
+  const [summaryLoaded, setSummaryLoaded] = useState(false);
   // Organisation: folder tree, pinned/archived/activity views, actor filter.
   const [scope, setScope] = useState<ViewScope>("all");
   const [folders, setFolders] = useState<FolderRow[]>([]);
@@ -236,7 +260,10 @@ export function useWorkspace() {
   const setDraft = (next: string | ((prev: string) => string), mode: DraftWriteMode = "record") => setDraftText("draft", next, mode);
   const [submitting, setSubmitting] = useState(false);
   const [demoMode, setDemoMode] = useState(false);
-  const [blobEnabled, setBlobEnabled] = useState(false);
+  // Optimistic until `/health` answers: the attach button used to sit disabled for the first
+  // frames of every load (2026-12-23 gate P3). If the deployment has no blob store the health
+  // answer flips it off; a click before that simply gets the server's ERR|blob_not_configured.
+  const [blobEnabled, setBlobEnabled] = useState(true);
 
   // Mobile drawer swipe state (zero flash on close)
   const [drawerOpen, setDrawerOpen] = useState(false);
@@ -739,8 +766,11 @@ export function useWorkspace() {
       setListError(null);
       setListLoading(false);
       listShownKeyRef.current = viewKey;
+      setListSettledKey(viewKey);
     } else {
       setListLoading(true);
+      // The previous view's settled key is not this view: the chip must not print its total.
+      setListSettledKey((prev) => (prev === viewKey ? prev : null));
     }
     // Held outside `try` so the catch can tell a cancel from a failure.
     let controller: AbortController | null = null;
@@ -777,6 +807,7 @@ export function useWorkspace() {
         // asked and the sidebar sat empty (the live "폴더 없음" report).
         setListError(null);
         listShownKeyRef.current = viewKey;
+        setListSettledKey(viewKey);
         if (!q.trim()) {
           void loadFolders();
           void loadTags({ scope: wantedScope, folder: wantedFolder, actor: wantedActor });
@@ -823,6 +854,7 @@ export function useWorkspace() {
       setNextCursor(nextCursor);
       setListError(null);
       listShownKeyRef.current = viewKey;
+      setListSettledKey(viewKey);
       // `allItems` feeds the sidebar's tag/actor counts and must stay the whole workspace: a
       // filtered page (search, tag, folder, actor) no longer overwrites it, or clearing a filter
       // would leave the chrome describing the filtered set. The archive and pinned scopes are
@@ -902,16 +934,19 @@ export function useWorkspace() {
 
   const loadFolders = async () => {
     const key = listCacheKey({ surface: "folders" });
+    // 2026-12-25: the cached snapshot is not painted before the answer — its counts are the last
+    // visit's numbers (the sidebar 117→153 flicker in the 2026-12-23 gate). It is kept for
+    // If-None-Match and painted only when the server confirms it with a 304.
     const snapshot = listCache.peek<FolderListBody>(key);
-    if (snapshot) {
-      setFolders(snapshot.body.items ?? []);
-      setFolderPaths(snapshot.body.paths ?? []);
-    }
     const headers: Record<string, string> = authHeaders();
     if (snapshot?.etag) headers["If-None-Match"] = snapshot.etag;
     try {
       const res = await fetch("/api/v1/folders", { headers });
       if (res.status === 304) {
+        if (snapshot) {
+          setFolders(snapshot.body.items ?? []);
+          setFolderPaths(snapshot.body.paths ?? []);
+        }
         setFoldersLoaded(true);
         return;
       }
@@ -957,10 +992,9 @@ export function useWorkspace() {
       actor: wantedActor,
       pinned: wantedPinned ? 1 : null,
     });
+    // 2026-12-25: no pre-answer paint of the cached tag counts (stale numbers flicker); the
+    // snapshot is only the If-None-Match validator and the 304 body.
     const snapshot = listCache.peek<TagListBody>(key);
-    if (snapshot && tagsReqId === tagsReqRef.current) {
-      setGlobalTags((snapshot.body.items ?? []).filter((row) => row && typeof row.tag === "string"));
-    }
     const headers: Record<string, string> = authHeaders();
     if (snapshot?.etag) headers["If-None-Match"] = snapshot.etag;
     const params = new URLSearchParams({ status: wantedStatus });
@@ -969,7 +1003,13 @@ export function useWorkspace() {
     if (wantedPinned) params.set("pinned", "1");
     try {
       const res = await fetch(`/api/v1/tags?${params.toString()}`, { headers });
-      if (res.status === 304) return;
+      if (res.status === 304) {
+        if (snapshot && tagsReqId === tagsReqRef.current) {
+          setGlobalTags((snapshot.body.items ?? []).filter((row) => row && typeof row.tag === "string"));
+          setTagsLoaded(true);
+        }
+        return;
+      }
       if (res.status === 401) {
         noteUnauthorized(res);
         return;
@@ -997,17 +1037,23 @@ export function useWorkspace() {
   const loadSummary = async () => {
     if (!token) return;
     const key = summaryCacheKey();
-    // Batch 8-D: the totals this reader last saw paint the sidebar at 0 ms; the read below
-    // revalidates them. The boot already painted them for the first frame — this catches the
-    // calls that follow a write without one.
+    // 2026-12-25: the cached totals are no longer painted before the answer. Under the boot
+    // snapshot the sidebar showed yesterday's numbers (notes 99→75, people 2→1, trash 117→153)
+    // and then jumped — the 2026-12-23 gate's P2. The snapshot is kept for If-None-Match only:
+    // a 304 (nothing moved) paints it as the confirmed answer; a 200 paints the fresh one.
     const snapshot = listCache.peek<unknown>(key);
     const cached = snapshot ? normalizeSummary(snapshot.body) : null;
-    if (cached) {
-      setSummary(cached);
-      setSummaryLoaded(true);
-    }
+    const headers: Record<string, string> = authHeaders();
+    if (snapshot?.etag) headers["If-None-Match"] = snapshot.etag;
     try {
-      const res = await fetch("/api/v1/summary", { headers: authHeaders() });
+      const res = await fetch("/api/v1/summary", { headers });
+      if (res.status === 304) {
+        if (cached) {
+          setSummary(cached);
+          setSummaryLoaded(true);
+        }
+        return;
+      }
       if (res.status === 401) {
         noteUnauthorized(res);
         return;
@@ -1764,6 +1810,31 @@ export function useWorkspace() {
     void loadSummary();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [token]);
+
+  // 2026-12-18 root cause / 2026-12-25 patch: a phone that sat in the background (or came back
+  // from the bfcache) kept the list and the chrome it opened hours ago until a manual reload.
+  // Returning to the page revalidates the current view — the list carries its snapshot ETag, so
+  // "nothing moved" costs a 304 — and refreshes the workspace totals. Throttled to once per 15 s
+  // and only while the document is visible (a hidden tab does no work).
+  const lastResumeRefreshRef = useRef(0);
+  useEffect(() => {
+    if (!token || publicShareRoute) return;
+    const onResume = () => {
+      if (document.visibilityState !== "visible") return;
+      const now = Date.now();
+      if (now - lastResumeRefreshRef.current < 15_000) return;
+      lastResumeRefreshRef.current = now;
+      void loadList();
+      void loadSummary();
+    };
+    document.addEventListener("visibilitychange", onResume);
+    window.addEventListener("pageshow", onResume);
+    return () => {
+      document.removeEventListener("visibilitychange", onResume);
+      window.removeEventListener("pageshow", onResume);
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [token, publicShareRoute, scope, folderFilter, actorFilter, tagFilter, sortOrder]);
 
   // Motion. Each appearance animates once; the end state is committed so nothing snaps or
   // flickers when the animation is torn down. What plays is the reader's setting (`motion.ts`):
@@ -3565,14 +3636,10 @@ export function useWorkspace() {
     if (counts.size === 0 && unfiltered && summaryLoaded && summary) {
       for (const row of summary.tags) counts.set(row.tag, row.count);
     }
-    // The loaded page only fills in before the first answer (offline, first paint) — and never
-    // under a narrowing filter, where a tag outside that scope would be promised notes its own
-    // list cannot show (the archive, a folder or an actor filter).
-    if (counts.size === 0 && unfiltered && !summaryLoaded) {
-      for (const item of statsSource) {
-        for (const tag of tagsOf(item)) counts.set(tag, (counts.get(tag) ?? 0) + 1);
-      }
-    }
+    // 2026-12-25: the first-40 local derivation was removed. Under the boot snapshot it painted
+    // the cached page's tag count (125) for a frame and then jumped to the workspace's (139) —
+    // the 2026-12-23 gate's "태그 125→139". Until /tags or /summary answers, the sidebar shows a
+    // dash instead of a number the loaded page cannot prove.
     return [...counts.entries()].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0])).map(([tag]) => tag);
   }, [statsSource, globalTags, summary, summaryLoaded, scope, folderFilter, actorFilter, tagFilter]);
 
@@ -3644,7 +3711,10 @@ export function useWorkspace() {
 
   // What the shell reads: the screen's state, its handlers, and the derived values it draws.
   const readOnly = demoMode || myRole === "read";
-  return { locale, setLocale, t, theme, setTheme, motion, setMotion, themeMenuOpen, setThemeMenuOpen, accountMenuOpen,
+  // Same tuple `loadList` settles under: a search/filter change is pending until its own answer lands.
+  const currentViewKey = JSON.stringify([search.trim(), scope, folderFilter, actorFilter, tagFilter, sortOrder]);
+  const listPending = listSettledKey !== currentViewKey;
+  return { listPending, locale, setLocale, t, theme, setTheme, motion, setMotion, themeMenuOpen, setThemeMenuOpen, accountMenuOpen,
     setAccountMenuOpen, accountSub, setAccountSub, token, pwOpen, setPwOpen, pwCurrent, setPwCurrent, pwNext,
     setPwNext, pwConfirm, setPwConfirm, pwBusy, pwMsg, setPwMsg, dragMemoId, setDragMemoId, dropFolder,
     setDropFolder, dropTrash, setDropTrash, shareOpen, setShareOpen, shareBusy, shareInfo, commentAttachBusy,

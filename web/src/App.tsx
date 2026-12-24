@@ -21,8 +21,8 @@ import { ErrorBoundary } from "./components/ErrorBoundary";
 import { Sidebar } from "./components/Sidebar";
 import { ActivityFeed, NoteFeed } from "./components/NoteFeed";
 import { FabMenu } from "./components/FabMenu";
-import { VoiceMemoModal } from "./components/VoiceMemoModal";
-import { SpeechMemoModal } from "./components/SpeechMemoModal";
+// The two voice-memo modals are opened only from the FAB — lazy chunks, not the first paint
+// (2026-12-25 bundle diet: -32 KB source of eager modal code off the entry).
 import { useWorkspace } from "./hooks/useWorkspace";
 import { useSidebarWidth, SIDEBAR_MIN, SIDEBAR_MAX } from "./hooks/useSidebarWidth";
 import { setDraftText } from "./lib/draft-store";
@@ -35,6 +35,13 @@ import { THEMES } from "./types";
 // downloads it (C1). The 390px viewer-test page rides on the same chunk.
 const DocViewerDialog = lazy(() => import("./lib/doc-viewer"));
 const ViewerTest = lazy(() => import("./lib/viewer-test"));
+
+const SpeechMemoModal = lazy(() =>
+  import("./components/SpeechMemoModal").then((m) => ({ default: m.SpeechMemoModal })),
+);
+const VoiceMemoModal = lazy(() =>
+  import("./components/VoiceMemoModal").then((m) => ({ default: m.VoiceMemoModal })),
+);
 
 // Secondary screens and modals stay out of the entry chunk; idle/interaction warming loads them.
 const Modals = lazy(() => import("./components/Modals").then((m) => ({ default: m.Modals })));
@@ -167,7 +174,7 @@ export function App() {
     copyText, loadTokens, openInvite, createInvite, shareInvite, changeTokenRole, revokeToken, openTrash,
     restoreTrashed, purgeTrashed, openHistory, restoreVersion, postComment, updateComment, deleteComment, runToolbarAction, pickEditorFile,
     handleEditorFile, historyPreview, headings, allTags, tagCounts, agentCount, humanCount, visibleItems, actorOptions,
-    summary, summaryLoaded, tagsLoaded,
+    summary, summaryLoaded, tagsLoaded, listPending,
     commentImages, setCommentImages } = useWorkspace();
 
   // --- Back-button layers ---------------------------------------------------------------------
@@ -741,6 +748,7 @@ export function App() {
                 setSearchText={setSearchText}
                 search={search}
                 typingSearch={searchOpen && searchText.trim() !== search}
+                listPending={listPending}
                 scrollRef={mainRef}
                 applySearch={applySearch}
                 clearSearch={clearSearch}
@@ -1170,18 +1178,20 @@ export function App() {
         onQuickSearch={fabQuickSearch}
       />
 
-      {voiceMode === "speech" && (
-        <SpeechMemoModal
-          t={t}
-          onClose={() => setVoiceMode(null)}
-          onSave={handleSpeechSave}
-          onTextFallback={handleVoiceTextFallback}
-          onSwitchAudio={audioRecordingSupported() ? () => setVoiceMode("audio") : undefined}
-        />
-      )}
-      {voiceMode === "audio" && (
-        <VoiceMemoModal t={t} token={token} onClose={() => setVoiceMode(null)} onSave={handleVoiceSave} />
-      )}
+      <Suspense fallback={null}>
+        {voiceMode === "speech" && (
+          <SpeechMemoModal
+            t={t}
+            onClose={() => setVoiceMode(null)}
+            onSave={handleSpeechSave}
+            onTextFallback={handleVoiceTextFallback}
+            onSwitchAudio={audioRecordingSupported() ? () => setVoiceMode("audio") : undefined}
+          />
+        )}
+        {voiceMode === "audio" && (
+          <VoiceMemoModal t={t} token={token} onClose={() => setVoiceMode(null)} onSave={handleVoiceSave} />
+        )}
+      </Suspense>
     </div>
   );
 }

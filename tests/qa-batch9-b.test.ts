@@ -672,7 +672,7 @@ describe("9-B · MCP collaboration tools", () => {
   const rpc = (method: string, params?: unknown, id: number | string = 1) =>
     JSON.stringify({ jsonrpc: "2.0", id, method, ...(params ? { params } : {}) });
 
-  it("lists six tools, each with annotations", async () => {
+  it("lists the tools, each with annotations", async () => {
     const { app } = setup();
     const res = await app.request("/api/v1/mcp", {
       method: "POST",
@@ -685,6 +685,7 @@ describe("9-B · MCP collaboration tools", () => {
       "ack_inbox",
       "add_comment",
       "append_note",
+      "context_pack",
       "get_inbox",
       "get_summary",
       "ingest_note",
@@ -693,6 +694,7 @@ describe("9-B · MCP collaboration tools", () => {
       "patch_note",
       "query_notes",
       "read_note",
+      "set_work_status",
       "toggle_todo",
       "update_note",
     ]);

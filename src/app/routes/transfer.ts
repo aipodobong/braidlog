@@ -633,13 +633,23 @@ export function folderScopeClause(
   return { sql: ` AND (${parts.join(" OR ")})`, params };
 }
 
-/** Attachment keys a note body points at (`/api/v1/files/<key>` or `/api/files/<key>`). */
+/**
+ * Attachment keys a note body points at (`/api/v1/files/<key>` or `/api/files/<key>`).
+ *
+ * A prose mention shortened with an ellipsis (`/api/v1/files/b7a48bf6-…` in the roadmap note's
+ * test log) or a key that ends in a separator is not a stored key: the restore drill counted it
+ * as one missing attachment for months (13 referenced, 1 missing — the 1 was this placeholder).
+ */
 export function attachmentKeysIn(markdown: string): string[] {
   const keys = new Set<string>();
   const pattern = /\/api(?:\/v1)?\/files\/([A-Za-z0-9._-]+)/g;
   let match: RegExpExecArray | null;
   while ((match = pattern.exec(markdown)) !== null) {
-    if (match[1]) keys.add(match[1]);
+    const key = match[1] ?? "";
+    if (!key || /[-.]$/.test(key)) continue;
+    const after = markdown.slice(match.index + match[0].length, match.index + match[0].length + 4);
+    if (after.startsWith("…") || after.startsWith("...")) continue;
+    keys.add(key);
   }
   return [...keys];
 }

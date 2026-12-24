@@ -208,11 +208,17 @@ export const COMMENT_COLUMNS: Array<{ table: string; column: string; ddl: string
 ];
 
 /**
- * Column added for the canonical pointer (`migrations/0016_note_superseded.sql`):
- * `memos.superseded_by` — the id of the note that supersedes this snapshot, or NULL.
+ * Columns added on notes after 0012: `memos.superseded_by` (migration `0016`, canonical pointer)
+ * and the per-note agent work marker (migration `0017`: work_state / work_actor / work_until /
+ * work_at / work_note). All NULL on an existing row.
  */
 export const NOTE_COLUMNS: Array<{ table: string; column: string; ddl: string }> = [
   { table: "memos", column: "superseded_by", ddl: "ALTER TABLE memos ADD COLUMN superseded_by TEXT NULL" },
+  { table: "memos", column: "work_state", ddl: "ALTER TABLE memos ADD COLUMN work_state TEXT NULL" },
+  { table: "memos", column: "work_actor", ddl: "ALTER TABLE memos ADD COLUMN work_actor TEXT NULL" },
+  { table: "memos", column: "work_until", ddl: "ALTER TABLE memos ADD COLUMN work_until TEXT NULL" },
+  { table: "memos", column: "work_at", ddl: "ALTER TABLE memos ADD COLUMN work_at TEXT NULL" },
+  { table: "memos", column: "work_note", ddl: "ALTER TABLE memos ADD COLUMN work_note TEXT NULL" },
 ];
 
 /**
@@ -254,9 +260,9 @@ export function ensureCollabSchema(db: DatabaseSync): void {
     if (!memoColumns.includes("insight_updated_at")) {
       db.exec("ALTER TABLE memos ADD COLUMN insight_updated_at TEXT");
     }
-    // 0016: the canonical pointer (`superseded_by`), NULL for every existing row.
-    if (!memoColumns.includes("superseded_by")) {
-      db.exec(NOTE_COLUMNS[0].ddl);
+    // 0016–0017: the canonical pointer (`superseded_by`) and the work marker columns.
+    for (const row of NOTE_COLUMNS) {
+      if (!memoColumns.includes(row.column)) db.exec(row.ddl);
     }
   }
 
@@ -294,6 +300,8 @@ export function ensureCollabSchema(db: DatabaseSync): void {
       "CREATE INDEX IF NOT EXISTS idx_stats_created ON agent_api_stats(created_at)",
       // 0012 (the index the SSE cursor poll reads by `updated_at` alone).
       "CREATE INDEX IF NOT EXISTS idx_memos_updated ON memos(updated_at, id)",
+      // 0017 (the `?work=doing` filter).
+      "CREATE INDEX IF NOT EXISTS idx_memos_work_state ON memos(work_state, work_until)",
       // 0011 (graph read indexes).
       "CREATE INDEX IF NOT EXISTS idx_edges_live_created ON edges(created_at DESC, id) WHERE valid_until IS NULL AND superseded_by IS NULL",
       "CREATE INDEX IF NOT EXISTS idx_edges_valid_window ON edges(valid_from, valid_until)",

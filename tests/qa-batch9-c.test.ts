@@ -177,7 +177,8 @@ describe("9-C · the two surfaces Phase 3 and 4 added", () => {
     expect(sidebar).toContain('t("folder.keepParent").replace("{parent}", parentLabel)');
     expect(sidebar).toContain('t("folder.keepRoot")');
 
-    const i18n = readFileSync("web/src/i18n.ts", "utf8");
+    // en/ko live in i18n.ts; ja/zh/es are lazy locale chunks (2026-12-25 bundle diet).
+    const i18n = ["i18n.ts", "i18n.ja.ts", "i18n.zh.ts", "i18n.es.ts"].map((file) => readFileSync(`web/src/${file}`, "utf8")).join("\n");
     for (const key of ['"folder.deleteOnly"', '"folder.keepParent"', '"folder.keepRoot"', '"folder.deleteConfirm"']) {
       expect(i18n.match(new RegExp(key, "g"))?.length, key).toBe(5);
     }
@@ -186,7 +187,7 @@ describe("9-C · the two surfaces Phase 3 and 4 added", () => {
   });
 
   it("the notification copy exists in every locale the app ships", () => {
-    const i18n = readFileSync("web/src/i18n.ts", "utf8");
+    const i18n = ["i18n.ts", "i18n.ja.ts", "i18n.zh.ts", "i18n.es.ts"].map((file) => readFileSync(`web/src/${file}`, "utf8")).join("\n");
     expect(i18n.match(/"notify\.title"/g)?.length).toBe(5);
     expect(i18n.match(/"budget\.blocked"/g)?.length).toBe(5);
   });

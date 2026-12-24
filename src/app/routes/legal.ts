@@ -49,7 +49,9 @@ function renderLegalHtml(kind: "terms" | "privacy", lang: "ko" | "en", baseUrl: 
         <h2>3. Third-Party Sharing & Tracking</h2>
         <p>Braidlog does not sell personal data or embed third-party behavioral ad trackers by default. Security headers include <code>Referrer-Policy: no-referrer</code>.</p>
         <h2>4. Export & Deletion</h2>
-        <p>You can export all workspace notes as a ZIP archive at any time and soft-delete or permanently purge items from the Trash.</p>`
+        <p>You can export all workspace notes as a ZIP archive at any time and soft-delete or permanently purge items from the Trash.</p>
+        <h2>5. Retention</h2>
+        <p>Notes, comments and attachments are kept until you delete them. A note moved to the Trash is not removed automatically — it stays restorable until you permanently purge it (attachments no note references are removed with it). Published posts and share links remain public until you unpublish them or revoke the link. API telemetry (per-agent calls and bytes) and daily write-budget rows are kept on the server for cost and abuse prevention and contain no personal data.</p>`
         : `
         <h1>개인정보 처리방침</h1>
         <p class="meta">시행일: 2026-12-16 · Braidlog</p>
@@ -60,7 +62,9 @@ function renderLegalHtml(kind: "terms" | "privacy", lang: "ko" | "en", baseUrl: 
         <h2>3. 제3자 제공 및 추적 제한</h2>
         <p>Braidlog는 개인정보를 외부에 판매하지 않으며, 기본 설정에서 제3자 행동 추적 광고 스크립트를 포함하지 않습니다(<code>Referrer-Policy: no-referrer</code> 적용).</p>
         <h2>4. 열람·내보내기 및 파기</h2>
-        <p>사용자는 언제든 전체 데이터를 ZIP 파일로 내보내거나 휴지통에서 완전 삭제할 수 있습니다.</p>`;
+        <p>사용자는 언제든 전체 데이터를 ZIP 파일로 내보내거나 휴지통에서 완전 삭제할 수 있습니다.</p>
+        <h2>5. 보관 기간</h2>
+        <p>메모·댓글·첨부파일은 사용자가 삭제할 때까지 보관됩니다. 휴지통으로 옮긴 메모는 복원을 위해 자동으로 지워지지 않으며, 사용자가 완전 삭제한 때(또는 관리자가 파기한 때) 즉시 제거되고 어디에도 참조되지 않는 첨부파일도 함께 지워집니다. 공개 글과 공유 링크는 발행 취소·링크 회수 시까지 공개됩니다. API 호출 통계(에이전트별 호출·바이트)와 일일 쓰기 예산 기록은 비용·남용 방지를 위해 서버에 계속 보관되며 개인정보를 포함하지 않습니다.</p>`;
 
   return `<!DOCTYPE html>
 <html lang="${lang}">

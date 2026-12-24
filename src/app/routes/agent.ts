@@ -7,7 +7,9 @@ import { etagMatches, respondJsonWithEtag, respondTextWithEtag, weakEtagOf } fro
 import { intParamClamped, isoSinceParam } from "../../lib/params.js";
 import { parseFieldsParam } from "../../lib/search.js";
 import { buildLocalInsight, diffBlocks, extractHeadingsL1, extractSummaryL0, extractTags, extractTitle, markdownToBlocks, normalizeFolder, normalizeTags, publicBlocks, sha256Hex, stripFrontmatter } from "../../lib/note-utils.js";
-import { carriesScope, checkNoteWrite, checkTokenWrite, knownMentionActors, syncMentions, unknownMentionWarnings } from "../notes/guardrails.js";
+import { carriesScope, checkNoteScope, checkNoteWrite, checkTokenWrite, knownMentionActors, syncMentions, unknownMentionWarnings } from "../notes/guardrails.js";
+import { parseWorkInput, workFromRow, type WorkColumns } from "../../lib/note-work.js";
+import { readContextPack } from "../notes/context-pack.js";
 import { mergeTags, parseExplicitTags, parseMemoMeta, tagsTooLong } from "../notes/meta.js";
 import { commitNoteContent, parseEditReason } from "../notes/commit.js";
 import { createWriteTimer } from "../notes/after-write.js";
@@ -76,6 +78,7 @@ const MCP_TOOLS = [
         max_tokens: { type: "integer", minimum: 1, maximum: 200000 },
         format: { type: "string", enum: ["json", "toon"] },
         snippet: { type: "boolean", description: "add snippet, matched_block_id and match_count to each hit" },
+        work: { type: "string", enum: ["doing", "done", "any"], description: "filter by the per-note agent work marker (doing excludes expired claims)" },
       },
       required: ["q"],
     },
@@ -257,6 +260,37 @@ const MCP_TOOLS = [
       required: ["id", "block_id", "expected_version"],
     },
     annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
+  },
+  {
+    name: "context_pack",
+    description:
+      "One-call memory restore: the latest decisions and open items of the pinned notes (or notes tagged `tags`, e.g. [\"anchor\"]) folded into one Markdown pack <= max_chars (default 1500). Deterministic, 0 LLM tokens; returns { pack, notes[], selection, chars, truncated }",
+    inputSchema: {
+      type: "object",
+      properties: {
+        tags: { type: "array", items: { type: "string" }, description: "select notes carrying any of these tags" },
+        pinned: { type: "boolean", description: "include pinned notes (default true when no tag is given)" },
+        max_chars: { type: "integer", minimum: 200, maximum: 8000 },
+        limit: { type: "integer", minimum: 1, maximum: 50 },
+      },
+    },
+    annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+  },
+  {
+    name: "set_work_status",
+    description:
+      "Mark a note as being worked on (`doing`, optional until ISO + note) or finished (`done`), or clear it (`clear`). The marker carries your token-derived actor and never bumps the note version — claim before editing a shared note, mark done when finished so another agent does not start the same job",
+    inputSchema: {
+      type: "object",
+      properties: {
+        id: { type: "string" },
+        state: { type: "string", enum: ["doing", "done", "clear"] },
+        until: { type: ["string", "null"], description: "ISO instant for a `doing` claim (default now + 2 h; null = no expiry)" },
+        note: { type: "string", maxLength: 120 },
+      },
+      required: ["id", "state"],
+    },
+    annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
   },
 ] as const;
 
@@ -821,7 +855,8 @@ export function registerMcpRoute(app: App, prefix: ApiPrefix, ctx: AppContext): 
             const order = textArg("order");
             const fields = textArg("fields");
             const format = textArg("format");
-            if (![cursor, status, folder, actor, tag, sortBy, sort, order, fields, format].every((entry) => entry.ok)) {
+            const workArg = textArg("work");
+            if (![cursor, status, folder, actor, tag, sortBy, sort, order, fields, format, workArg].every((entry) => entry.ok)) {
               return rpcError(-32602, "Invalid params: query arguments must be strings", "invalid_payload");
             }
             let snippet: string | undefined;
@@ -858,6 +893,7 @@ export function registerMcpRoute(app: App, prefix: ApiPrefix, ctx: AppContext): 
               max_tokens: args.max_tokens === undefined ? undefined : String(args.max_tokens),
               format: (format as { value: string | undefined }).value,
               snippet,
+              work: (workArg as { value: string | undefined }).value,
             });
             if (!outcome.ok) return rpcError(-32602, `Invalid params: ${outcome.error}`, outcome.error);
             if (outcome.format === "toon") return rawTextResult(outcome.toon);
@@ -880,11 +916,12 @@ export function registerMcpRoute(app: App, prefix: ApiPrefix, ctx: AppContext): 
               headings_json: string;
               version: number;
               status: string;
-            }>(
-              "SELECT id, title, content, summary_l0, headings_json, version, status FROM memos WHERE id = ? AND status IN ('normal', 'archived')",
+            } & WorkColumns>(
+              "SELECT id, title, content, summary_l0, headings_json, version, status, work_state, work_actor, work_until, work_at, work_note FROM memos WHERE id = ? AND status IN ('normal', 'archived')",
               [resolved.id],
             );
             if (!row) return rpcError(-32004, "Note not found");
+            const rowWork = workFromRow(row);
             const view = typeof args.view === "string" ? args.view.trim().toLowerCase() : "full";
             if (view !== "summary" && view !== "outline" && view !== "full") {
               return rpcError(-32602, "Invalid params: view must be summary, outline or full", "invalid_view");
@@ -948,10 +985,10 @@ export function registerMcpRoute(app: App, prefix: ApiPrefix, ctx: AppContext): 
               });
             }
             if (view === "summary") {
-              return textResult({ id: row.id, title: row.title, summary_l0: row.summary_l0, version: row.version });
+              return textResult({ id: row.id, title: row.title, summary_l0: row.summary_l0, version: row.version, work: rowWork });
             }
             if (view === "outline") {
-              return textResult({ id: row.id, title: row.title, headings: outlineHeadings(row), version: row.version });
+              return textResult({ id: row.id, title: row.title, headings: outlineHeadings(row), version: row.version, work: rowWork });
             }
             if (typeof args.since_version === "number") {
               const sinceVersion = args.since_version;
@@ -991,7 +1028,7 @@ export function registerMcpRoute(app: App, prefix: ApiPrefix, ctx: AppContext): 
                 diff_fallback: "snapshot_not_found",
               });
             }
-            return textResult({ id: row.id, title: row.title, content: row.content, version: row.version, status: row.status });
+            return textResult({ id: row.id, title: row.title, content: row.content, version: row.version, status: row.status, work: rowWork });
           }
           if (name === "ingest_note") {
             const auth = c.get("auth");
@@ -1556,6 +1593,60 @@ export function registerMcpRoute(app: App, prefix: ApiPrefix, ctx: AppContext): 
               previous_done: toggled.previous_done,
               todo: toggled.todo,
             });
+          }
+          if (name === "context_pack") {
+            if (args.tags !== undefined) {
+              if (!Array.isArray(args.tags) || !args.tags.every((entry) => typeof entry === "string")) {
+                return rpcError(-32602, "Invalid params: tags must be an array of strings", "invalid_payload");
+              }
+              if (args.tags.length > 20) return rpcError(-32602, "Invalid params: at most 20 tags", "invalid_payload");
+            }
+            if (args.pinned !== undefined && typeof args.pinned !== "boolean") {
+              return rpcError(-32602, "Invalid params: pinned must be a boolean", "invalid_payload");
+            }
+            if (args.max_chars !== undefined && (typeof args.max_chars !== "number" || !Number.isInteger(args.max_chars))) {
+              return rpcError(-32602, "Invalid params: max_chars must be an integer", "invalid_payload");
+            }
+            if (args.limit !== undefined && (typeof args.limit !== "number" || !Number.isInteger(args.limit))) {
+              return rpcError(-32602, "Invalid params: limit must be an integer", "invalid_payload");
+            }
+            const outcome = await readContextPack(ctx, {
+              tags: args.tags as string[] | undefined,
+              pinned: args.pinned as boolean | undefined,
+              max_chars: args.max_chars as number | undefined,
+              limit: args.limit as number | undefined,
+            });
+            if (!outcome.ok) return rpcError(-32602, `Invalid params: ${outcome.error}`, outcome.error);
+            return textResult({ ok: true, generated_at: new Date().toISOString(), ...outcome.result });
+          }
+          if (name === "set_work_status") {
+            const auth = c.get("auth");
+            if (deps.readOnlyDemo) return rpcError(-32003, "Read-only demo: writes are disabled", "demo_read_only");
+            if (auth.role === "read") return rpcError(-32003, "Read-only token cannot set work status", "forbidden_read_only_token");
+            if (auth.commentOnly) return rpcError(-32003, "Comment-only token cannot set work status", "comment_only_token");
+            if (typeof args.id !== "string" || !args.id.trim()) return rpcError(-32602, "Invalid params: id must be a non-empty string", "invalid_id");
+            if (typeof args.state !== "string") return rpcError(-32602, "Invalid params: state must be doing, done or clear", "invalid_work_state");
+            const parsed = parseWorkInput({ state: args.state, until: args.until, note: args.note }, Date.now());
+            if (!parsed.ok) return rpcError(-32602, `Invalid params: ${parsed.hint}`, parsed.error);
+            const resolved = await resolveMemoId(deps.storage, args.id.trim());
+            const row = await deps.storage.first<MemoRow>("SELECT * FROM memos WHERE id = ? AND status != 'trashed'", [resolved.id]);
+            if (!row) return rpcError(-32004, "Note not found");
+            const scopeGuard = checkNoteScope(auth, row.folder ?? "");
+            if (scopeGuard) return rpcError(-32003, "Folder scope denied", "folder_scope_denied");
+            if (parsed.state === null) {
+              await deps.storage.execute(
+                "UPDATE memos SET work_state = NULL, work_actor = NULL, work_until = NULL, work_at = NULL, work_note = NULL WHERE id = ?",
+                [row.id],
+              );
+              return textResult({ ok: true, id: row.id, work: null, cleared: true, url: noteWebUrl(row.id) });
+            }
+            const now = new Date().toISOString();
+            await deps.storage.execute(
+              "UPDATE memos SET work_state = ?, work_actor = ?, work_until = ?, work_at = ?, work_note = ? WHERE id = ?",
+              [parsed.state, auth.agentId, parsed.until, now, parsed.note, row.id],
+            );
+            const work = workFromRow({ work_state: parsed.state, work_actor: auth.agentId, work_until: parsed.until, work_at: now, work_note: parsed.note });
+            return textResult({ ok: true, id: row.id, work, url: noteWebUrl(row.id), caller: auth.agentId });
           }
           if (name === "add_comment") {
             const auth = c.get("auth");

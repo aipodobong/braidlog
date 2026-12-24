@@ -24,7 +24,7 @@ import { Avatar } from "./Avatar";
 import { MarkdownWarnings } from "./MarkdownWarnings";
 import { setDraftText, useDraftText } from "../lib/draft-store";
 import { useEditorHistoryKeys } from "../lib/use-editor-history";
-import { formatStamp } from "../lib/note-utils";
+import { formatStamp, localeTag } from "../lib/note-utils";
 import { markdownToHtml } from "../lib/html-sandbox-core";
 import { lineDiff } from "../lib/diff";
 import type { EditorKind } from "../lib/editor";
@@ -620,6 +620,26 @@ export function NoteDetail({
                       >
                         <Folder className="size-3" /> {detail.folder}
                       </button>
+                    ) : null}
+                    {detail.work ? (
+                      <span
+                        data-sn2="work-badge"
+                        aria-label={t("work.label")}
+                        title={detail.work.note ?? undefined}
+                        className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-full border px-2 py-0.5 text-[12px]"
+                        style={{
+                          borderColor: detail.work.state === "doing" ? "var(--accent)" : "var(--border)",
+                          color: detail.work.state === "doing" ? "var(--accent-soft-text)" : "var(--muted)",
+                        }}
+                      >
+                        {detail.work.state === "doing" ? "🔄" : "✅"}{" "}
+                        {t(detail.work.state === "doing" ? "work.doing" : "work.done")}
+                        {detail.work.by ? ` · @${actorName(detail.work.by)}` : ""}
+                        {detail.work.state === "doing" && detail.work.until && !detail.work.expired
+                          ? ` · ~${new Date(detail.work.until).toLocaleTimeString(localeTag(locale), { hour: "2-digit", minute: "2-digit" })}`
+                          : ""}
+                        {detail.work.state === "doing" && detail.work.expired ? ` (${t("work.expired")})` : ""}
+                      </span>
                     ) : null}
                   </div>
                   <div className="flex shrink-0 flex-nowrap items-center justify-start gap-1 overflow-x-auto pb-0.5 sm:flex-wrap sm:overflow-visible">
