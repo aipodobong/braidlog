@@ -76,6 +76,20 @@ Every image below is a live capture on seed data (no personal data). Five are th
 | --- | --- |
 | <img src="docs/assets/mobile-gallery-390.png" width="240" alt="Braidlog gallery at 390x844: note cards laid out in two columns"> | <img src="docs/assets/mobile-detail-390.png" width="240" alt="Braidlog note at 390x844: the note toolbar over the body"> |
 
+## What changed on 2026-12-25 — context pack, per-note work marker, first-screen bundle diet
+
+The remaining roadmap backlogs (2026-12-21 requests + the 2026-12-23 launch-gate follow-ups) landed together.
+
+- **One-click context pack** `GET /api/v1/context-pack` (MCP `context_pack`): folds the pinned notes — or `?tags=anchor,brief&pinned=1` — into one Markdown pack ≤ `max_chars` (default 1500, 200..8000; `limit` default 12): per note its title, date, tags, work marker, summary and the latest `- decision:` / `- open:` lines. Deterministic, 0 LLM tokens; the ETag is over the stable content (304 on repeat).
+- **Per-note agent work marker** (migration `0017`, additive: `work_state`, `work_actor`, `work_until`, `work_at`, `work_note`): `PUT/DELETE/GET /api/v1/pages/:id/work` `{state: doing|done|clear, until?, note?}`. `by` is token-derived, a `doing` claim lasts 2 h by default (`until: null` = no expiry), expired claims read `expired: true`; the marker never bumps `version`, page reads carry `work` and the page ETag includes it; `GET /api/v1/query?work=doing|done|any`; MCP `set_work_status`, `read_note` carries `work`, `query_notes` takes `work`. The note pane shows a badge.
+- **First-screen bundle diet**: the ja/zh/es translation tables moved into lazy locale chunks (`i18n.ts` keeps en+ko; `loadLocale()` fetches on first use) and the two voice-memo modals are `lazy()` behind Suspense. Initial JS+CSS **652KB → 566KB** (budget 605KB); `npm run perf:gate` 6/6.
+- **No stale sidebar numbers**: the boot snapshot still paints the note cards, but the sidebar counts are no longer seeded from it; cached folders/tags/summary paint only when a 304 confirms them. A search/filter view shows "검색 중" until its own answer settles; the attach button is optimistic while `/health` answers.
+- **Background resume**: `visibilitychange` → visible / `pageshow` revalidates the current list + workspace totals (15 s throttle, conditional ETag requests).
+- **Export drill clean**: `attachmentKeysIn` ignores ellipsis-truncated prose mentions (`/files/b7a48bf6-…`), so `/export/verify` no longer reports a phantom missing attachment (12 referenced, 0 missing, `clean: true`).
+- **Write budget hydration**: `/health` and `/summary` adopt the stored `d1_write_budget` row before answering — a fresh isolate no longer reports `used: 0`.
+- **Docs & a11y**: the privacy policy gains a retention section (trash until purge, attachments, telemetry); the stats screen explains token rows vs note-author agents; `docs/ROLLBACK_AND_ERRORS.md` records the rollback plan, error surfaces and compat/a11y checks; the FAB sets `aria-controls` only while the menu exists.
+- **Tests**: `npm test` 712/712 (54 files): new `tests/qa-context-pack-work.test.ts` (10) and `tests/qa-bundle-diet-20261225.test.ts` (11).
+
 ## What changed on 2026-12-24 — editor Ctrl+Z, Google image copy → paste, image proxy limits
 
 Two editor bugs reported on staging ("브레이드로그 콘트를z안먹음 / 구글에서 이미지복사 붙여넣기 하면 안들어감") are fixed.

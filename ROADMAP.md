@@ -1149,6 +1149,22 @@ Animate UI·Uiverse·Aceternity UI·Magic UI 등 검증된 모션 패턴 참고,
 - **페이로드 실측 (로드맵 v44 실노트, 읽기 전용)**: full GET **67,904 B** → `?section`(「차기 백로그 12-21」) **2,395 B(96.5%↓)**·toon 1,233 B·ETag 304 · `?view=meta` **696 B** · `?include=none` 525 B · `?fields=title,tags,folder,updated_at` 238 B · `HEAD` 200(ETag·`X-Current-Version 44`). `history` 기본 meta 40개 10,580 B / `limit=3` 메타 **977 B** vs `fields=full&limit=3` **184,938 B(99.5%↓)** / `?diff=43..44` 4,203 B(changed 11). `query?snippet=1&limit=3` 1,140 B(첫 히트 `match_count 4`, `matched_block_id b78`). `append` 요청 66 B + 응답 381 B(기존 full GET+PUT 2왕복 대비).
 - **로드맵 메모**: `ada08f9e` **v44 → v45** (`2026-12-23T14:57:05.202Z`) — P1·P2 체크박스 10개 `- [x]`, 제목 `→ ✅ 완료 (2026-12-23, build 5ab55b7)`, 「완료 기록」 절 추가. 재GET 검증: 갭 절 앞 40,457자는 v44와 **완전 동일**, `diff=44..45` changed 6·removed 4·unchanged 107(변경이 갭 절에만 국한), `[x]` 10·`[ ]` 0, 스냅샷 v44 보존(복구 가능).
 
+## 2026-12-25 — 로드맵 남은 항목 일괄: 컨텍스트 팩 · 작업 상태(doing/done) · 첫 화면 번들 다이어트 · 상용화 게이트 후속
+
+사용자 지시 "로드맵 남은거 싹다 돌려"로 `ada08f9e` v46에 남아 있던 실행 가능 항목을 전부 구현·배포했습니다.
+
+- **원클릭 컨텍스트 팩** (`GET /api/v1/context-pack` · MCP `context_pack`) — pinned 노트(또는 `?tags=anchor,brief&pinned=1`)를 `max_chars`(기본 1500, 200..8000 · `limit` 기본 12) 이내 Markdown 한 팩으로: 노트마다 제목·날짜·태그·작업 표시·요약과 최신 `- decision:`/`- open:` 줄. 코드 펜스·표·헤딩·완료 체크박스는 제외(0 LLM 토큰 휴리스틱), 내용 기준 ETag/304. 모듈 `src/lib/context-pack.ts` · `src/app/notes/context-pack.ts` · `src/app/routes/context-pack.ts`.
+- **메모 단위 작업 상태(`doing`/`done`)** — 마이그레이션 `0017_note_work.sql`(additive: `work_state`·`work_actor`·`work_until`·`work_at`·`work_note`, 스테이징 D1 적용 ✅). `PUT/DELETE/GET /api/v1/pages/:id/work` `{state: doing|done|clear, until?, note?}`: `by`는 토큰 주체, `doing` 기본 만료 2h(`until:null`=무기한), 만료 클레임은 `expired:true`, **version을 올리지 않음**(페이지 ETag에만 반영). `GET /pages/:id`(summary/outline/meta/full/section/blocks/todos)에 `work`, `GET /query?work=doing|done|any`(doing은 만료 제외), MCP `set_work_status`·`read_note` `work`·`query_notes` `work`. 노트 상단 배지(`🔄 작업 중 · @actor · ~시각`) + i18n 5개 언어. 모듈 `src/lib/note-work.ts` · `src/app/routes/note-work.ts`.
+- **첫 화면 번들 다이어트 (게이트 P2)** — i18n `ja`/`zh`/`es` 표를 lazy 로케일 청크로 분리(`i18n.ts`는 en+ko, `loadLocale()` 최초 사용 시 로드), `SpeechMemoModal`·`VoiceMemoModal` `lazy()`+Suspense. 초기 JS+CSS **667,866 B(652KB) → 579,260 B(566KB)** (기준 620,000 B/605KB) — `npm run perf:gate` **6/6 PASS**(기존 5/6 FAIL). 엔트리 `index-J146BPhi.js`.
+- **사이드바 숫자 튐 제거 (게이트 P2)** — 부팅 스냅샷은 노트 카드만 그리고, `summary`·`workspaceTotal`은 캐시에서 시드하지 않음(첫 응답 전까지 `–`); 캐시된 폴더/태그/요약은 304로 확인됐을 때만 페인트(`If-None-Match` 추가), 첫 40개 태그 로컬 추정 삭제. 검색/필터 칩은 자기 응답이 도착할 때까지(`listPending`) `검색 중` 표시(75건 튐 제거), 첨부 버튼은 `/health` 전에도 활성(낙관적).
+- **백그라운드 복귀 재조회** — `visibilitychange`(visible)·`pageshow`에서 현재 목록+요약을 조건부(ETag 304) 재검증, 15초 스로틀.
+- **내보내기 드릴 정리** — `attachmentKeysIn`이 말줄임 프로즈 참조(`/files/b7a48bf6-…`)를 무시: `POST /export/verify` **clean:true**(12 referenced, 0 missing, attachments 13→12).
+- **쓰기 예산 하이드레이션** — `/health`·`/summary`가 `d1_write_budget` 저장 행을 먼저 반영(신규 isolate `used:0` 해소, 라이브 used 2661).
+- **문안·접근성·운영** — 개인정보 처리방침 보관 기간 절(ko/en: 휴지통 수동 파기까지 유지·첨부·원격측정), 통계 화면 토큰 행 vs 노트 작성자 에이전트 캡션, `docs/ROLLBACK_AND_ERRORS.md`(롤백·오류 알림·호환성/접근성 체크), FAB `aria-controls` 열림일 때만.
+- **검증**: `npm test` **712/712 (54파일)** — 신규 `tests/qa-context-pack-work.test.ts` 10 · `tests/qa-bundle-diet-20261225.test.ts` 11 · `tsc` 0(server·web) · `npm run e2e` **10/10 PASS** · `perf:gate` **6/6 PASS**(566KB) · `check:contrast` **63 PASS / 0 FAIL**. 라이브(빌드 `f43ceb0`): `tool-results/braidlog-20261225/http_verify.py` **32/32 PASS** · `browser_verify.py` **16/16 PASS** — 데스크톱 사이드바 숫자 요약 일치(`85/1/6/165`), 캐시 999 미표시(요약 차단 시 `85/–/–/165`), 작업 배지(`🔄 작업 중 · @rina-main · ~오전 04:13`), 검색 칩 `검색 중 · “로드맵”`, a11y 0건(lang ko·무라벨 버튼 0·alt 0·고아 aria 0), **INP p95 136ms**(max 136ms, 9 interactions, 390×844, CPU 4×, Event Timing).
+- **커밋·배포**: feat `4cb4fbc` → chore(build) `02ce9e8` → fix(a11y) `f43ceb0` → chore(build) `836620a`. `wrangler d1 migrations apply … --remote` → `0017` ✅ · `wrangler deploy -c wrangler.staging.jsonc` version `13b5e4ac-…`(4cb4fbc) → `2d81381b-6240-457c-ba89-865f168f5a5e`(f43ceb0). `/api/v1/health` → `build_sha f43ceb0`, `deployed_at 2026-12-24T17:10:24.441Z`(12-25 02:10 KST).
+- **남긴 항목(보류·결정 필요)**: `.com` 도메인 구매 · R2 카드 등록(D1 1GiB 상한 유지) · LLM 위키 Layer 2(사용자 보류) · `edgartools`(ETFRUSH 별건) · 발행 승인 게이트(A/B안)·데일리 주제 레이더 본가동 · GitHub App `workflows` 권한(없으면 `ci/quality-gates` 병합 불가).
+
 ## How to verify a phase
 
 ```bash
