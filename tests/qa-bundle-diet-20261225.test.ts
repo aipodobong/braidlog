@@ -91,7 +91,8 @@ describe("smaller 2026-12-23 gate items", () => {
   it("revalidates the list and the chrome when the page returns to the foreground", () => {
     const ws = read("../web/src/hooks/useWorkspace.ts");
     expect(ws).toContain('document.addEventListener("visibilitychange", onResume)');
-    expect(ws).toContain('window.addEventListener("pageshow", onResume)');
+    expect(ws).toContain('window.addEventListener("pageshow", onPageShow)');
+    expect(ws).toContain("if (event.persisted) onResume();");
     expect(ws).toContain("lastResumeRefreshRef");
   });
 

@@ -1827,11 +1827,16 @@ export function useWorkspace() {
       void loadList();
       void loadSummary();
     };
+    // A normal load also fires `pageshow` with persisted=false — only a bfcache restore (persisted)
+    // needs the resume pass; the initial load has just asked for everything already.
+    const onPageShow = (event: PageTransitionEvent) => {
+      if (event.persisted) onResume();
+    };
     document.addEventListener("visibilitychange", onResume);
-    window.addEventListener("pageshow", onResume);
+    window.addEventListener("pageshow", onPageShow);
     return () => {
       document.removeEventListener("visibilitychange", onResume);
-      window.removeEventListener("pageshow", onResume);
+      window.removeEventListener("pageshow", onPageShow);
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [token, publicShareRoute, scope, folderFilter, actorFilter, tagFilter, sortOrder]);
