@@ -103,6 +103,10 @@ describe("smaller 2026-12-23 gate items", () => {
     expect(detail).toContain('detail.work.expired ? ` (${t("work.expired")})` : ""');
   });
 
+  it("the FAB trigger only points aria-controls at the menu while the menu is in the DOM", () => {
+    expect(read("../web/src/components/FabMenu.tsx")).toContain("aria-controls={open ? menuId : undefined}");
+  });
+
   it("explains that the stats table counts every token/client (15 rows vs 5 note-author agents)", () => {
     expect(read("../web/src/components/StatsView.tsx")).toContain('t("stats.tokenNote")');
   });

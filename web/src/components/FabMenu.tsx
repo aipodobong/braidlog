@@ -572,7 +572,9 @@ export function FabMenu({ t, hidden, onNewNote, onVoiceMemo, onAttach, onQuickSe
           aria-label={open ? t("fab.close") : t("fab.open")}
           aria-expanded={open}
           aria-haspopup="menu"
-          aria-controls={menuId}
+          // Only while the menu element exists: a closed FAB used to point aria-controls at an id
+          // that was not in the DOM (the 2026-12-25 a11y scan's one dangling reference).
+          aria-controls={open ? menuId : undefined}
           data-braidlog-fab-trigger=""
           onClick={onTriggerClick}
           className="grid h-14 w-14 cursor-pointer place-items-center rounded-full text-white transition-transform duration-150 ease-out active:scale-90"
