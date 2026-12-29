@@ -15,7 +15,7 @@ import type {
   RefObject,
   SetStateAction,
 } from "react";
-import { startTransition, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { startTransition, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { Archive, Check, ChevronDown, Code2, Copy, Folder, History, Pencil, Pin, Share2, Sparkles, Trash2 } from "lucide-react";
 import { createTranslator } from "../i18n";
 import type { Locale } from "../i18n";
@@ -42,6 +42,8 @@ import {
 import type { CommentRow, MarkdownWarning, MemoDetail, ReadUploadPreview, ViewScope } from "../types";
 import { CommentsSection } from "./CommentsSection";
 import { DraftImageStrip } from "./ImageStrip";
+import { InlineImageEditor } from "./InlineImageEditor";
+import { blocksHaveImages, parseBlocks } from "../lib/inline-image-blocks";
 
 /** Labels for the sandboxed HTML preview, shared by every markdown surface in this screen. */
 const HTML_LABELS = (t: ReturnType<typeof createTranslator>) => ({
@@ -140,6 +142,8 @@ export interface NoteDetailProps {
   onReadImageInput?: (input: { files?: File[]; html?: string; uriList?: string }) => void;
   runToolbarAction: (kind: EditorKind, action: ToolbarAction) => void;
   pickEditorFile: (kind: EditorKind) => void;
+  /** Upload a replacement picture for an inline image card and return its stored URL. */
+  replaceImage?: (file: File) => Promise<string | null>;
   showToast: (message: string) => void;
 
   detailPaneRef: RefObject<HTMLDivElement>;
@@ -211,6 +215,7 @@ function EditBody({
   onDrop,
   onWikiClick,
   setLightbox,
+  replaceImage,
 }: {
   t: ReturnType<typeof createTranslator>;
   editRef: RefObject<HTMLTextAreaElement>;
@@ -220,10 +225,15 @@ function EditBody({
   onDrop: (kind: EditorKind, event: ReactDragEvent<HTMLTextAreaElement>) => void;
   onWikiClick: (title: string) => void;
   setLightbox: Dispatch<SetStateAction<{ src: string; alt: string } | null>>;
+  replaceImage?: (file: File) => Promise<string | null>;
 }) {
   const [draft, setDraft] = useDraftText("edit");
   const historyKeys = useEditorHistoryKeys("edit", editRef);
   const frameRef = useRef<number | null>(null);
+  // A note with standalone `![alt](url)` lines gets the block editor so each picture shows in
+  // place; every other note stays the one plain textarea it always was (zero overhead, no
+  // behaviour change).
+  const hasInlineImages = useMemo(() => blocksHaveImages(parseBlocks(draft)), [draft]);
 
   const syncHeight = () => {
     const el = editRef.current;
@@ -289,6 +299,20 @@ function EditBody({
           </span>
         )}
       </div>
+    );
+  }
+
+  if (hasInlineImages) {
+    return (
+      <InlineImageEditor
+        t={t}
+        draft={draft}
+        setDraft={setDraft}
+        onPaste={onPaste}
+        onDrop={onDrop}
+        onImageClick={(src, alt) => setLightbox({ src, alt })}
+        replaceImage={replaceImage}
+      />
     );
   }
 
@@ -407,6 +431,7 @@ export function NoteDetail({
   onReadImageInput,
   runToolbarAction,
   pickEditorFile,
+  replaceImage,
   showToast,
   detailPaneRef,
   detailContentRef,
@@ -1057,6 +1082,7 @@ export function NoteDetail({
                       onDrop={handleEditorDrop}
                       onWikiClick={handleWikiClick}
                       setLightbox={setLightbox}
+                      replaceImage={replaceImage}
                     />
                     <div className="flex flex-nowrap items-center justify-between gap-2">
                       <div className="min-w-0 flex-1">

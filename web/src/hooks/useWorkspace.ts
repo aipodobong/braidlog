@@ -51,6 +51,7 @@ import {
 } from "../lib/motion";
 import { actorKind } from "../lib/actor";
 import { beginDraftGroup, endDraftGroup, getDraftText, setDraftText, type DraftWriteMode } from "../lib/draft-store";
+import { getEditSelectionGlobal, setEditSelectionGlobal } from "../lib/edit-selection-bridge";
 import { clearAvatarMap, loadAvatars } from "../lib/avatars";
 import { avatarActorList } from "../lib/avatar-actors";
 import { notePath, noteTargetFromLocation, noteTargetFromUrl, type NoteLinkTarget } from "../lib/note-link";
@@ -2689,8 +2690,47 @@ export function useWorkspace() {
     return { ...uploaded, compressed, originalBytes, bytes };
   };
 
+  /**
+   * Replace the picture behind an inline image line (the editor card's 교체 button): one
+   * compress + POST /api/v1/files, then the stored URL goes back to the card, which rewrites
+   * only that line's target and keeps its caption.
+   */
+  const uploadEditorImageFile = async (file: File): Promise<string | null> => {
+    if (demoMode) {
+      showToast(t("attach.disabledDemo"));
+      return null;
+    }
+    if (!blobEnabled) {
+      showToast(t("attach.unavailable"));
+      return null;
+    }
+    try {
+      const uploaded = await uploadImageBlob(file, file.name || "image.png");
+      if (!/^image\//.test(uploaded.content_type)) {
+        showToast(t("attach.failed"));
+        return null;
+      }
+      showToast(
+        uploaded.compressed
+          ? `${t("img.compressed")} · ${formatBytes(uploaded.originalBytes)} → ${formatBytes(uploaded.bytes)} WebP`
+          : t("attach.done"),
+      );
+      return uploaded.url;
+    } catch {
+      showToast(t("attach.failed"));
+      return null;
+    }
+  };
+
   /** Read the caret/selection synchronously, before any await can move it. */
   const captureCaret = (kind: EditorKind): { start: number; end: number } => {
+    // A note with inline images is a stack of textareas: the block editor reports the caret in
+    // whole-body offsets through the bridge. Without it (plain note, composer) this is the same
+    // textarea read as before.
+    if (kind === "edit") {
+      const bridged = getEditSelectionGlobal();
+      if (bridged) return bridged;
+    }
     const value = editorValue(kind);
     const el = editorEl(kind);
     return {
@@ -2733,10 +2773,18 @@ export function useWorkspace() {
     const current = editorValue(kind);
     const next = replacePendingToken(current, jobId, replacement);
     if (next === current) return;
+    const bridged = kind === "edit" ? getEditSelectionGlobal() : null;
     const el = editorEl(kind);
-    const caret = el ? el.selectionStart : null;
+    const caret = bridged ? bridged.start : el ? el.selectionStart : null;
     const delta = next.length - current.length;
     setDraftText(kind, next);
+    if (bridged) {
+      requestAnimationFrame(() => {
+        const pos = Math.max(0, Math.min(next.length, (caret ?? next.length) + delta));
+        setEditSelectionGlobal(pos, pos);
+      });
+      return;
+    }
     if (!el) return;
     requestAnimationFrame(() => {
       el.focus();
@@ -3753,5 +3801,5 @@ export function useWorkspace() {
     handleCreate, handleDelete, handleInsight, handleDeleteInsight, handleWikiClick, handleImportFiles, exportObsidian, openStats,
     copyText, loadTokens, openInvite, createInvite, shareInvite, changeTokenRole, revokeToken, openTrash,
     restoreTrashed, purgeTrashed, openHistory, restoreVersion, postComment, updateComment, deleteComment, runToolbarAction, pickEditorFile,
-    handleEditorFile, historyPreview, headings, allTags, tagCounts, agentCount: agentTotal, humanCount: humanTotal, visibleItems, actorOptions };
+    handleEditorFile, uploadEditorImageFile, historyPreview, headings, allTags, tagCounts, agentCount: agentTotal, humanCount: humanTotal, visibleItems, actorOptions };
 }

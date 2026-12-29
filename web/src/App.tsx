@@ -172,7 +172,7 @@ export function App() {
     selectActor, toggleFolderCollapse, setMemoFlag, toggleTaskAt, handleEditorPaste, handleEditorDrop,
     handleCreate, handleDelete, handleInsight, handleDeleteInsight, handleWikiClick, handleImportFiles, exportObsidian, openStats,
     copyText, loadTokens, openInvite, createInvite, shareInvite, changeTokenRole, revokeToken, openTrash,
-    restoreTrashed, purgeTrashed, openHistory, restoreVersion, postComment, updateComment, deleteComment, runToolbarAction, pickEditorFile,
+    restoreTrashed, purgeTrashed, openHistory, restoreVersion, postComment, updateComment, deleteComment, runToolbarAction, pickEditorFile, uploadEditorImageFile,
     handleEditorFile, historyPreview, headings, allTags, tagCounts, agentCount, humanCount, visibleItems, actorOptions,
     summary, summaryLoaded, tagsLoaded, listPending,
     commentImages, setCommentImages } = useWorkspace();
@@ -953,6 +953,7 @@ export function App() {
                 onReadImageInput={(input) => void handleReadImageInput(input, detail.id)}
                 runToolbarAction={runToolbarAction}
                 pickEditorFile={pickEditorFile}
+                replaceImage={uploadEditorImageFile}
                 showToast={showToast}
                 detailPaneRef={detailPaneRef}
                 detailContentRef={detailContentRef}

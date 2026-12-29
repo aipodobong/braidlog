@@ -6,6 +6,7 @@
 import type { Dispatch, RefObject, SetStateAction } from "react";
 import { insertBlockText, insertText, localStamp, prefixLines, toggleHeading, wrapSelection, type EditorKind } from "../../lib/editor";
 import { getDraftText, setDraftText } from "../../lib/draft-store";
+import { getEditSelectionGlobal, setEditSelectionGlobal } from "../../lib/edit-selection-bridge";
 import { compressImage, compressedName } from "../../lib/image-compress";
 import type { createTranslator } from "../../i18n";
 
@@ -32,8 +33,30 @@ export function useEditorActions(deps: EditorDeps) {
   const setEditorValue = (kind: EditorKind, next: string) => setDraftText(kind, next);
   const editorEl = (kind: EditorKind) => (kind === "draft" ? draftRef.current : editRef.current);
 
+  /** The caret in whole-draft offsets: the inline-image block editor reports it via the bridge. */
+  const selectionOf = (kind: EditorKind): { start: number; end: number } => {
+    if (kind === "edit") {
+      const bridged = getEditSelectionGlobal();
+      if (bridged) return bridged;
+    }
+    const el = editorEl(kind);
+    const value = editorValue(kind);
+    return { start: el?.selectionStart ?? value.length, end: el?.selectionEnd ?? value.length };
+  };
+
   const applyEditorResult = (kind: EditorKind, result: { text: string; selStart: number; selEnd: number }) => {
     setEditorValue(kind, result.text);
+    if (kind === "edit") {
+      requestAnimationFrame(() => {
+        // Block editor mounted: place the whole-body selection in whichever textarea holds it.
+        if (setEditSelectionGlobal(result.selStart, result.selEnd)) return;
+        const el = editorEl(kind);
+        if (!el) return;
+        el.focus();
+        el.setSelectionRange(result.selStart, result.selEnd);
+      });
+      return;
+    }
     const el = editorEl(kind);
     if (!el) return;
     requestAnimationFrame(() => {
@@ -43,10 +66,8 @@ export function useEditorActions(deps: EditorDeps) {
   };
 
   const runToolbarAction = (kind: EditorKind, action: "heading" | "bold" | "bullet" | "numbered" | "check" | "stamp") => {
-    const el = editorEl(kind);
     const value = editorValue(kind);
-    const start = el?.selectionStart ?? value.length;
-    const end = el?.selectionEnd ?? value.length;
+    const { start, end } = selectionOf(kind);
     const result =
       action === "heading"
         ? toggleHeading(value, start, end)
@@ -83,9 +104,7 @@ export function useEditorActions(deps: EditorDeps) {
     // user was typing, as its own paragraph rather than mid-word.
     const kind = toolbarTarget;
     const startValue = editorValue(kind);
-    const startEl = editorEl(kind);
-    const start = startEl?.selectionStart ?? startValue.length;
-    const end = startEl?.selectionEnd ?? startValue.length;
+    const { start, end } = selectionOf(kind);
     try {
       const result = await compressImage(file, { keepOriginal: false });
       const uploadName = result.compressed ? compressedName(file.name) : file.name;
