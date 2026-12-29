@@ -65,11 +65,11 @@ export const WARM_START_MS = 120;
  */
 export const WARM_MAX_CHARS = 15000;
 
-/** The subset of a fresh list `warmTopNotes` warms: at most WARM_TOP_COUNT rows, none oversized. */
+/** The subset of a fresh list `warmTopNotes` warms: only rows in the first WARM_TOP_COUNT, none oversized. */
 export function selectWarmNotes(list: MemoSummary[]): MemoSummary[] {
   return list
-    .filter((row) => typeof row.content_chars !== "number" || row.content_chars <= WARM_MAX_CHARS)
-    .slice(0, WARM_TOP_COUNT);
+    .slice(0, WARM_TOP_COUNT)
+    .filter((row) => typeof row.content_chars !== "number" || row.content_chars <= WARM_MAX_CHARS);
 }
 const MAX_DETAIL_INFLIGHT = 4;
 const MAX_COMMENTS_INFLIGHT = 2;

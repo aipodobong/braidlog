@@ -151,4 +151,14 @@ describe("selectWarmNotes — skip oversized bodies", () => {
     const many = Array.from({ length: WARM_TOP_COUNT + 9 }, (_, i) => row(`n${i}`, 10));
     expect(selectWarmNotes(many)).toHaveLength(WARM_TOP_COUNT);
   });
+
+  it("does not reach past the first WARM_TOP_COUNT rows to fill the quota", () => {
+    const list = [
+      ...Array.from({ length: WARM_TOP_COUNT }, (_, i) => row(`big${i}`, WARM_MAX_CHARS + 100)),
+      ...Array.from({ length: 6 }, (_, i) => row(`small${i}`, 100)),
+    ];
+    expect(selectWarmNotes(list)).toEqual([]);
+    const mixed = [row("a", 100), row("huge", WARM_MAX_CHARS + 1), row("b", 100), ...Array.from({ length: WARM_TOP_COUNT }, (_, i) => row(`later${i}`, 100))];
+    expect(selectWarmNotes(mixed).map((r) => r.id)).toEqual(["a", "b", ...Array.from({ length: WARM_TOP_COUNT - 3 }, (_, i) => `later${i}`)]);
+  });
 });
