@@ -7,7 +7,7 @@ import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import { createBraidlogApp } from "../src/app.js";
 import { NodeSqliteAdapter } from "../src/storage/sqlite-adapter.js";
-import { selectWarmNotes, WARM_MAX_CHARS, WARM_TOP_COUNT } from "../web/src/hooks/useNoteCache";
+import { canAutoPrefetch, selectWarmNotes, WARM_MAX_CHARS, WARM_TOP_COUNT } from "../web/src/hooks/useNoteCache";
 import type { MemoSummary } from "../web/src/types";
 
 const readSource = (rel: string) => readFileSync(new URL(rel, import.meta.url), "utf8");
@@ -160,6 +160,11 @@ describe("selectWarmNotes — skip oversized bodies", () => {
   it("drops rows above WARM_MAX_CHARS and keeps rows from older caches without the hint", () => {
     const picked = selectWarmNotes([row("small", 100), row("huge", WARM_MAX_CHARS + 1), row("edge", WARM_MAX_CHARS), row("legacy")]);
     expect(picked.map((r) => r.id)).toEqual(["small", "edge", "legacy"]);
+  });
+
+  it("shares the viewport and timer cutoff in characters, including legacy snapshots", () => {
+    expect([100, 15000, 15001, 21223, 64676, undefined].map(n => canAutoPrefetch(row("id", n))))
+      .toEqual([true, true, false, false, false, true]);
   });
 
   it("never warms more than WARM_TOP_COUNT notes", () => {

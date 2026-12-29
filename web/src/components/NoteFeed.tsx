@@ -10,6 +10,7 @@
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { Dispatch, RefObject, SetStateAction } from "react";
 import { Activity, ArrowUpDown, Folder, LayoutGrid, List, Pencil, Pin, Search, X } from "lucide-react";
+import { canAutoPrefetch } from "../hooks/useNoteCache";
 import { createTranslator } from "../i18n";
 import type { Locale } from "../i18n";
 import { actorKind, actorName } from "../lib/actor";
@@ -180,6 +181,7 @@ const NoteCard = memo(function NoteCard({
   return (
   <article
     data-card-id={item.id}
+    data-auto-prefetch={canAutoPrefetch(item) ? "yes" : "no"}
     draggable
     onDragStart={(e) => {
       actions.setDragMemoId(item.id);
@@ -645,7 +647,8 @@ export function NoteFeed({
     for (const el of list.querySelectorAll<HTMLElement>("[data-card-id]")) {
       const id = el.dataset.cardId;
       if (id && prefetchSeenRef.current.has(id)) continue;
-      observer.observe(el);
+      // Skip the whole body → comments chain. Hover, touch and focus still signal intent.
+      if (el.dataset.autoPrefetch === "yes") observer.observe(el);
     }
     return () => observer.disconnect();
   }, [visibleItems, windowed, windowRange, viewMode, scrollRef]);

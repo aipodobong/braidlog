@@ -65,11 +65,17 @@ export const WARM_START_MS = 120;
  */
 export const WARM_MAX_CHARS = 15000;
 
+// Only passive work (timer and viewport) is size-limited. Old snapshots lack
+// the character count, so keep their instant-open behaviour until refreshed.
+export function canAutoPrefetch(row: MemoSummary): boolean {
+  return typeof row.content_chars !== "number" || row.content_chars <= WARM_MAX_CHARS;
+}
+
 /** The subset of a fresh list `warmTopNotes` warms: only rows in the first WARM_TOP_COUNT, none oversized. */
 export function selectWarmNotes(list: MemoSummary[]): MemoSummary[] {
   return list
     .slice(0, WARM_TOP_COUNT)
-    .filter((row) => typeof row.content_chars !== "number" || row.content_chars <= WARM_MAX_CHARS);
+    .filter(canAutoPrefetch);
 }
 const MAX_DETAIL_INFLIGHT = 4;
 const MAX_COMMENTS_INFLIGHT = 2;
