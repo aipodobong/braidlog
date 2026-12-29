@@ -12,12 +12,6 @@
  */
 export const AUTOLINK_URL_SOURCE = String.raw`[Hh][Tt][Tt][Pp][Ss]?:\/\/[A-Za-z0-9\-._~:\/?#\[\]@!$&()*+,;=%]+`;
 
-function countChar(text: string, ch: string): number {
-  let n = 0;
-  for (let i = 0; i < text.length; i++) if (text[i] === ch) n++;
-  return n;
-}
-
 /**
  * Trim what follows a URL in ordinary prose — sentence punctuation, a closing parenthesis the URL
  * did not open, and the `;` of an HTML entity — and return the part that is really the link.
@@ -31,8 +25,26 @@ export function trimAutolinkUrl(raw: string): string {
     url = url.replace(/[?!.,:;*_~]+$/, "");
     // A closing parenthesis belongs to the URL only when the URL opened it: `Foo_(bar)` keeps
     // its `)`, while the `)` in `(https://a.example/x)` is the sentence's.
-    while (url.endsWith(")") && countChar(url, ")") > countChar(url, "(")) {
-      url = url.slice(0, -1);
+    // S-12 (2026-12-29): count once and cut the excess run in one slice — re-scanning the whole
+    // string for every removed `)` was quadratic on a long trailing run.
+    if (url.endsWith(")")) {
+      let open = 0;
+      let close = 0;
+      for (let i = 0; i < url.length; i++) {
+        const ch = url[i];
+        if (ch === "(") open += 1;
+        else if (ch === ")") close += 1;
+      }
+      const excess = close - open;
+      if (excess > 0) {
+        let end = url.length;
+        let cut = 0;
+        while (cut < excess && end > 0 && url[end - 1] === ")") {
+          end -= 1;
+          cut += 1;
+        }
+        if (cut > 0) url = url.slice(0, end);
+      }
     }
     if (url === before) break;
   }

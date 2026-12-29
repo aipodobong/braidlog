@@ -16,6 +16,7 @@ import {
   ensureBlogColumns as ensureBlogColumnsStorage,
   ensureCommentColumns as ensureCommentColumnsStorage,
   ensureNoteColumns as ensureNoteColumnsStorage,
+  ensureOpsSchema,
 } from "./storage/schema.js";
 import { flipDuePosts } from "./lib/publish-schedule.js";
 
@@ -399,6 +400,26 @@ function ensureNoteColumnsSafe(db: D1Database): Promise<void> {
   return noteColumnsReady;
 }
 
+/**
+ * The Phase 3/4 ops tables + blog columns, once per isolate.
+ *
+ * The app context memoises `ensureOpsTables` per app, but the Worker builds a new app per request,
+ * so that promise covered one request: every authenticated call's telemetry tail re-ran 5
+ * `CREATE … IF NOT EXISTS` statements plus 2 `PRAGMA table_info` reads on D1. The Worker shares
+ * this module-level promise instead (the blog columns are already ensured by `ensureBlogSchema`).
+ */
+let opsSchemaReady: Promise<void> | null = null;
+function ensureOpsTablesSafe(db: D1Database): Promise<void> {
+  if (!opsSchemaReady) {
+    opsSchemaReady = ensureOpsSchema(new D1StorageAdapter(db)).catch((err) => {
+      opsSchemaReady = null;
+      console.error("ops_schema_failed", err instanceof Error ? err.message : String(err));
+      throw err;
+    });
+  }
+  return opsSchemaReady;
+}
+
 export default {
   /** The cron handler: Cloudflare calls this on the schedule, never a reader. */
   async scheduled(_event: ScheduledController, env: Env, ctx: ExecutionContext): Promise<void> {
@@ -557,6 +578,8 @@ export default {
       // The route layer's own `ensureBlogTables()` then costs one memoised promise instead of
       // fifteen `CREATE TABLE IF NOT EXISTS` statements per request.
       ensureBlogSchema: () => ensureBlogSchema(env.DB),
+      // Same per-isolate sharing for the ops tables: the in-app promise only lives for one request.
+      sharedOpsTables: () => ensureOpsTablesSafe(env.DB),
     });
     return app.fetch(request, env, ctx);
   },

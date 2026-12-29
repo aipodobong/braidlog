@@ -260,6 +260,9 @@ export function registerNoteReadRoute(app: App, prefix: ApiPrefix, ctx: AppConte
       else representation = view;
       if (fieldsParam) representation += `-f${repToken(fieldsParam.join(","))}`;
       if (include === "none") representation += "-incnone";
+      // `include=blocks|all` changes the JSON body (blocks / folded_blocks) but used to share the
+      // default (content_md) validator, so a cached default read could answer 304 to it (B-04).
+      else if (include !== "content_md") representation += `-inc${include}`;
       if (foldRequested) representation += `-fold${foldRaw.replace(/[^a-z0-9]/g, "")}`;
       const etag = pageEtag(row, representation, format);
       const baseHeaders: Record<string, string> = {

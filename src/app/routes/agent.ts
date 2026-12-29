@@ -298,6 +298,10 @@ const MCP_TOOLS = [
 const MCP_PROTOCOL_VERSIONS = ["2026-07-28", "2025-03-26"] as const;
 /** `tools/list` cache hint: the tool list is workspace-wide and changes only with a deploy. */
 const MCP_TOOLS_TTL_MS = 3_600_000;
+// The tools list is static for a deploy: serialise it once at module load so tools/list (and its
+// ETag) does not re-stringify ~10 KB of schema on every call (T-08, 2026-12-29 token/speed audit).
+const MCP_TOOLS_RESULT_JSON = JSON.stringify({ tools: MCP_TOOLS, ttlMs: MCP_TOOLS_TTL_MS, cacheScope: "workspace" });
+const MCP_TOOLS_RESULT_ETAG = weakEtagOf(MCP_TOOLS_RESULT_JSON);
 
 /** One TOON field: no pipe, no newline, capped. */
 function toonCell(value: unknown, max = 140): string {
@@ -326,25 +330,36 @@ export function registerAgentGuideRoute(app: App, prefix: ApiPrefix, ctx: AppCon
     if (authErr) return authErr;
     const auth = c.get("auth");
     const limitInfo = intParamClamped(c.req.query("limit"), 20, 1, 50);
-    const [items, summary, head] = await Promise.all([
-      readAgentInbox(ctx.deps.storage, auth.agentId, limitInfo.value),
-      readWorkspaceSummary(ctx),
-      ctx.deps.storage
-        .first<{ updated_at: string; id: string }>("SELECT updated_at, id FROM memos ORDER BY updated_at DESC, id DESC LIMIT 1")
-        .catch(() => null),
-    ]);
-    const cursor = formatSyncCursor({ updatedAt: head?.updated_at ?? new Date(0).toISOString(), id: head?.id ?? "" });
     const fields = parseFieldsParam(c.req.query("fields"));
     const format = (c.req.query("format") ?? "").trim().toLowerCase();
-    if (format === "toon") {
+    // S-05: only run the SQL for the groups the caller asked for. `?fields=cursor` used to run
+    // inbox (2) + summary (4) + head (1) statements and then delete their results.
+    const isToon = format === "toon";
+    const wanted = !isToon && fields ? new Set(fields) : null;
+    const needInbox = !wanted || wanted.has("inbox");
+    const needSummary = !wanted || wanted.has("summary");
+    const needCursor = !wanted || wanted.has("cursor");
+    const [items, summary, head] = await Promise.all([
+      needInbox ? readAgentInbox(ctx.deps.storage, auth.agentId, limitInfo.value) : Promise.resolve([]),
+      needSummary ? readWorkspaceSummary(ctx) : Promise.resolve(null),
+      needCursor
+        ? ctx.deps.storage
+            .first<{ updated_at: string; id: string }>("SELECT updated_at, id FROM memos ORDER BY updated_at DESC, id DESC LIMIT 1")
+            .catch(() => null)
+        : Promise.resolve(null),
+    ]);
+    const cursor = formatSyncCursor({ updatedAt: head?.updated_at ?? new Date(0).toISOString(), id: head?.id ?? "" });
+    if (isToon) {
+      // TOON always prints every group; the skip above only happens for JSON with `fields=`.
+      const fullSummary = summary ?? {};
       const wanted = fields ? new Set(fields) : null;
       const lines: string[] = [
-        `OK|mode=bootstrap|actor=${toonCell(auth.agentId, 64)}|cursor=${toonCell(cursor, 120)}|inbox=${items.length}|notes=${Number(summary.notes ?? 0)}|trashed=${Number(summary.trashed ?? 0)}`,
+        `OK|mode=bootstrap|actor=${toonCell(auth.agentId, 64)}|cursor=${toonCell(cursor, 120)}|inbox=${items.length}|notes=${Number(fullSummary.notes ?? 0)}|trashed=${Number(fullSummary.trashed ?? 0)}`,
       ];
       if (!wanted || wanted.has("summary")) {
-        const budget = (summary.write_budget ?? {}) as { used?: number; budget?: number; state?: string };
+        const budget = (fullSummary.write_budget ?? {}) as { used?: number; budget?: number; state?: string };
         lines.push(
-          `SUMMARY|notes=${Number(summary.notes ?? 0)}|archived=${Number(summary.archived ?? 0)}|pinned=${Number(summary.pinned ?? 0)}|trashed=${Number(summary.trashed ?? 0)}|tags=${(summary.tags as unknown[] | undefined)?.length ?? 0}|humans=${Number(summary.humans ?? 0)}|agents=${Number(summary.agents ?? 0)}|budget_used=${Number(budget.used ?? 0)}|budget=${Number(budget.budget ?? 0)}|state=${toonCell(budget.state, 16)}`,
+          `SUMMARY|notes=${Number(fullSummary.notes ?? 0)}|archived=${Number(fullSummary.archived ?? 0)}|pinned=${Number(fullSummary.pinned ?? 0)}|trashed=${Number(fullSummary.trashed ?? 0)}|tags=${(fullSummary.tags as unknown[] | undefined)?.length ?? 0}|humans=${Number(fullSummary.humans ?? 0)}|agents=${Number(fullSummary.agents ?? 0)}|budget_used=${Number(budget.used ?? 0)}|budget=${Number(budget.budget ?? 0)}|state=${toonCell(budget.state, 16)}`,
         );
       }
       if (!wanted || wanted.has("inbox")) {
@@ -694,13 +709,15 @@ export function registerMcpRoute(app: App, prefix: ApiPrefix, ctx: AppContext): 
           });
         }
         if (method === "tools/list") {
-          const result = { tools: MCP_TOOLS, ttlMs: MCP_TOOLS_TTL_MS, cacheScope: "workspace" };
           // Cache at the HTTP layer too: the result is workspace-wide and changes only with a
           // deploy, so the ETag is computed over the result (not the request id).
-          const etag = weakEtagOf(JSON.stringify(result));
+          const etag = MCP_TOOLS_RESULT_ETAG;
           const headers = { ETag: etag, "Cache-Control": "private, max-age=3600", Vary: "Mcp-Method, Mcp-Name" };
           if (etagMatches(c.req.header("if-none-match"), etag)) return c.body(null, 304, headers);
-          return c.json({ jsonrpc: "2.0", id: rpcId, result }, 200, headers);
+          return c.body(`${'{"jsonrpc":"2.0","id":'}${JSON.stringify(rpcId)},"result":${MCP_TOOLS_RESULT_JSON}}`, 200, {
+            ...headers,
+            "Content-Type": "application/json; charset=utf-8",
+          });
         }
         if (method === "tools/call") {
           // #10: arguments are validated by type, not by `String(...)` coercion. An object sent as

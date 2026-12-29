@@ -57,6 +57,20 @@ export const NOTE_CACHE_LIMIT = 50;
 export const WARM_TOP_COUNT = 14;
 export const WARM_STAGGER_MS = 110;
 export const WARM_START_MS = 120;
+/**
+ * Bodies larger than this are not warmed in the background (2026-12-29 token/speed audit).
+ * The first 14 rows of the default feed held four 40–100 KB roadmaps; their bodies + comments
+ * were ~380 KB of the ~440 KB every list load fetched on idle. A small note still opens at 0 ms;
+ * a big one is fetched when it is actually opened.
+ */
+export const WARM_MAX_CHARS = 15000;
+
+/** The subset of a fresh list `warmTopNotes` warms: at most WARM_TOP_COUNT rows, none oversized. */
+export function selectWarmNotes(list: MemoSummary[]): MemoSummary[] {
+  return list
+    .filter((row) => typeof row.content_chars !== "number" || row.content_chars <= WARM_MAX_CHARS)
+    .slice(0, WARM_TOP_COUNT);
+}
 const MAX_DETAIL_INFLIGHT = 4;
 const MAX_COMMENTS_INFLIGHT = 2;
 
@@ -452,7 +466,7 @@ export function useNoteCache(token: string): NoteCache {
     commentsQueueRef.current = [];
     // The first ~14 notes, not 5: a reader's thumb reaches the 6th card long before the first five
     // are read. Bodies land first (4 at a time, 110ms apart) and their comments follow each body.
-    const top = list.slice(0, WARM_TOP_COUNT);
+    const top = selectWarmNotes(list);
     let fired = false;
     const schedule = () => {
       if (fired) return;

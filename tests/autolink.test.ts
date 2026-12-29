@@ -26,6 +26,16 @@ describe("autolink rules (shared trimmer)", () => {
     expect(trimAutolinkUrl("https://en.wikipedia.org/wiki/Foo_(bar).")).toBe("https://en.wikipedia.org/wiki/Foo_(bar)");
     expect(trimAutolinkUrl("https://.")).toBe("");
   });
+
+  it("trims a long trailing run of ')' in linear time and keeps matching parens (S-12)", () => {
+    const raw = "https://example.com/x" + ")".repeat(20000);
+    const t0 = performance.now();
+    expect(trimAutolinkUrl(raw)).toBe("https://example.com/x");
+    expect(performance.now() - t0).toBeLessThan(500);
+    expect(trimAutolinkUrl("https://example.com/(a)")).toBe("https://example.com/(a)");
+    expect(trimAutolinkUrl("https://example.com/a(b)).")).toBe("https://example.com/a(b)");
+    expect(trimAutolinkUrl("https://example.com/a))(")).toBe("https://example.com/a))(");
+  });
 });
 
 describe("SSR markdownToHtml — GFM autolink literals", () => {

@@ -198,12 +198,12 @@ export async function executeNoteQuery(ctx: AppContext, input: QueryInput): Prom
     const useKeyset = Boolean(listKeyset) && keysetEligible;
     const echoOffset = useKeyset ? 0 : pageOffset;
     const listSql = useKeyset
-      ? `SELECT m.id, m.title, m.summary_l0, m.tags_json, m.version, m.last_actor, m.updated_at, m.folder, m.pinned, m.status, m.superseded_by, m.work_state, m.work_actor, m.work_until, m.work_at, m.work_note
+      ? `SELECT m.id, m.title, m.summary_l0, m.tags_json, m.version, m.last_actor, m.updated_at, m.folder, m.pinned, m.status, m.superseded_by, m.work_state, m.work_actor, m.work_until, m.work_at, m.work_note, LENGTH(m.content) AS content_chars
            FROM memos m
           WHERE ${scopeWhere}
             AND (m.pinned < ? OR (m.pinned = ? AND (m.updated_at < ? OR (m.updated_at = ? AND m.id < ?))))
           ${orderBy} LIMIT ?`
-      : `SELECT m.id, m.title, m.summary_l0, m.tags_json, m.version, m.last_actor, m.updated_at, m.folder, m.pinned, m.status, m.superseded_by, m.work_state, m.work_actor, m.work_until, m.work_at, m.work_note
+      : `SELECT m.id, m.title, m.summary_l0, m.tags_json, m.version, m.last_actor, m.updated_at, m.folder, m.pinned, m.status, m.superseded_by, m.work_state, m.work_actor, m.work_until, m.work_at, m.work_note, LENGTH(m.content) AS content_chars
            FROM memos m
           WHERE ${scopeWhere}
           ${orderBy} LIMIT ? OFFSET ?`;
@@ -215,16 +215,20 @@ export async function executeNoteQuery(ctx: AppContext, input: QueryInput): Prom
       { sql: listSql, params: listParams },
     ])) as [Array<{ cnt: number }>, Array<Record<string, unknown>>];
     const total = cntRows[0]?.cnt ?? 0;
-    const hasMore = fetched.length > limit;
-    const items = (hasMore ? fetched.slice(0, limit) : fetched).map(withActorKind);
-    const last = items[items.length - 1];
+    const items = (fetched.length > limit ? fetched.slice(0, limit) : fetched).map(withActorKind);
+    const shaped = shapeRows(items, input.fields, input.max_tokens);
+    // B-03 (2026-12-29 token/speed audit): the cursor follows the rows actually returned. A
+    // `max_tokens` cut used to keep the cursor of the untruncated page, so every row dropped from
+    // the payload was skipped by the next page (10 rows cut to 3 → next offset 10).
+    const returned = shaped.items.length;
+    const hasMore = fetched.length > returned;
+    const last = items[returned - 1];
     const next_cursor = !hasMore || !last
       ? null
       : keysetEligible
         ? `${Number(last.pinned ?? 0)}|${String(last.updated_at)}|${String(last.id)}`
         // An offset cursor: the next page of a title/created order, which has no stable key.
-        : `off|${echoOffset + items.length}`;
-    const shaped = shapeRows(items, input.fields, input.max_tokens);
+        : `off|${echoOffset + returned}`;
     if (format === "toon") {
       return { ok: true, format: "toon", toon: toToon("list", total, echoOffset, shaped.items) };
     }
@@ -277,7 +281,7 @@ export async function executeNoteQuery(ctx: AppContext, input: QueryInput): Prom
         params: [...filterParams, idPrefix.lo, idPrefix.hi, idPrefix.pattern],
       },
       {
-        sql: `SELECT m.id, m.title, m.summary_l0, m.tags_json, m.version, m.last_actor, m.updated_at, m.folder, m.pinned, m.status, m.superseded_by, m.work_state, m.work_actor, m.work_until, m.work_at, m.work_note
+        sql: `SELECT m.id, m.title, m.summary_l0, m.tags_json, m.version, m.last_actor, m.updated_at, m.folder, m.pinned, m.status, m.superseded_by, m.work_state, m.work_actor, m.work_until, m.work_at, m.work_note, LENGTH(m.content) AS content_chars
                 FROM memos m
                WHERE ${scopeWhere} AND m.id >= ? AND m.id < ? AND m.id LIKE ? ESCAPE '\\'
                ${orderBy} LIMIT ? OFFSET ?`,
@@ -310,7 +314,7 @@ export async function executeNoteQuery(ctx: AppContext, input: QueryInput): Prom
     if (pageIds.length === 0) return false;
     const placeholders = pageIds.map(() => "?").join(",");
     const rows = await deps.storage.query<Record<string, unknown>>(
-      `SELECT m.id, m.title, m.summary_l0, m.tags_json, m.version, m.last_actor, m.updated_at, m.folder, m.pinned, m.status, m.superseded_by, m.work_state, m.work_actor, m.work_until, m.work_at, m.work_note
+      `SELECT m.id, m.title, m.summary_l0, m.tags_json, m.version, m.last_actor, m.updated_at, m.folder, m.pinned, m.status, m.superseded_by, m.work_state, m.work_actor, m.work_until, m.work_at, m.work_note, LENGTH(m.content) AS content_chars
          FROM memos m WHERE ${scopeWhere} AND m.id IN (${placeholders})`,
       [...filterParams, ...pageIds],
     );
@@ -330,10 +334,12 @@ export async function executeNoteQuery(ctx: AppContext, input: QueryInput): Prom
     try {
       // The page query is LIMIT/OFFSET-bounded, so its row count is a page size —
       // never the total. Count the whole match set in the same batch.
-      // Statement 2 is the ranking the vector fusion fuses with (LIMIT 60); statement 3 is this
-      // page. Read the other way round, every search on D1 answered with 60 bare `{ id }` rows
+      // Statement 2 is the ranking the vector fusion fuses with (LIMIT 60) and is sent only when a
+      // vector search was started (wantsVector): without a vector adapter it was 60 ids on every
+      // keyword search that nothing ever read (S-04, 2026-12-29 token/speed audit).
+      // Read the other way round, every search on D1 answered with 60 bare `{ id }` rows
       // and ignored limit/offset — the search list lost its titles (contract test 44).
-      const [countRows, rankRows, pageRows] = (await deps.storage.batch([
+      const ftsSpecs: Array<{ sql: string; params: Array<string | number | null> }> = [
         {
           sql: `SELECT COUNT(*) AS cnt
                 FROM memos_fts f
@@ -341,26 +347,32 @@ export async function executeNoteQuery(ctx: AppContext, input: QueryInput): Prom
                 WHERE memos_fts MATCH ? AND ${scopeWhere}`,
           params: [ftsExpr, ...filterParams],
         },
-        {
+      ];
+      if (wantsVector) {
+        ftsSpecs.push({
           sql: `SELECT m.id
                 FROM memos_fts f
                 JOIN memos m ON m.id = f.memo_id
                 WHERE memos_fts MATCH ? AND ${scopeWhere}
                 ORDER BY bm25(memos_fts) LIMIT 60`,
-          params: [ftsExpr, ...filterParams, ],
-        },
-        {
-          sql: `SELECT m.id, m.title, m.summary_l0, m.tags_json, m.version, m.last_actor, m.updated_at, m.folder, m.pinned, m.status, m.superseded_by, m.work_state, m.work_actor, m.work_until, m.work_at, m.work_note
-                FROM memos_fts f
-                JOIN memos m ON m.id = f.memo_id
-                WHERE memos_fts MATCH ? AND ${scopeWhere}
-                ORDER BY m.pinned DESC,
-                         (CASE WHEN lower(m.title) = lower(?) THEN 1 ELSE 0 END) DESC,
-                         bm25(memos_fts)
-                LIMIT ? OFFSET ?`,
-          params: [ftsExpr, ...filterParams, q.trim(), limit, pageOffset],
-        },
-      ])) as [Array<{ cnt: number }>, Array<{ id: string }>, Array<Record<string, unknown>>];
+          params: [ftsExpr, ...filterParams],
+        });
+      }
+      ftsSpecs.push({
+        sql: `SELECT m.id, m.title, m.summary_l0, m.tags_json, m.version, m.last_actor, m.updated_at, m.folder, m.pinned, m.status, m.superseded_by, m.work_state, m.work_actor, m.work_until, m.work_at, m.work_note, LENGTH(m.content) AS content_chars
+              FROM memos_fts f
+              JOIN memos m ON m.id = f.memo_id
+              WHERE memos_fts MATCH ? AND ${scopeWhere}
+              ORDER BY m.pinned DESC,
+                       (CASE WHEN lower(m.title) = lower(?) THEN 1 ELSE 0 END) DESC,
+                       bm25(memos_fts)
+              LIMIT ? OFFSET ?`,
+        params: [ftsExpr, ...filterParams, q.trim(), limit, pageOffset],
+      });
+      const ftsBatch = await deps.storage.batch(ftsSpecs);
+      const countRows = ftsBatch[0] as Array<{ cnt: number }>;
+      const rankRows = (wantsVector ? ftsBatch[1] : []) as Array<{ id: string }>;
+      const pageRows = (wantsVector ? ftsBatch[2] : ftsBatch[1]) as Array<Record<string, unknown>>;
       const ftsTotal = countRows[0]?.cnt ?? 0;
       // Keep mode=fts even when this page is past the last hit (offset > total):
       // a non-zero total must not fall through to the LIKE/vector fallbacks.
@@ -382,7 +394,7 @@ export async function executeNoteQuery(ctx: AppContext, input: QueryInput): Prom
     const [cntRows, listRows] = (await deps.storage.batch([
       { sql: `SELECT COUNT(*) AS cnt FROM memos m WHERE ${scopeWhere} AND ${where}`, params: [...filterParams, ...params] },
       {
-        sql: `SELECT m.id, m.title, m.summary_l0, m.tags_json, m.version, m.last_actor, m.updated_at, m.folder, m.pinned, m.status, m.superseded_by, m.work_state, m.work_actor, m.work_until, m.work_at, m.work_note
+        sql: `SELECT m.id, m.title, m.summary_l0, m.tags_json, m.version, m.last_actor, m.updated_at, m.folder, m.pinned, m.status, m.superseded_by, m.work_state, m.work_actor, m.work_until, m.work_at, m.work_note, LENGTH(m.content) AS content_chars
               FROM memos m WHERE ${scopeWhere} AND ${where}
               ORDER BY m.pinned DESC,
                        (CASE WHEN lower(m.title) = lower(?) THEN 1 ELSE 0 END) DESC,
@@ -401,7 +413,13 @@ export async function executeNoteQuery(ctx: AppContext, input: QueryInput): Prom
   // A noise query stops before the semantic steps: no embedding, no AI expansion, no daily cap.
   if (total === 0 && deps.vector && !noiseQuery) {
     const topK = Math.min(limit + pageOffset, 50);
-    const matches = await deps.vector.search(q, topK).catch(() => []);
+    // Reuse the search already started above (S-11): when it covers this page's K, a second
+    // embedding call for the same query was made and the first promise thrown away.
+    const prefetchedK = Math.min(50, limit + 20);
+    const matches =
+      wantsVector && prefetchedK >= topK
+        ? await vectorPromise
+        : await deps.vector.search(q, topK).catch(() => []);
     const seen = new Set<string>();
     const ranked = [...matches]
       .sort((a, b) => b.score - a.score)
@@ -410,7 +428,7 @@ export async function executeNoteQuery(ctx: AppContext, input: QueryInput): Prom
       const ids = ranked.map((m) => m.id);
       const ph = ids.map(() => "?").join(",");
       const rows = await deps.storage.query<Record<string, unknown>>(
-        `SELECT m.id, m.title, m.summary_l0, m.tags_json, m.version, m.last_actor, m.updated_at, m.folder, m.pinned, m.status, m.superseded_by, m.work_state, m.work_actor, m.work_until, m.work_at, m.work_note
+        `SELECT m.id, m.title, m.summary_l0, m.tags_json, m.version, m.last_actor, m.updated_at, m.folder, m.pinned, m.status, m.superseded_by, m.work_state, m.work_actor, m.work_until, m.work_at, m.work_note, LENGTH(m.content) AS content_chars
            FROM memos m WHERE ${scopeWhere} AND m.id IN (${ph})`,
         [...filterParams, ...ids],
       );
@@ -439,7 +457,7 @@ export async function executeNoteQuery(ctx: AppContext, input: QueryInput): Prom
       const [countRows, rows] = (await deps.storage.batch([
         { sql: `SELECT COUNT(*) AS cnt FROM memos m WHERE ${scopeWhere} AND (${where})`, params: [...filterParams, ...params] },
         {
-          sql: `SELECT m.id, m.title, m.summary_l0, m.tags_json, m.version, m.last_actor, m.updated_at, m.folder, m.pinned, m.status, m.superseded_by, m.work_state, m.work_actor, m.work_until, m.work_at, m.work_note
+          sql: `SELECT m.id, m.title, m.summary_l0, m.tags_json, m.version, m.last_actor, m.updated_at, m.folder, m.pinned, m.status, m.superseded_by, m.work_state, m.work_actor, m.work_until, m.work_at, m.work_note, LENGTH(m.content) AS content_chars
                 FROM memos m WHERE ${scopeWhere} AND (${where})
                 ORDER BY m.pinned DESC, m.updated_at DESC LIMIT ? OFFSET ?`,
           params: [...filterParams, ...params, limit, pageOffset],

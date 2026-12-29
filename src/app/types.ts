@@ -41,6 +41,13 @@ export interface AppDeps {
    */
   ensureBlogSchema?: () => Promise<void>;
   /**
+   * Create the Phase 3/4 ops tables once per isolate (and the blog columns where the host does not
+   * ensure them). The Worker memoises this across requests: a fresh app is built per request, so
+   * the in-app promise re-ran 5 `CREATE … IF NOT EXISTS` statements + 2 PRAGMA reads on every
+   * authenticated call's telemetry tail. Absent on Node/tests → the in-app per-app memo is used.
+   */
+  sharedOpsTables?: () => Promise<void>;
+  /**
    * Extra ids to treat as people (`HUMAN_ACTORS`, comma-separated or already split). Generic
    * words (`human`, `owner`, `admin`, `user`, `web`, `ui`) are always included; anyone who signs
    * in is added at runtime, so this is only for pre-seeding a deployment.

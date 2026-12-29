@@ -57,11 +57,16 @@ export function scanPublicPii(text: string): PiiScanResult {
   const rrnRe = /\b\d{2}(?:0[1-9]|1[0-2])(?:0[1-9]|[12]\d|3[01])[- ]?[1-4]\d{6}\b/g;
   for (const m of normalized.matchAll(rrnRe)) matches.push(m[0]);
 
-  // Credit card numbers (13-19 digits, spaces/hyphens allowed) — Luhn check
-  const ccRe = /\b(?:\d[ -]*?){13,19}\b/g;
+  // Credit card numbers (13-19 digits, spaces/hyphens allowed) — Luhn check + a real card
+  // network prefix. A Luhn-only check flags 1 in 10 random long ids (e.g. the AliExpress
+  // product id 1005005029620590 in a URL), so the digits must also fall in a card network's
+  // IIN/BIN range and must not sit inside a URL or path token.
+  const ccRe = /\b\d(?:[ -]?\d){12,18}\b/g;
   for (const m of normalized.matchAll(ccRe)) {
     const digits = m[0].replace(/[ -]/g, "");
-    if (/^\d{13,19}$/.test(digits) && luhnCheck(digits)) {
+    if (!isCardNumberShape(digits)) continue;
+    if (isCommerceIdContext(normalized, m.index ?? 0, m[0].length)) continue;
+    if (luhnCheck(digits)) {
       matches.push(m[0]);
     }
   }
@@ -101,6 +106,55 @@ export function scanPublicPii(text: string): PiiScanResult {
 
   const uniqueMatches = [...new Set(matches)];
   return { ok: uniqueMatches.length === 0, matches: uniqueMatches };
+}
+
+/**
+ * Card network IIN/BIN prefix + length ranges (Visa, Mastercard, Amex, Diners, Discover,
+ * UnionPay, JCB, Maestro, Mir). Product and order ids can pass Luhn by chance; requiring a
+ * real network prefix keeps card numbers while letting ids such as 1005005029620590 through.
+ */
+function isCardNumberShape(digits: string): boolean {
+  const len = digits.length;
+  const p1 = digits[0];
+  const p2 = Number(digits.slice(0, 2));
+  const p4 = Number(digits.slice(0, 4));
+  // Visa: 4 — 13, 16 or 19 digits
+  if (p1 === "4" && (len === 13 || len === 16 || len === 19)) return true;
+  // Mastercard: 51–55, 2221–2720 — 16 digits
+  if (len === 16 && ((p2 >= 51 && p2 <= 55) || (p4 >= 2221 && p4 <= 2720))) return true;
+  // American Express: 34, 37 — 15 digits
+  if (len === 15 && (p2 === 34 || p2 === 37)) return true;
+  // Diners Club: 300–305, 36, 38, 39 — 14–19 digits
+  if (len >= 14 && len <= 19 && ((p4 >= 3000 && p4 <= 3059) || p2 === 36 || p2 === 38 || p2 === 39)) return true;
+  // UnionPay: 62 — 16–19 digits
+  if (len >= 16 && len <= 19 && p2 === 62) return true;
+  // Discover: 6011, 644–649, 65 — 16–19 digits
+  if (len >= 16 && len <= 19 && (p4 === 6011 || (p4 >= 6440 && p4 <= 6499) || p2 === 65)) return true;
+  // JCB: 3528–3589 — 16–19 digits
+  if (len >= 16 && len <= 19 && p4 >= 3528 && p4 <= 3589) return true;
+  // Maestro: 50, 56–69 — 12–19 digits
+  if (len >= 12 && len <= 19 && (p2 === 50 || (p2 >= 56 && p2 <= 69))) return true;
+  // Mir: 2200–2204 — 16 digits
+  if (len === 16 && p4 >= 2200 && p4 <= 2204) return true;
+  return false;
+}
+
+/**
+ * True when the digits sit in a marketplace product/order URL or query (`/item/…`, `/products/…`,
+ * `?id=…`, `?sku=…`). Those are catalogue ids, not payment data; a card placed in a normal URL
+ * path or page text is still reported.
+ */
+function isCommerceIdContext(text: string, start: number, length: number): boolean {
+  let left = start;
+  while (left > 0 && !/\s/.test(text[left - 1])) left -= 1;
+  let right = start + length;
+  while (right < text.length && !/[\s<>"'()[\]{}]/.test(text[right])) right += 1;
+  const token = text.slice(left, right);
+  if (!token.includes("://") && !/^www\./i.test(token)) return false;
+  return (
+    /\/(?:item|items|product|products|goods|dp|order|orders|sku)\//i.test(token) ||
+    /[?&](?:id|pid|sku|product_?id|item_?id|goods_?id|order_?id)=/i.test(token)
+  );
 }
 
 /** Luhn algorithm for credit card validation. */
@@ -655,7 +709,7 @@ export function isSharePath(pathname: string): boolean {
 
 /** Generate sitemap.xml */
 export function generateSitemapXml(
-  posts: PublicPostRow[],
+  posts: Array<Pick<PublicPostRow, "status" | "slug" | "last_synced_at">>,
   settings: BlogSettingsRow,
   baseUrl: string
 ): string {
@@ -1383,8 +1437,14 @@ export function scheduleState(row: { scheduled_at?: string | null; schedule_stat
  * minute arrives — the same rule a cron flip enforces, applied to the read so a scheduled post
  * cannot leak through a cache or a sitemap one tick early.
  */
-export function isPostLive(row: { status?: string | null; published_at?: string | null; scheduled_at?: string | null }, now = Date.now()): boolean {
+export function isPostLive(
+  row: { status?: string | null; published_at?: string | null; scheduled_at?: string | null; schedule_status?: string | null },
+  now = Date.now(),
+): boolean {
   if (row.status !== undefined && row.status !== "normal") return false;
+  // A canceled schedule is not a publish: without this the post came back at its original
+  // scheduled minute (the read rule only looked at the timestamps, not the cancel flag).
+  if (row.schedule_status === "canceled") return false;
   const publishedAt = row.published_at ? Date.parse(row.published_at) : NaN;
   if (!Number.isNaN(publishedAt) && publishedAt > now) return false;
   const scheduledAt = row.scheduled_at ? Date.parse(row.scheduled_at) : NaN;

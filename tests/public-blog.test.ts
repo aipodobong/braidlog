@@ -340,3 +340,59 @@ it("autolinks a bare URL in the /p/:slug page it serves", async () => {
   expect(html).not.toContain('href="https://code.example/x"');
 });
 });
+describe("public-blog PII scanner — card numbers vs product ids (2026-12-29)", () => {
+  it("does not flag the Luhn-valid AliExpress 16-digit product id, in or out of a URL", () => {
+    // 1005005029620590 passes Luhn but is not a card network number (starts with 10).
+    expect(scanPublicPii("1005005029620590").ok).toBe(true);
+    expect(scanPublicPii("https://ko.aliexpress.com/item/1005005029620590.html").ok).toBe(true);
+    expect(scanPublicPii("[알리 상품](https://www.aliexpress.com/item/1005005029620590.html?spm=a2g0o)").ok).toBe(true);
+    expect(scanPublicPii("주문번호 1005005029620590 입니다").ok).toBe(true);
+    // Luhn-valid random long ids without a card network prefix are not cards either.
+    expect(scanPublicPii("9999999999999996").ok).toBe(true);
+    expect(scanPublicPii("참조 2026123012345678901").ok).toBe(true);
+  });
+
+  it("still detects real card numbers (Visa, Mastercard, Amex) and other PII", () => {
+    for (const card of [
+      "4111 1111 1111 1111",
+      "4111111111111111",
+      "5555 5555 5555 4444",
+      "2223 0000 1048 0649",
+      "3782 822463 10005",
+      "3530 1113 3330 0000",
+      "6011 1111 1111 1117",
+      "4242-4242-4242-4242",
+    ]) {
+      expect(scanPublicPii(`카드번호 ${card} 결제`).ok, card).toBe(false);
+    }
+    // A card number inside a URL path is still a card (only the product-id shape is exempt).
+    expect(scanPublicPii("https://example.com/pay/4111111111111111").ok).toBe(false);
+    // Existing categories keep working.
+    expect(scanPublicPii("010-1234-5678").ok).toBe(false);
+    expect(scanPublicPii("900101-1234567").ok).toBe(false);
+    expect(scanPublicPii("110-123-456789").ok).toBe(false);
+  });
+});
+
+describe("public-blog publish route — AliExpress product URL is not PII (2026-12-29)", () => {
+  it("publishes a post with a 16-digit AliExpress item URL instead of 400 ERR|pii_detected", async () => {
+    const { app, notes } = createHarness("human");
+    notes.set("ali-note-1", {
+      id: "ali-note-1",
+      title: "알리 상품 링크",
+      markdown: "구매 링크: https://ko.aliexpress.com/item/1005005029620590.html",
+      private_flag: 0,
+    });
+    const res = await app.request("/api/public-posts/publish", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        memo_id: "ali-note-1",
+        slug: "ali-item-link",
+        title: "알리 상품 링크",
+        markdown: "구매 링크: https://ko.aliexpress.com/item/1005005029620590.html",
+      }),
+    });
+    expect([200, 201]).toContain(res.status);
+  });
+});

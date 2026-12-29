@@ -42,16 +42,18 @@ export function registerLibraryRoutes(app: App, prefix: ApiPrefix, ctx: AppConte
         },
       ])) as [Array<{ cnt: number }>, Array<Record<string, unknown>>];
       const total = Number(countRows[0]?.cnt ?? 0);
-      const hasMore = fetched.length > limit;
-      const page = hasMore ? fetched.slice(0, limit) : fetched;
+      const page = fetched.length > limit ? fetched.slice(0, limit) : fetched;
       const shaped = shapePage(c, page);
+      // B-03: page the rows actually returned, not the untruncated slice (max_tokens cut).
+      const returned = shaped.items.length;
+      const hasMore = fetched.length > returned;
       return respondJsonWithEtag(c, {
         ok: true,
         total,
         limit,
         offset,
         has_more: hasMore,
-        next_cursor: hasMore ? `off|${offset + page.length}` : null,
+        next_cursor: hasMore ? `off|${offset + returned}` : null,
         items: shaped.items,
         estimated_tokens: shaped.estimated_tokens,
         ...limitClamped,

@@ -115,6 +115,9 @@ const humanActorIdsByStorage = new WeakMap<object, { ids: Set<string>; at: numbe
    */
   let opsSchema: Promise<void> | null = null;
   function ensureOpsTables(): Promise<void> {
+    // The Worker hands in a per-isolate promise (it builds a new app per request); Node/tests
+    // keep the per-app memo below.
+    if (deps.sharedOpsTables) return deps.sharedOpsTables();
     if (!opsSchema) {
       opsSchema = (async () => {
         await ensureOpsSchema(deps.storage);

@@ -44,7 +44,8 @@ import type { ApiPrefix, App, AuthIdentity } from "../types.js";
  * `scheduled_at` is what a cron flip waits for; applying the same rule to every read means a
  * scheduled post cannot leak through a sitemap, an RSS feed or a cached index one tick early.
  */
-const LIVE_SQL = "status = 'normal' AND published_at <= ? AND (scheduled_at IS NULL OR scheduled_at <= ?)";
+const LIVE_SQL =
+  "status = 'normal' AND published_at <= ? AND (scheduled_at IS NULL OR scheduled_at <= ?) AND COALESCE(schedule_status, '') <> 'canceled'";
 
 const SLUG_RE = /^[\p{L}\p{N}]+(?:-[\p{L}\p{N}]+)*$/u;
 const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
@@ -389,6 +390,7 @@ export function registerPublicBlogRoutes(app: App, prefix: ApiPrefix, ctx: AppCo
               `UPDATE public_posts
                   SET slug = ?, title = ?, content_md = ?, excerpt_md = ?, og_video_url = ?, og_image_url = ?,
                       series_id = ?, series_part = ?, series_total = ?, status = 'normal',
+                      schedule_status = NULL, scheduled_at = NULL,
                       published_by = ?, last_synced_at = ?, canonical_url = ?, hreflang_en_url = ?
                 WHERE id = ? AND status = 'deleted'`,
               [
@@ -1280,8 +1282,10 @@ export function registerPublicBlogRoutes(app: App, prefix: ApiPrefix, ctx: AppCo
     const baseUrl = getBaseUrl(c, settings);
     const nowIso = new Date().toISOString();
 
-    const posts = await deps.storage.query<PublicPostRow>(
-      `SELECT * FROM public_posts WHERE ${LIVE_SQL} ORDER BY published_at DESC`,
+    // Only the three columns the sitemap reads: `SELECT *` pulled every post body (tens of KB
+    // each) out of D1 just to print a <loc> and a <lastmod>.
+    const posts = await deps.storage.query<Pick<PublicPostRow, "status" | "slug" | "last_synced_at">>(
+      `SELECT status, slug, last_synced_at FROM public_posts WHERE ${LIVE_SQL} ORDER BY published_at DESC`,
       [nowIso, nowIso],
     );
 

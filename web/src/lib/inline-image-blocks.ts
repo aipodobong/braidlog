@@ -302,7 +302,9 @@ export function isExternalImageSrc(src: string, origin?: string): boolean {
   const compact = (src ?? "").trim().replace(/[\u0000-\u0020\u007f]/g, "");
   if (compact.startsWith("//") || compact.startsWith("/\\") || compact.startsWith("\\\\")) return true;
   if (!/^https?:\/\//i.test(compact)) return false;
-  const base = origin ?? (typeof window === "undefined" ? "" : window.location.origin);
+  // `globalThis.location` keeps this module typechecking in the Worker/Node program too (no DOM lib).
+  const loc = (globalThis as { location?: { origin?: string } }).location;
+  const base = origin ?? loc?.origin ?? "";
   if (!base) return true;
   try {
     return new URL(compact, base).origin !== new URL(base).origin;

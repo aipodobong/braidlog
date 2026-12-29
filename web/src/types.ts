@@ -17,6 +17,8 @@ export interface MemoSummary {
   folder: string;
   pinned: number;
   status: string;
+  /** `LENGTH(content)` hint from the list endpoint: the client skips warming oversized notes. */
+  content_chars?: number;
 }
 
 export interface MemoDetail {

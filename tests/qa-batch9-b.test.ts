@@ -319,6 +319,30 @@ describe("9-B · bake, preview and the scheduled flip", () => {
     await storage.execute("UPDATE public_posts SET scheduled_at = ? WHERE id = ?", [new Date(Date.now() - 1000).toISOString(), published.body.id]);
     const result = await flipDuePosts(storage);
     expect(result.flipped).toBe(0);
+    // X-01 (2026-12-29): a canceled schedule must not become public after its minute passes.
+    const row = await storage.first<{ schedule_status: string; published_at: string; scheduled_at: string }>(
+      "SELECT schedule_status, published_at, scheduled_at FROM public_posts WHERE id = ?",
+      [published.body.id],
+    );
+    expect(row?.schedule_status).toBe("canceled");
+    expect(
+      isPostLive({ status: "normal", published_at: row?.published_at, scheduled_at: row?.scheduled_at, schedule_status: "canceled" }),
+    ).toBe(false);
+    expect((await app.request(`/p/${published.body.slug}`)).status).toBe(404);
+    expect((await app.request(`/p/${published.body.slug}.md`)).status).toBe(404);
+    expect((await app.request("/sitemap.xml")).status).toBe(200);
+    expect(await (await app.request("/sitemap.xml")).text()).not.toContain(`/p/${published.body.slug}`);
+    // Scheduling again revives it: pending + a due minute flips it live for real.
+    const again = await app.request(`/api/v1/public-posts/${published.body.id}/schedule`, {
+      method: "POST",
+      headers: human,
+      body: JSON.stringify({ at: new Date(Date.now() + 3600_000).toISOString() }),
+    });
+    expect(again.status).toBe(200);
+    await storage.execute("UPDATE public_posts SET scheduled_at = ? WHERE id = ?", [new Date(Date.now() - 1000).toISOString(), published.body.id]);
+    const flipped = await flipDuePosts(storage);
+    expect(flipped.flipped).toBe(1);
+    expect((await app.request(`/p/${published.body.slug}`)).status).toBe(200);
   });
 });
 
