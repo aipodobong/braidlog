@@ -218,7 +218,7 @@ function ImageCard({
           onChange={(event) => onCaption(event.target.value)}
           placeholder={t("inlineImage.captionPlaceholder")}
           aria-label={t("inlineImage.caption")}
-          className="h-8 min-w-[110px] flex-1 rounded-lg border px-2 text-[12px] outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)]"
+          className="h-8 w-full min-w-0 rounded-lg border px-2 text-[12px] outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)] sm:w-auto sm:min-w-[110px] sm:flex-1"
           style={{ borderColor: "var(--border)", backgroundColor: "var(--bg)" }}
         />
         {replaceImage && (
