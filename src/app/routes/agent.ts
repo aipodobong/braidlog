@@ -1,6 +1,6 @@
 import { blogTransition } from "../../lib/blog-lifecycle.js";
 // Agent-facing surfaces: the guide, byte telemetry, insights and the MCP endpoint.
-import { AGENT_GUIDE, MAX_COMMENT_BYTES, MAX_TAGS, MAX_TAG_LEN } from "../constants.js";
+import { AGENT_GUIDE, QUICK_GUIDE, MAX_COMMENT_BYTES, MAX_TAGS, MAX_TAG_LEN } from "../constants.js";
 import { batchChanges, errText, errWithHint } from "../errors.js";
 import { readTextWithLimit } from "../http/body.js";
 import { noteWebUrl } from "../http/note-url.js";
@@ -107,7 +107,7 @@ const MCP_TOOLS = [
   {
     name: "list_comments",
     description:
-      "List the comments on a note (id accepts a short prefix). Lean by default: view=summary cuts each content to 200 chars; pass view=full for the whole text; optional limit 1..500 and since=<iso> or <created_at>|<id>; items carry parent_id (NULL = top-level, else the root comment id) and parent_author",
+      "List the comments on a note (id accepts a short prefix). Start with view=summary&limit=10, then since=created_at|id. REST defaults to 500 full (50 × 4,000 B = 200,000 B). MCP defaults to limit=50. Lean by default: view=summary cuts each content to 200 chars; pass view=full for the whole text; optional limit 1..500 and since=<iso> or <created_at>|<id>; items carry parent_id (NULL = top-level, else the root comment id) and parent_author",
     inputSchema: {
       type: "object",
       properties: {
@@ -316,7 +316,7 @@ function toonCell(value: unknown, max = 140): string {
 export function registerAgentGuideRoute(app: App, prefix: ApiPrefix, ctx: AppContext): void {
   // 2. Agent Guide — static text: ETag/304 and an hour of cache instead of re-sending 8 KB each turn.
   app.get(`${prefix}/agent/guide`, (c) =>
-    respondTextWithEtag(c, AGENT_GUIDE, "text/plain; charset=utf-8", {
+    respondTextWithEtag(c, c.req.query("view") === "quick" ? QUICK_GUIDE : AGENT_GUIDE, "text/plain; charset=utf-8", {
       cacheControl: "public, max-age=3600",
       vary: "Accept-Encoding",
     }),
@@ -699,7 +699,7 @@ export function registerMcpRoute(app: App, prefix: ApiPrefix, ctx: AppContext): 
               // directly, and `Mcp-Method` / `Mcp-Name` headers are accepted as an alternative to
               // naming the method and tool in the JSON body.
               instructions: [
-                "Braidlog MCP is stateless: call tools/list or tools/call directly, no initialize needed.",
+                "Start with GET /api/v1/agent/guide?view=quick. Braidlog MCP is stateless: call tools/list or tools/call directly, no initialize needed.",
                 "Tools: get_inbox, ack_inbox, query_notes, read_note, list_comments, ingest_note, get_summary, update_note, add_comment, append_note, patch_note, organize_note, toggle_todo.",
                 "Start each turn with get_inbox; ack what you handled with ack_inbox. read_note accepts view=summary|outline|full, since_version, section=<heading>, todos=open|done|all and a short id prefix.",
                 "Prefer append_note / patch_note / toggle_todo over update_note: one call, no full-body rewrite. update_note requires expected_version; a stale write answers -32009 with current_version.",
@@ -821,7 +821,7 @@ export function registerMcpRoute(app: App, prefix: ApiPrefix, ctx: AppContext): 
                 ? [memo.id, sinceIso, limit + 1]
                 : [memo.id, limit + 1];
             const rows = await deps.storage.query<Record<string, unknown>>(
-              `SELECT id, content, author, created_at, updated_at, parent_id,
+              `SELECT id, ${view === "summary" ? "substr(content,1,200) AS content" : "content"}, author, created_at, updated_at, parent_id,
                       (SELECT p.author FROM comments p WHERE p.id = comments.parent_id) AS parent_author
                  FROM comments WHERE ${where} ORDER BY created_at ASC, id ASC LIMIT ?`,
               sqlParams,

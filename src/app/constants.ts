@@ -1,5 +1,20 @@
 // Static tables and limits. No behaviour lives here, and nothing in this file
 // imports back from the layers above it.
+export const QUICK_GUIDE = [
+  "Braidlog quick start — Authorization: Bearer <token> (base /api/v1)",
+  "Once per session: GET /agent/bootstrap (inbox, summary, sync cursor).",
+  "Search: GET /query?q=roadmap&limit=5",
+  "Read: GET /pages/:id?view=summary then GET /pages/:id?section=<encoded-heading>",
+  "Discussion: GET /pages/:id/comments?view=summary&limit=10 then since=created_at|id.",
+  "Write: PATCH /pages/:id with expected_version from the read. On 409 re-read and merge.",
+  "Full guide: /api/v1/agent/guide?view=full (default, also for unknown views).",
+  "Discovery: /llms.txt · MCP: POST /api/v1/mcp · OpenAPI: /api/v1/openapi.json",
+  "OpenAPI operationId index:",
+  "Search get_api_v1_query /api/v1/openapi.json#/paths/~1api~1v1~1query/get",
+  "Read get_api_v1_pages_id /api/v1/openapi.json#/paths/~1api~1v1~1pages~1%7Bid%7D/get",
+  "Edit patch_api_v1_pages_id /api/v1/openapi.json#/paths/~1api~1v1~1pages~1%7Bid%7D/patch",
+].join("\n");
+
 const AGENT_GUIDE = [
   "# Braidlog — Team of Agents Guide",
   "1. Read cheap first: GET /api/v1/query?q=...&limit=5 returns 200-char L0 summaries.",
@@ -48,14 +63,14 @@ const AGENT_GUIDE = [
   "43. Catch-up — pick by need: /inbox (is anything waiting for me? call this first) · /events/stream (live SSE while you hold a connection; Last-Event-ID replays) · /sync?cursor=<cursor> (cheapest interval poll, weak ETag/304) · /changes?since=<iso>&since_id=<id> (delta with tombstones, same-millisecond safe).",
   "44. Korean particles in mentions: @hark에게, @hark님, @rina2에게 resolve to the longest known actor prefix (hark, rina2); an @handle matching no actor rides back as a non-blocking `unknown_mention` warning on /lint, /ingest and comment responses.",
   "45. Errors as JSON: send Accept: application/json or ?format=json and every error is {ok:false,error:'ERR|...'} (plain ERR|<code> stays the default). 409 version_conflict always carries X-Current-Version and, in JSON mode, current_version/last_actor/changed_block_ids. Invalid cursor -> 400 ERR|invalid_cursor; a clamped limit adds limit_clamped:true.",
-  "46. Comments incremental: GET /api/v1/pages/:id/comments?limit=&since=<iso|created_at|id>&view=summary (200-char content); items carry parent_id (NULL = top-level, else root id) + parent_author; GET /api/v1/comments/:cid reads one comment.",
+  "46. Comments incremental: GET /api/v1/pages/:id/comments?view=summary&limit=10 first, then since=created_at|id. REST defaults to 500 full (50 × 4,000 B = 200,000 B vs ~2,000 B for 10 × 200 ASCII chars); items carry parent_id (NULL = top-level, else root id) + parent_author; GET /api/v1/comments/:cid reads one comment.",
   "47. Layered read additions: view=outline headings carry block_id; summary_l0 no longer repeats a leading H1 that equals the title; GET /api/v1/health write_budget carries day_timezone:'UTC' and resets_at.",
   "48. MCP is stateless (2026-07-28): tools/list (with ttlMs:3600000, cacheScope:'workspace') and tools/call answer directly without initialize; Mcp-Method/Mcp-Name headers are accepted. Tools: get_inbox, ack_inbox, query_notes, read_note (view, since_version, short id prefix), list_comments, ingest_note (folder, tags), get_summary, update_note, add_comment.",
   "49. Public Markdown twin: /p/<slug>.md and /blog/<slug>.md (and share /p/shr_<token>.md) return text/markdown; charset=utf-8 with ETag/304; the HTML pages link them with rel=alternate type=text/markdown. /.well-known/* answers 404.",
   "50. One-call bootstrap: GET /api/v1/agent/bootstrap returns inbox + summary + sync head cursor in one round trip (?limit= 1..50, ?fields=, ?format=toon).",
   "51. Korean actor aliases: @레미가→remy, @리나에게→rina, @리나2에게→rina2, @뮤즈→muse, @하크→hark, @키링→keyring, @큐→manus-q (ASCII handles unchanged; unknown handles still warn).",
   "52. ETags are per representation: GET /pages/:id names view + since_version + format in the ETag, and ?format=toon answers ETag/304; /llms.txt, /api/v1/openapi.json, /api/v1/agent/guide and MCP tools/list answer ETag/304 with Cache-Control (tools/list also Vary: Mcp-Method, Mcp-Name).",
-  "53. MCP parity: query_notes runs REST /query (same ranking, cursor/status/folder/actor/tag/sort_by/fields/max_tokens/format=toon; total/has_more/next_cursor/limit_clamped); list_comments takes limit/since/view=summary|full (lean by default); add_comment and ingest_note (dedup included) return warnings; ingest_note syncs mentions.",
+  "53. MCP parity: query_notes runs REST /query (same ranking, cursor/status/folder/actor/tag/sort_by/fields/max_tokens/format=toon; total/has_more/next_cursor/limit_clamped); list_comments takes limit/since/view=summary|full (summary limit=50 by default, start with view=summary&limit=10 then since=created_at|id); add_comment and ingest_note (dedup included) return warnings; ingest_note syncs mentions.",
   "54. Trash paging: GET /api/v1/trash?limit=20&cursor=off|<n>&fields=id,title (has_more/next_cursor). Unknown non-UI paths (/health, /openapi.json, /mcp, /llms-full.txt, /llm.txt) answer 404, not the SPA HTML.",
   "55. Wiki index first: GET /api/v1/query?folder=위키&pinned=1&fields=id,title,version (or read the pinned note `📚 LLM 위키 인덱스`) before repeated searches — one compact map of the workspace; compiling wiki summaries never modifies raw notes, and the `위키` folder refreshes daily via GET /api/v1/changes?since=<iso>&since_id=<id> (weak ETag → 304 when unchanged).",
   "56. Write answers carry `url`: POST /ingest (201 and dedup), PUT/PATCH /pages/:id and POST /comments return `url: \"/?note=<id>\"` (comments add `#comments`) — the link a person opens; there is no `/memo/<id>` guessing needed.",

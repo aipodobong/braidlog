@@ -463,3 +463,22 @@ describe("public Markdown twins (/p/:slug.md, /blog/:slug.md, /p/shr_:token.md)"
     expect(await shareShell.text()).toContain(`/p/${token}.md`);
   });
 });
+
+it("serves a separately cacheable quick guide with a working operation index", async () => {
+  const { app } = setup();
+  const url = "/api/v1/agent/guide?view=quick";
+  const full = await app.request("/api/v1/agent/guide");
+  const quick = await app.request(url);
+  const etag = quick.headers.get("etag")!;
+  expect(etag).toBeTruthy();
+  expect(etag).not.toBe(full.headers.get("etag"));
+  expect(quick.headers.get("cache-control")).toContain("max-age");
+  expect((await app.request(url, { headers: { "If-None-Match": etag } })).status).toBe(304);
+  const body = await quick.text();
+  expect(Buffer.byteLength(body)).toBeLessThanOrEqual(2000);
+  for (const term of ["Bearer", "bootstrap", "limit=5", "view=summary", "section=", "expected_version", "openapi.json", "/mcp", "/llms.txt"]) expect(body).toContain(term);
+  const spec = await asJson(await app.request("/api/v1/openapi.json"));
+  for (const [path, method] of [["query", "get"], ["pages/{id}", "get"], ["pages/{id}", "patch"]]) {
+    expect(body).toContain(spec.paths["/api/v1/" + path][method].operationId);
+  }
+});

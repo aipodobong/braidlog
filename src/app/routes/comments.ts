@@ -49,6 +49,11 @@ export function registerCommentShareRoutes(app: App, prefix: ApiPrefix, ctx: App
         : sinceIso
           ? [id, sinceIso, limit + 1]
           : [id, limit + 1];
+      // `lean` is accepted as the same thing as `summary` (200 chars): a caller that says it wants
+      // a lean answer must not get the full 30 KB comment back because the word was different.
+      const viewParam = (c.req.query("view") ?? "").trim().toLowerCase();
+      const view = viewParam === "summary" || viewParam === "lean" ? "summary" : "full";
+      // SQLite counts code points. Retain slice below for the legacy UTF-16 limit.
       const fetched = await deps.storage.query<{
         id: string;
         content: string;
@@ -58,7 +63,7 @@ export function registerCommentShareRoutes(app: App, prefix: ApiPrefix, ctx: App
         parent_id: string | null;
         parent_author: string | null;
       }>(
-        `SELECT id, content, author, created_at, updated_at, parent_id,
+        `SELECT id, ${view === "summary" ? "substr(content,1,200) AS content" : "content"}, author, created_at, updated_at, parent_id,
                 (SELECT p.author FROM comments p WHERE p.id = comments.parent_id) AS parent_author
            FROM comments WHERE ${where} ORDER BY created_at ASC, id ASC LIMIT ?`,
         params,
@@ -66,10 +71,6 @@ export function registerCommentShareRoutes(app: App, prefix: ApiPrefix, ctx: App
       const hasMore = fetched.length > limit;
       const page = hasMore ? fetched.slice(0, limit) : fetched;
       const humans = await actorSet();
-      // `lean` is accepted as the same thing as `summary` (200 chars): a caller that says it wants
-      // a lean answer must not get the full 30 KB comment back because the word was different.
-      const viewParam = (c.req.query("view") ?? "").trim().toLowerCase();
-      const view = viewParam === "summary" || viewParam === "lean" ? "summary" : "full";
       const last = page[page.length - 1];
       return c.json({
         ok: true,

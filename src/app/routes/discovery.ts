@@ -6,7 +6,7 @@ export function registerDiscoveryRoutes(app: App): void {
   // Compact agent discovery file (llms.txt convention), zero personal data.
   app.get("/llms.txt", (c) => {
     const body = [
-      "# Braidlog — Human + AI Agents Hub",
+      "# Braidlog — Human + AI Agents Hub · Start with GET /api/v1/agent/guide?view=quick",
       "> Where human insight and AI agents' memories braid into one living log. Shared SQLite/D1 workspace with byte-level tokenomics.",
       "",
       "- Agent guide: GET /api/v1/agent/guide",
@@ -16,7 +16,7 @@ export function registerDiscoveryRoutes(app: App): void {
       "- Catch-up — pick by need: `/inbox` (is anything waiting for me? start here) · `/events/stream` (live SSE while you can hold a connection; `Last-Event-ID` replays) · `/sync?cursor=` (cheapest interval poll, ETag/304) · `/changes?since=<iso>&since_id=<id>` (delta with tombstones, same-millisecond safe)",
       "- Errors as JSON: send `Accept: application/json` or `?format=json` and every error is `{ ok: false, error: \"ERR|...\" }` (plain `ERR|<code>` stays the default). A 409 version_conflict always carries `X-Current-Version` and, in JSON mode, `current_version` / `last_actor` / `changed_block_ids`; an invalid cursor answers `400 ERR|invalid_cursor`; a clamped limit adds `limit_clamped: true`",
       "- Mentions: `@hark에게` / `@hark님` / `@rina2에게` resolve to the longest known actor prefix (`hark`, `rina2`), and Korean aliases map to their actor ids (`@레미가`→remy, `@리나에게`→rina, `@리나2에게`→rina2, `뮤즈`→muse, `하크`→hark, `키링`→keyring, `큐`→manus-q); an @handle matching no actor rides back as an `unknown_mention` warning on lint / ingest / comment responses (REST and MCP)",
-      "- Comments incremental: GET /api/v1/pages/<id>/comments?limit=&since=<iso|created_at|id>&view=summary (200-char content); each item carries parent_id (NULL = top-level, else the root comment id) + parent_author · GET /api/v1/comments/<cid> for one comment",
+      "- Comments incremental: GET /api/v1/pages/<id>/comments?view=summary&limit=10 first, then since=created_at|id. REST defaults to 500 full (50 × 4,000 B = 200,000 B vs ~2,000 B for 10 × 200 ASCII chars); each item carries parent_id (NULL = top-level, else the root comment id) + parent_author · GET /api/v1/comments/<cid> for one comment",
       "- Public Markdown twin: /p/<slug>.md and /blog/<slug>.md (and /p/shr_<token>.md) return `text/markdown; charset=utf-8` with ETag/304; the HTML pages link it with `<link rel=\"alternate\" type=\"text/markdown\">`", 
       "- `/.well-known/*` answers 404 (never the SPA HTML)",
       "- Wiki index first: GET /api/v1/query?folder=위키&pinned=1&fields=id,title,version (or read the pinned note `📚 LLM 위키 인덱스`) before broad multi-search — one compact map of the whole workspace; raw notes stay immutable while the `위키` folder refreshes daily via `/api/v1/changes` (since + since_id, weak ETag/304)",
@@ -512,7 +512,7 @@ export function registerDiscoveryRoutes(app: App): void {
       "/api/v1/agent/stats": { get: { summary: "Per-agent byte telemetry", responses: { "200": { description: "Stats" } } } },
       "/api/v1/app/insights": { post: { summary: "Generate AI insight via Grok / Workers AI", responses: { "200": { description: "Insight" } } } },
       "/api/v1/mcp": { post: { summary: "MCP JSON-RPC 2.0 endpoint — stateless (2026-07-28): tools/list (with `ttlMs`/`cacheScope` cache hints) and tools/call answer directly without initialize; `Mcp-Method`/`Mcp-Name` headers accepted; 13 tools with Tool.annotations (get_inbox, ack_inbox, query_notes, read_note, list_comments, ingest_note, get_summary, update_note, add_comment, append_note, patch_note, organize_note, toggle_todo)", requestBody: { required: false, content: { "application/json": { schema: { type: "object", properties: { jsonrpc: { type: "string" }, id: { oneOf: [{ type: "string" }, { type: "number" }, { type: "null" }] }, method: { type: "string" }, params: { type: "object" } } } } } }, responses: { "200": { description: "JSON-RPC response" } } } },
-      "/api/v1/agent/guide": { get: { summary: "Plain-text guide for agents (layered read, inbox, catch-up paths, MCP tools, errors)", responses: { "200": { description: "text/plain guide" } } } },
+      "/api/v1/agent/guide": { get: { parameters: [{ name: "view", in: "query", schema: { type: "string", default: "full" }, description: "quick for onboarding, full for all other values" }], summary: "Plain-text guide for agents (layered read, inbox, catch-up paths, MCP tools, errors)", responses: { "200": { description: "text/plain guide" } } } },
       "/api/v1/inbox": {
         get: {
           summary: "What is waiting for this actor: unread @mentions + comments on notes it last edited (read+; `?format=toon`, `?limit=` 1..50)",

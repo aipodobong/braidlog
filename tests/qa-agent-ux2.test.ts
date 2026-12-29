@@ -560,3 +560,29 @@ describe("trash pagination + fields, non-UI paths, OpenAPI completion", () => {
     expect(doc.paths["/api/v1/proxy/image"].get.security).toEqual([]);
   });
 });
+
+it("pages same-time replies identically in REST and MCP with the original UTF-16 cutoff", async () => {
+  const { app, storage, write, read } = setup();
+  const note = await seed(app, write, "# Reply paging");
+  const content = "한😀".repeat(120);
+  const at = "2026-01-01T00:00:00.000Z";
+  for (let i = 0; i < 11; i++) {
+    await storage.execute("INSERT INTO comments(id,memo_id,author,content,created_at,updated_at,parent_id) VALUES(?,?,?,?,?,?,?)",
+      ["c" + (10 + i), note.id, i ? "reply" : "root", content, at, at, i ? "c10" : null]);
+  }
+  const url = "/api/v1/pages/" + note.id + "/comments";
+  const rest = async (query: string) => asJson(await app.request(url + query, { headers: read }));
+  expect((await rest("")).items[0].content).toBe(content);
+  for (const list of [
+    (since: string) => rest("?view=summary&limit=10&since=" + encodeURIComponent(since)),
+    (since: string) => tool(app, read, "list_comments", { id: note.id, limit: 10, since }),
+  ]) {
+    const first = await list("");
+    expect(first.items).toHaveLength(10);
+    expect(first.items[1].content).toBe(content.slice(0, 200));
+    expect(first.next_cursor).toBe(at + "|c19");
+    const last = await list(first.next_cursor);
+    expect(last.has_more).toBe(false);
+    expect(last.items).toEqual([expect.objectContaining({ id: "c20", parent_id: "c10", parent_author: "root" })]);
+  }
+});

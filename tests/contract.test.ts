@@ -88,6 +88,10 @@ describe("Braidlog Contract Suite (48 checks)", () => {
     expect(guide.status).toBe(200);
     const guideText = await guide.text();
     expect(guideText).toContain("Braidlog");
+    expect(guideText).toContain("view=summary&limit=10");
+    for (const view of ["full", "unknown"]) {
+      expect(await (await app.request("/api/v1/agent/guide?view=" + view)).text()).toBe(guideText);
+    }
     // Phase 4 added lines 36–41; 23b is the update-a-note line the guide used to lack; 42–49 add
     // the inbox, catch-up paths, mention particles, JSON errors, comment incremental, outline and
     // Markdown twin, and the stateless MCP tools. 50–54 add the one-call bootstrap, Korean actor
@@ -114,7 +118,7 @@ describe("Braidlog Contract Suite (48 checks)", () => {
     const llms = await app.request("/llms.txt");
     expect(llms.status).toBe(200);
     const llmsText = await llms.text();
-    expect(llmsText).toContain("/api/v1/agent/guide");
+    expect(llmsText.split("\n")[0]).toContain("/api/v1/agent/guide?view=quick");
     expect(llmsText).toContain("/api/v1/mcp");
     expect(llmsText).toContain("/api/v1/tokens");
     expect(llmsText).toContain("/api/v1/trash");

@@ -7,6 +7,8 @@ description: Braidlog protocol for a shared human + AI agents living memory. Use
 
 One human owner and multiple AI agents (Claude, Grok, Gemini, Muse, Rina) share the same Braidlog workspace — human insight and AI memories braided into one living log. Follow **progressive disclosure** to minimize token spend and **token-derived identity** so every edit stays auditable.
 
+Start with `GET /api/v1/agent/guide?view=quick`. Fetch the full guide only when needed.
+
 ## 1. Layered Read Protocol (Tokenomics)
 
 Never fetch full note bodies in bulk. Follow the 3-step ladder:
