@@ -10,6 +10,7 @@ import { NodeSqliteAdapter } from "../src/storage/sqlite-adapter.js";
 import { selectWarmNotes, WARM_MAX_CHARS, WARM_TOP_COUNT } from "../web/src/hooks/useNoteCache";
 import type { MemoSummary } from "../web/src/types";
 
+const readSource = (rel: string) => readFileSync(new URL(rel, import.meta.url), "utf8");
 const initSql = readFileSync(new URL("../migrations/0001_init.sql", import.meta.url), "utf8");
 
 function setup() {
@@ -124,6 +125,20 @@ describe("page ETag separates content_md / blocks / all representations (B-04)",
       });
       expect(same.status, include).toBe(304);
     }
+  });
+});
+
+describe("service worker contract — /api is never intercepted (BUG-2 audit, 2026-12-30)", () => {
+  it("returns from the fetch handler before any respondWith for /api and /api/...", () => {
+    const sw = readSource("../web/public/sw.js");
+    const handler = sw.slice(sw.indexOf('addEventListener("fetch"'));
+    const early = handler.indexOf('url.pathname === "/api" || url.pathname.startsWith("/api/")');
+    const firstRespond = handler.indexOf("respondWith");
+    expect(early).toBeGreaterThan(-1);
+    expect(firstRespond).toBeGreaterThan(early);
+    expect(handler.slice(early, early + 120)).toContain("return;");
+    // The catch-all branches must not mention /api.
+    expect(handler.slice(firstRespond)).not.toContain("/api");
   });
 });
 
