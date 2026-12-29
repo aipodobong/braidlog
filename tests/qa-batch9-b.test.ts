@@ -31,10 +31,11 @@ const H_ADMIN = { Authorization: "Bearer tok-admin", "Content-Type": "applicatio
 const H_WRITE = { Authorization: "Bearer tok-write", "Content-Type": "application/json" };
 const H_READ = { Authorization: "Bearer tok-read" };
 
-function setup(options: { webPush?: boolean } = {}) {
+function setup(options: { webPush?: boolean; aiHtml?: string } = {}) {
   const storage = new NodeSqliteAdapter(":memory:", initSql);
   const app = createBraidlogApp({
     storage,
+    ai: options.aiHtml ? { expandQuery: async () => [], summarize: async () => ({ model: "test", summary: options.aiHtml! }) } : undefined,
     webPush: options.webPush
       ? { publicKey: "unused-in-this-suite", privateKey: "unused", subject: "mailto:test@example.com" }
       : undefined,
@@ -825,5 +826,81 @@ describe("9-B · MCP collaboration tools", () => {
     expect(sw).toContain("openWindow");
     // `/api` must still never be served from a cache.
     expect(sw).toContain('url.pathname === "/api"');
+  });
+});
+
+describe("public copy safety", () => {
+  it("checks decoded HTML before publish, immediate replacement and scheduled approval", async () => {
+    const { app, storage } = setup({ aiHtml: "<p>ai&commat;example.org</p>" });
+    const human = await signIn(app);
+    const note = await seedNote(app, "Safe title", "Clean Markdown");
+    const bad = "<p>test<strong>&commat;</strong>example.org</p>";
+    for (const html of [bad, '<img alt="010&#45;1234-5678">', "<p>010-<em>1234</em>-5678</p>"]) {
+      const denied = await publish(app, human, note.id, { html });
+      expect(denied.status).toBe(400);
+      expect(denied.body.error).toBe("ERR|pii_detected");
+    }
+    const safe = '<p>Approved</p><a href="https://ko.aliexpress.com/item/1005005029620590.html">Item</a>';
+    const { body, status } = await publish(app, human, note.id, { html: safe });
+    expect(status).toBe(201);
+    const rejected = await app.request("/api/v1/public-posts/" + body.id + "/draft-html", {
+      method: "PUT", headers: human, body: JSON.stringify({ html: bad }),
+    });
+    expect(rejected.status).toBe(400);
+    const ai = await app.request("/api/v1/public-posts/" + body.id + "/bake", {
+      method: "POST", headers: human, body: JSON.stringify({ use_ai: true }),
+    });
+    expect(ai.status).toBe(400);
+    expect(await ai.text()).toContain("ERR|pii_detected");
+    const page = () => app.request("/p/" + body.slug);
+    expect(await (await page()).text()).toContain("Approved");
+    await storage.execute("UPDATE public_posts SET scheduled_at = '2020-01-01', schedule_status = 'pending', draft_html = ?", [bad]);
+    expect((await page()).status).toBe(404);
+    expect((await flipDuePosts(storage)).flipped).toBe(0);
+    expect((await page()).status).toBe(404);
+    expect(await storage.first("SELECT schedule_status, published_html FROM public_posts")).toMatchObject({
+      schedule_status: "canceled", published_html: expect.stringContaining("Approved"),
+    });
+    expect(await storage.first("SELECT snippet FROM mentions WHERE target_actor = (SELECT published_by FROM public_posts)"))
+      .toMatchObject({ snippet: expect.stringContaining("pii_detected") });
+  });
+
+  it("rolls back failed blog writes and keeps archived copies private through restore", async () => {
+    const { app, storage } = setup();
+    const human = await signIn(app);
+    const note = await seedNote(app, "Atomic copy", "Clean text");
+    const published = await publish(app, human, note.id);
+    const path = "/api/v1/pages/" + note.id;
+    const page = () => app.request("/p/" + published.body.slug);
+    const mutate = (suffix = "", method = "DELETE") => app.request(path + suffix, { method, headers: H_ADMIN });
+    for (const [op, suffix, method] of [["UPDATE", "", "DELETE"], ["UPDATE", "/archive", "POST"], ["DELETE", "?hard=true", "DELETE"]]) {
+      await storage.execute("CREATE TRIGGER fail_copy BEFORE " + op + " ON public_posts BEGIN SELECT RAISE(ABORT, 'copy failure'); END");
+      expect((await mutate(suffix, method)).status).toBe(500);
+      await storage.execute("DROP TRIGGER fail_copy");
+      expect((await page()).status).toBe(200);
+      expect(await storage.first("SELECT status FROM memos WHERE id = ?", [note.id])).toMatchObject({ status: "normal" });
+    }
+    const batch = storage.batch.bind(storage);
+    storage.batch = async statements => {
+      if (statements[0].sql.includes("SET status = 'trashed'")) {
+        await storage.execute("UPDATE memos SET version = version + 1 WHERE id = ?", [note.id]);
+      }
+      return batch(statements);
+    };
+    expect((await mutate()).status).toBe(409);
+    storage.batch = batch;
+    expect((await page()).status).toBe(200);
+    expect((await mutate("/archive", "POST")).status).toBe(200);
+    expect((await mutate()).status).toBe(200);
+    expect((await mutate("/restore", "POST")).status).toBe(200);
+    expect((await page()).status).toBe(404);
+    expect(await storage.first("SELECT status FROM public_posts")).toMatchObject({ status: "archived" });
+    await storage.execute("UPDATE memos SET status = 'trashed' WHERE id = ?", [note.id]);
+    await storage.execute("UPDATE public_posts SET status = 'normal'");
+    expect((await page()).status).toBe(404);
+    storage.execRaw(readFileSync(new URL("../migrations/0018_public_post_visibility.sql", import.meta.url), "utf8"));
+    expect(await storage.first("SELECT status FROM public_posts")).toMatchObject({ status: "deleted" });
+    expect((await mutate("?hard=true")).status).toBe(200);
+    expect(await storage.first("SELECT id FROM public_posts")).toBeNull();
   });
 });

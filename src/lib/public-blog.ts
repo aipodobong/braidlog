@@ -1433,9 +1433,7 @@ export function scheduleState(row: { scheduled_at?: string | null; schedule_stat
 /**
  * Is this post readable by an anonymous visitor?
  *
- * A post with a future `scheduled_at` exists (its link, its HTML) but is not live until the
- * minute arrives — the same rule a cron flip enforces, applied to the read so a scheduled post
- * cannot leak through a cache or a sitemap one tick early.
+ * Scheduled posts stay private until the cron flip approves the draft, even past the due minute.
  */
 export function isPostLive(
   row: { status?: string | null; published_at?: string | null; scheduled_at?: string | null; schedule_status?: string | null },
@@ -1444,7 +1442,7 @@ export function isPostLive(
   if (row.status !== undefined && row.status !== "normal") return false;
   // A canceled schedule is not a publish: without this the post came back at its original
   // scheduled minute (the read rule only looked at the timestamps, not the cancel flag).
-  if (row.schedule_status === "canceled") return false;
+  if (row.schedule_status === "canceled" || (row.scheduled_at && row.schedule_status !== "done")) return false;
   const publishedAt = row.published_at ? Date.parse(row.published_at) : NaN;
   if (!Number.isNaN(publishedAt) && publishedAt > now) return false;
   const scheduledAt = row.scheduled_at ? Date.parse(row.scheduled_at) : NaN;

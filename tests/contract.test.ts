@@ -6640,3 +6640,15 @@ describe("a tag count is the list its own press opens", () => {
     expect(safeAvatarValue(null)).toBeNull();
   });
 });
+
+it("allows trash and restore on hosts without public_posts", async () => {
+  const { app, storage } = setupTestApp();
+  const headers = { Authorization: "Bearer tok-write", "Content-Type": "application/json" };
+  const { id } = await asJson(await app.request("/api/v1/ingest", {
+    method: "POST", headers, body: JSON.stringify({ content: "# No blog" }),
+  }));
+  await storage.execute("DROP TABLE IF EXISTS public_posts");
+  const path = "/api/v1/pages/" + id;
+  expect((await app.request(path, { method: "DELETE", headers })).status).toBe(200);
+  expect((await app.request(path + "/restore", { method: "POST", headers })).status).toBe(200);
+});

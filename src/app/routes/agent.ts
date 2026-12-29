@@ -1,3 +1,4 @@
+import { blogTransition } from "../../lib/blog-lifecycle.js";
 // Agent-facing surfaces: the guide, byte telemetry, insights and the MCP endpoint.
 import { AGENT_GUIDE, MAX_COMMENT_BYTES, MAX_TAGS, MAX_TAG_LEN } from "../constants.js";
 import { batchChanges, errText, errWithHint } from "../errors.js";
@@ -1509,6 +1510,7 @@ export function registerMcpRoute(app: App, prefix: ApiPrefix, ctx: AppContext): 
                 sql: "UPDATE memos SET folder = ?, pinned = ?, status = ?, tags_json = ?, superseded_by = ?, last_actor = ?, updated_at = ?, version = ? WHERE id = ? AND version = ? AND status != 'trashed'",
                 params: [folder, pinned, status, JSON.stringify(tags), nextSupersededBy, auth.agentId, now, nextVersion, row.id, row.version],
               },
+              ...(status === "archived" ? await blogTransition(deps.storage, row.id, "archived", nextVersion) : []),
               {
                 sql: `INSERT INTO memo_snapshots (id, memo_id, version, content, reason, actor, created_at)
                       SELECT ?, ?, ?, ?, 'organize', ?, ?

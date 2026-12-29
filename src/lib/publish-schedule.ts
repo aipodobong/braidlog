@@ -12,6 +12,7 @@
  * The flip is idempotent and paged: a run that dies halfway leaves the rest `pending`, and the
  * next minute picks them up. Nothing here touches a note that is not due.
  */
+import { scanPublicHtml } from "./public-html.js";
 import type { StorageAdapter } from "../storage/adapter.js";
 
 export interface FlipResult {
@@ -28,7 +29,6 @@ export const FLIP_BATCH = 25;
 interface DueRow {
   id: string;
   memo_id: string;
-  slug: string;
   draft_html: string | null;
   scheduled_at: string;
 }
@@ -40,7 +40,7 @@ export async function flipDuePosts(storage: StorageAdapter, now: Date = new Date
   let rows: DueRow[];
   try {
     rows = await storage.query<DueRow>(
-      `SELECT id, memo_id, slug, draft_html, scheduled_at
+      `SELECT id, memo_id, draft_html, scheduled_at
          FROM public_posts
         WHERE scheduled_at IS NOT NULL
           AND scheduled_at <= ?
@@ -56,21 +56,38 @@ export async function flipDuePosts(storage: StorageAdapter, now: Date = new Date
   for (const row of rows) {
     const baked = typeof row.draft_html === "string" && row.draft_html.trim() ? row.draft_html : null;
     try {
+      // Recheck legacy drafts and bind approval to this exact schedule and HTML.
+      const guard = "id = ? AND scheduled_at = ? AND draft_html IS ? AND (schedule_status IS NULL OR schedule_status = 'pending')";
+      const params = [row.id, row.scheduled_at, row.draft_html];
+      if (baked && !scanPublicHtml(baked).ok) {
+        await storage.batch([
+          {
+            sql: `INSERT OR IGNORE INTO mentions (id, memo_id, source_type, source_id, target_actor, mentioned_by, snippet, created_at)
+                  SELECT ?, memo_id, 'note', ?, published_by, 'braidlog', 'Scheduled publication held: ERR|pii_detected. Review the HTML draft.', ?
+                  FROM public_posts WHERE ${guard}`,
+            params: [crypto.randomUUID(), "publish:" + row.id + ":" + row.scheduled_at, nowIso, ...params],
+          },
+          { sql: "UPDATE public_posts SET schedule_status = 'canceled' WHERE " + guard, params },
+        ]);
+        continue;
+      }
       if (baked) {
-        await storage.execute(
+        const update = await storage.execute(
           `UPDATE public_posts
               SET published_html = ?, html_baked_at = ?, published_at = ?, last_synced_at = ?, schedule_status = 'done'
-            WHERE id = ? AND (schedule_status IS NULL OR schedule_status = 'pending')`,
-          [baked, nowIso, row.scheduled_at, nowIso, row.id],
+            WHERE ${guard}`,
+          [baked, nowIso, row.scheduled_at, nowIso, ...params],
         );
+        if (!update.changes) continue;
       } else {
         // No bake: the post goes live and the reader renders its Markdown (GFM fallback).
-        await storage.execute(
+        const update = await storage.execute(
           `UPDATE public_posts
               SET published_html = NULL, published_at = ?, last_synced_at = ?, schedule_status = 'done'
-            WHERE id = ? AND (schedule_status IS NULL OR schedule_status = 'pending')`,
-          [row.scheduled_at, nowIso, row.id],
+            WHERE ${guard}`,
+          [row.scheduled_at, nowIso, ...params],
         );
+        if (!update.changes) continue;
         result.fallback += 1;
       }
       result.flipped += 1;

@@ -1,3 +1,4 @@
+import { blogTransition } from "../../lib/blog-lifecycle.js";
 // One note: read, block patch, full replace, organise, delete and restore.
 import { MAX_TAGS, MAX_INGEST_BYTES, FILE_REF_RE } from "../constants.js";
 import { errText, errWithHint, hintsWanted, receivedFields, batchChanges } from "../errors.js";
@@ -879,6 +880,7 @@ export function registerNoteWriteRoutes(app: App, prefix: ApiPrefix, ctx: AppCon
           sql: "UPDATE memos SET pinned = ?, status = ?, last_actor = ?, updated_at = ?, version = ? WHERE id = ? AND version = ? AND status != 'trashed'",
           params: [pinned, status, auth.agentId, now, nextVersion, id, current.version],
         },
+        ...(status === "archived" ? await blogTransition(deps.storage, id, "archived", nextVersion) : []),
         {
           // The snapshot of the note as it was before the flag change, so `history` shows why the
           // version moved. Inserted only when this request's own guarded UPDATE landed.
@@ -915,9 +917,6 @@ export function registerNoteWriteRoutes(app: App, prefix: ApiPrefix, ctx: AppCon
         ) {
           return { ok: false };
         }
-      }
-      if (status === "archived") {
-        await deps.storage.execute("UPDATE public_posts SET status = 'archived' WHERE memo_id = ?", [id]).catch(() => {});
       }
       return { ok: true, id, pinned: Boolean(pinned), status, version: nextVersion, updated_at: now };
     };
@@ -1027,6 +1026,7 @@ export function registerNoteWriteRoutes(app: App, prefix: ApiPrefix, ctx: AppCon
           sql: "UPDATE memos SET folder = ?, pinned = ?, status = ?, tags_json = ?, superseded_by = ?, last_actor = ?, updated_at = ?, version = ? WHERE id = ? AND version = ? AND status != 'trashed'",
           params: [folder, pinned, status, JSON.stringify(tags), nextSupersededBy, c.get("auth").agentId, now, nextVersion, id, row.version],
         },
+        ...(status === "archived" ? await blogTransition(deps.storage, id, "archived", nextVersion) : []),
         {
           sql: `INSERT INTO memo_snapshots (id, memo_id, version, content, reason, actor, created_at)
                 SELECT ?, ?, ?, ?, 'organize', ?, ?
@@ -1143,9 +1143,9 @@ export function registerNoteDeleteRoutes(app: App, prefix: ApiPrefix, ctx: AppCo
           { sql: "DELETE FROM public_shares WHERE memo_id = ?", params: [id] },
           { sql: "DELETE FROM mentions WHERE memo_id = ?", params: [id] },
           { sql: "DELETE FROM wikilink_refs WHERE src_id = ?", params: [id] },
+          ...await blogTransition(deps.storage, id, "purge"),
           { sql: "DELETE FROM memos WHERE id = ?", params: [id] },
         ]);
-        await deps.storage.execute("DELETE FROM public_posts WHERE memo_id = ?", [id]).catch(() => {});
         if (deps.vector) await deps.vector.delete(id).catch(() => {});
         // Only purge blobs no other note still references (trashed notes count: they can come back).
         let filesDeleted = 0;
@@ -1175,7 +1175,6 @@ export function registerNoteDeleteRoutes(app: App, prefix: ApiPrefix, ctx: AppCo
       // only remove notes inside the folders its token was issued for.
       const guarded = guardResponse(c, checkNoteWrite(auth, row));
       if (guarded) return guarded;
-      await clearMentions(deps, "note", id);
       const now = new Date().toISOString();
       const nextVersion = row.version + 1;
       // A delete is a write: it bumps `version` under the same optimistic guard as an edit, so an
@@ -1186,6 +1185,7 @@ export function registerNoteDeleteRoutes(app: App, prefix: ApiPrefix, ctx: AppCo
           sql: "UPDATE memos SET status = 'trashed', deleted_at = ?, last_actor = ?, updated_at = ?, version = ? WHERE id = ? AND version = ? AND status != 'trashed'",
           params: [now, auth.agentId, now, nextVersion, id, row.version],
         },
+        ...await blogTransition(deps.storage, id, "trashed", nextVersion),
         {
           sql: `INSERT INTO memo_snapshots (id, memo_id, version, content, reason, actor, created_at)
                 SELECT ?, ?, ?, ?, 'delete', ?, ?
@@ -1197,7 +1197,7 @@ export function registerNoteDeleteRoutes(app: App, prefix: ApiPrefix, ctx: AppCo
       if (batchChanges(delRes[0]) !== 1 && !(await memoStatusApplied(id, "trashed", nextVersion))) {
         return raceConflictResponse(c, deps, actorSet, id, row.version);
       }
-      await deps.storage.execute("UPDATE public_posts SET status = 'deleted' WHERE memo_id = ?", [id]).catch(() => {});
+      await clearMentions(deps, "note", id);
       await emitChange(c, "note.deleted", { id, title: row.title, version: nextVersion }, auth.agentId, { soft: true });
       return c.json({ ok: true, id, status: "trashed", version: nextVersion, deleted_at: now });
     });
@@ -1218,20 +1218,13 @@ export function registerNoteDeleteRoutes(app: App, prefix: ApiPrefix, ctx: AppCo
       const nextVersion = row.version + 1;
       // Restoring is a write too: another device that restored (or purged) the same note first
       // wins, and this call reports a conflict rather than double-writing the state.
-      const restored = await deps.storage.execute(
-        "UPDATE memos SET status = 'normal', deleted_at = NULL, last_actor = ?, updated_at = ?, version = ? WHERE id = ? AND version = ? AND status = 'trashed'",
-        [auth.agentId, now, nextVersion, id, row.version],
-      );
-      if (restored.changes !== 1 && !(await memoStatusApplied(id, "normal", nextVersion))) {
+      const restored = await deps.storage.batch([
+        { sql: "UPDATE memos SET status = 'normal', deleted_at = NULL, last_actor = ?, updated_at = ?, version = ? WHERE id = ? AND version = ? AND status = 'trashed'", params: [auth.agentId, now, nextVersion, id, row.version] },
+        ...await blogTransition(deps.storage, id, "restore", nextVersion, now),
+      ]);
+      if (batchChanges(restored[0]) !== 1 && !(await memoStatusApplied(id, "normal", nextVersion))) {
         return raceConflictResponse(c, deps, actorSet, id, row.version);
       }
-      // Trashing a published note marks its public post `deleted`; restoring it puts the post
-      // back, so the author does not find a dead link and a republish that answers 409
-      // `ERR|already_published` (QA muse P2). A post the author unpublished is a deleted row,
-      // not this one, so a deliberate unpublish is never revived.
-      await deps.storage
-        .execute("UPDATE public_posts SET status = 'normal', last_synced_at = ? WHERE memo_id = ? AND status = 'deleted'", [now, id])
-        .catch(() => {});
       await safeSyncWikilinkEdges(id, row.content);
       await syncInboundWikilinks(row.title, id).catch(() => 0);
       await syncNoteMentions(deps, actorSet, id, row.content, auth.agentId);

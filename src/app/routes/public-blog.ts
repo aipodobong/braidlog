@@ -1,3 +1,4 @@
+import { scanPublicHtml } from "../../lib/public-html.js";
 // Public Blog Mode — route handlers.
 // Human-only write routes (403 for agent tokens), public read routes (no auth, never query private `notes`).
 import { MAX_INGEST_BYTES } from "../constants.js";
@@ -45,7 +46,10 @@ import type { ApiPrefix, App, AuthIdentity } from "../types.js";
  * scheduled post cannot leak through a sitemap, an RSS feed or a cached index one tick early.
  */
 const LIVE_SQL =
-  "status = 'normal' AND published_at <= ? AND (scheduled_at IS NULL OR scheduled_at <= ?) AND COALESCE(schedule_status, '') <> 'canceled'";
+  `status = 'normal' AND published_at <= ?
+   AND (scheduled_at IS NULL OR (scheduled_at <= ? AND schedule_status = 'done'))
+   AND COALESCE(schedule_status, '') <> 'canceled'
+   AND EXISTS (SELECT 1 FROM memos m WHERE m.id = public_posts.memo_id AND m.status = 'normal')`;
 
 const SLUG_RE = /^[\p{L}\p{N}]+(?:-[\p{L}\p{N}]+)*$/u;
 const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
@@ -283,8 +287,6 @@ export function registerPublicBlogRoutes(app: App, prefix: ApiPrefix, ctx: AppCo
     const humanErr = await requireHuman(c);
     if (humanErr) return humanErr;
 
-    const readyErr = await ensureBlogTables();
-    if (readyErr) return readyErr;
 
     const auth = c.get("auth");
     const body = ((await readJsonBody(c, 128 * 1024)).value ?? {}) as Record<string, any>;
@@ -300,7 +302,7 @@ export function registerPublicBlogRoutes(app: App, prefix: ApiPrefix, ctx: AppCo
       content: string;
       updated_at: string;
       created_at: string;
-    }>("SELECT id, title, content, updated_at, created_at FROM memos WHERE id = ? AND status != 'trashed'", [body.memo_id]);
+    }>("SELECT id, title, content, updated_at, created_at FROM memos WHERE id = ? AND status = 'normal'", [body.memo_id]);
 
     if (!memo) {
       return c.text(errText("page_not_found", 404).body, 404);
@@ -331,6 +333,16 @@ export function registerPublicBlogRoutes(app: App, prefix: ApiPrefix, ctx: AppCo
     if (!pii.ok) {
       return c.json({ ok: false, error: "ERR|pii_detected", count: pii.matches.length }, 400);
     }
+
+    const rawBake = typeof body.html === "string" ? body.html : typeof body.draft_html === "string" ? body.draft_html : "";
+    const sanitized = rawBake.trim() ? sanitizeAuthorHtml(extractArticleHtml(unfence(rawBake))) : null;
+    if (sanitized) {
+      const scan = scanPublicHtml(sanitized.html);
+      if (!scan.ok) return c.json({ ok: false, error: "ERR|pii_detected", count: scan.matches.length }, 400);
+    }
+
+    const readyErr = await ensureBlogTables();
+    if (readyErr) return readyErr;
 
     // Extract OG media
     const ogMedia = extractOgMedia(memo.content);
@@ -380,6 +392,9 @@ export function registerPublicBlogRoutes(app: App, prefix: ApiPrefix, ctx: AppCo
     let { canonicalUrl, hreflangEnUrl } = urlsFor(slug);
     let inserted = { changes: 0 };
     const excerpt = typeof body.excerpt_md === "string" && body.excerpt_md.trim() ? body.excerpt_md.trim() : null;
+    // Commit the approved HTML with the snapshot so a failed write cannot leave a partial post.
+    const bake = sanitized?.html.trim() ? sanitized.html : null;
+    const bakeParams = [bake, bake ? now : null, bake ? auth.agentId : null, bake, bake ? now : null];
     const seriesId = typeof body.series_id === "string" && body.series_id.trim() ? body.series_id.trim() : null;
     for (let attempt = 0; attempt < 3; attempt += 1) {
       try {
@@ -391,6 +406,7 @@ export function registerPublicBlogRoutes(app: App, prefix: ApiPrefix, ctx: AppCo
                   SET slug = ?, title = ?, content_md = ?, excerpt_md = ?, og_video_url = ?, og_image_url = ?,
                       series_id = ?, series_part = ?, series_total = ?, status = 'normal',
                       schedule_status = NULL, scheduled_at = NULL,
+                      draft_html = ?, draft_html_at = ?, draft_html_by = ?, published_html = ?, html_baked_at = ?,
                       published_by = ?, last_synced_at = ?, canonical_url = ?, hreflang_en_url = ?
                 WHERE id = ? AND status = 'deleted'`,
               [
@@ -403,6 +419,7 @@ export function registerPublicBlogRoutes(app: App, prefix: ApiPrefix, ctx: AppCo
                 seriesId,
                 seriesPart,
                 seriesTotal,
+                ...bakeParams,
                 auth.agentId,
                 now,
                 canonicalUrl,
@@ -411,8 +428,8 @@ export function registerPublicBlogRoutes(app: App, prefix: ApiPrefix, ctx: AppCo
               ],
             )
           : await deps.storage.execute(
-              `INSERT INTO public_posts (id, memo_id, slug, title, content_md, excerpt_md, og_video_url, og_image_url, series_id, series_part, series_total, status, published_at, published_by, last_synced_at, canonical_url, hreflang_en_url)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'normal', ?, ?, ?, ?, ?)
+              `INSERT INTO public_posts (id, memo_id, slug, title, content_md, excerpt_md, og_video_url, og_image_url, series_id, series_part, series_total, status, published_at, published_by, last_synced_at, canonical_url, hreflang_en_url, draft_html, draft_html_at, draft_html_by, published_html, html_baked_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'normal', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
            ON CONFLICT(memo_id) DO NOTHING`,
               [
                 postId,
@@ -431,6 +448,7 @@ export function registerPublicBlogRoutes(app: App, prefix: ApiPrefix, ctx: AppCo
                 now,
                 canonicalUrl,
                 hreflangEnUrl,
+                ...bakeParams,
               ],
             );
         break;
@@ -453,23 +471,7 @@ export function registerPublicBlogRoutes(app: App, prefix: ApiPrefix, ctx: AppCo
       return c.json({ ok: false, error: "ERR|already_published" }, 409);
     }
 
-    // A bake may come with the publish (an agent that already wrote the HTML). It is sanitised
-    // here and becomes both the stored draft and the served page; without one the reader renders
-    // the Markdown, which is the GFM fallback.
-    let bakedRemoved: number | null = null;
-    const rawBake = typeof body.html === "string" ? body.html : typeof body.draft_html === "string" ? body.draft_html : "";
-    if (rawBake.trim()) {
-      const sanitized = sanitizeAuthorHtml(extractArticleHtml(unfence(rawBake)));
-      if (sanitized.html.trim()) {
-        bakedRemoved = sanitized.removed;
-        await deps.storage.execute(
-          `UPDATE public_posts
-              SET draft_html = ?, draft_html_at = ?, draft_html_by = ?, published_html = ?, html_baked_at = ?
-            WHERE id = ?`,
-          [sanitized.html, now, auth.agentId, sanitized.html, now, postId],
-        );
-      }
-    }
+    const bakedRemoved = bake ? sanitized!.removed : null;
 
     // Emit change event
     await (emitChange as any)(c, "public_post.published", { id: memo.id, version: null }, auth.agentId, { post_id: postId, slug });
@@ -755,6 +757,15 @@ export function registerPublicBlogRoutes(app: App, prefix: ApiPrefix, ctx: AppCo
   // DIRECT PUBLISHING (Phase 4 · 9-B): the prompt, the bake, the schedule and the flip
   // ============================================================
 
+  // Save the draft and any immediate public replacement in one statement.
+  async function saveBake(id: string, html: string, actor: string, now: string, live: boolean) {
+    await deps.storage.execute(
+      `UPDATE public_posts SET draft_html = ?, draft_html_at = ?, draft_html_by = ?, last_synced_at = ?
+        ${live ? ", published_html = ?, html_baked_at = ?" : ""} WHERE id = ?`,
+      [html, now, actor, now, ...(live ? [html, now] : []), id],
+    );
+  }
+
   /** A post by id (the human routes speak in post ids, not slugs). */
   async function postById(id: string): Promise<PublicPostRow | null> {
     return deps.storage.first<PublicPostRow>("SELECT * FROM public_posts WHERE id = ?", [id]);
@@ -842,22 +853,12 @@ export function registerPublicBlogRoutes(app: App, prefix: ApiPrefix, ctx: AppCo
     const article = extractArticleHtml(unfence(body.html));
     if (!article.trim()) return c.json({ ok: false, error: "ERR|empty_html" }, 400);
     const sanitized = sanitizeAuthorHtml(article);
+    const scan = scanPublicHtml(sanitized.html);
+    if (!scan.ok) return c.json({ ok: false, error: "ERR|pii_detected", count: scan.matches.length }, 400);
     if (!sanitized.html.trim()) return c.json({ ok: false, error: "ERR|empty_html" }, 400);
     const now = new Date().toISOString();
-    await deps.storage.execute(
-      "UPDATE public_posts SET draft_html = ?, draft_html_at = ?, draft_html_by = ?, last_synced_at = ? WHERE id = ?",
-      [sanitized.html, now, c.get("auth").agentId, now, post.id],
-    );
     const live = isPostLive(post);
-    // A bake on a post that is already public becomes the served page immediately; otherwise it
-    // waits for the schedule (or the next publish).
-    if (live) {
-      await deps.storage.execute("UPDATE public_posts SET published_html = ?, html_baked_at = ? WHERE id = ?", [
-        sanitized.html,
-        now,
-        post.id,
-      ]);
-    }
+    await saveBake(post.id, sanitized.html, c.get("auth").agentId, now, live);
     return c.json({
       ok: true,
       id: post.id,
@@ -905,18 +906,11 @@ export function registerPublicBlogRoutes(app: App, prefix: ApiPrefix, ctx: AppCo
       article = markdownToHtml(post.content_md, post.title);
     }
     const sanitized = sanitizeAuthorHtml(article);
+    const scan = scanPublicHtml(sanitized.html);
+    if (!scan.ok) return c.json({ ok: false, error: "ERR|pii_detected", count: scan.matches.length }, 400);
     const now = new Date().toISOString();
-    await deps.storage.execute(
-      "UPDATE public_posts SET draft_html = ?, draft_html_at = ?, draft_html_by = ?, last_synced_at = ? WHERE id = ?",
-      [sanitized.html, now, c.get("auth").agentId, now, post.id],
-    );
-    if (isPostLive(post)) {
-      await deps.storage.execute("UPDATE public_posts SET published_html = ?, html_baked_at = ? WHERE id = ?", [
-        sanitized.html,
-        now,
-        post.id,
-      ]);
-    }
+    const live = isPostLive(post);
+    await saveBake(post.id, sanitized.html, c.get("auth").agentId, now, live);
     return c.json({
       ok: true,
       id: post.id,

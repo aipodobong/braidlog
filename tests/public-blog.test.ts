@@ -91,7 +91,7 @@ author_name: "Test Human",
 const storage = {
 async first(sql: string, params?: unknown[]): Promise<any> {
 const normalized = sql.toLowerCase();
-if ((normalized.includes("from memos") || normalized.includes("from notes")) && params && params[0]) {
+if (!normalized.includes("from public_posts") && (normalized.includes("from memos") || normalized.includes("from notes")) && params && params[0]) {
 const n = notes.get(String(params[0]));
 return n ? ({ ...n, content: n.markdown } as any) : null;
 }
