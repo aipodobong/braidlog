@@ -60,6 +60,15 @@ markdown: "Welcome to our public blog post.\n\n",
 private_flag: 0,
 },
 ],
+[
+"autolink-note-1",
+{
+id: "autolink-note-1",
+title: "Autolink Page",
+markdown: "상품 링크: https://ko.aliexpress.com/item/1005004991960263.html\n\n| 품목 | 링크 |\n| --- | --- |\n| 센서등 | (https://www.coupang.com/vp/products/8017906289) |\n\n`https://code.example/x`",
+private_flag: 0,
+},
+],
 ]);
 
 const publicPosts = new Map<string, PostRecord>();
@@ -305,5 +314,29 @@ it("blocks XSS, SSRF ULA/nip.io, PII variants, RSS CDATA breaks, and /en/en/ sit
   expect(rss).toContain("]]]]><![CDATA[>");
 
   expect(stripEmptyNextActions("### 다음 액션\n없음")).toBe("");
+});
+
+it("autolinks a bare URL in the /p/:slug page it serves", async () => {
+  const { app } = createHarness("human");
+  const url = "https://ko.aliexpress.com/item/1005004991960263.html";
+  const pubRes = await app.request("/api/public-posts/publish", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      memo_id: "autolink-note-1",
+      slug: "autolink-page",
+      title: "Autolink Page",
+    }),
+  });
+  expect([200, 201]).toContain(pubRes.status);
+  const page = await app.request("/p/autolink-page");
+  expect(page.status).toBe(200);
+  const html = await page.text();
+  expect(html).toContain(`<a href="${url}" target="_blank" rel="noopener noreferrer">${url}</a>`);
+  expect(html).toContain(
+    `<a href="https://www.coupang.com/vp/products/8017906289" target="_blank" rel="noopener noreferrer">https://www.coupang.com/vp/products/8017906289</a>`,
+  );
+  expect(html).toContain("<code>https://code.example/x</code>");
+  expect(html).not.toContain('href="https://code.example/x"');
 });
 });

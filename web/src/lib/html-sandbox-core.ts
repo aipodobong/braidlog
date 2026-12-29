@@ -8,6 +8,7 @@
  * three would already stop a script; the three together mean a pasted draft cannot reach the
  * workspace even if one layer is relaxed by a future browser.
  */
+import { autolinkHtmlText } from "../../../src/lib/autolink.js";
 
 const UNSAFE_BLOCK = /<\s*(script|iframe|object|embed|form|base|link|meta)\b[\s\S]*?<\s*\/\s*\1\s*>/gi;
 const UNSAFE_SELF_CLOSING = /<\s*(script|iframe|object|embed|form|base|link|meta)\b[^>]*\/?>/gi;
@@ -86,7 +87,8 @@ function inlineToHtml(text: string): string {
     const safe = /^(https?:|mailto:|#|\/)/i.test(href) ? href : "#";
     return `<a href="${safe}" target="_blank" rel="noopener noreferrer">${label}</a>`;
   });
-  return out;
+  // A bare URL in the exported HTML links the same way it does in the note view.
+  return autolinkHtmlText(out);
 }
 
 /**

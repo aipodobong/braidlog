@@ -6,6 +6,7 @@
  * without a Hono app and keeps the route file focused on wiring.
  */
 import { extractTitle, extractSummaryL0, stripFrontmatter } from "./note-utils.js";
+import { autolinkHtmlText } from "./autolink.js";
 import type { StorageAdapter } from "../storage/adapter.js";
 import { BLOG_DDL, BLOG_SQL, ensurePublicBlogSchema as ensurePublicBlogSchemaStorage } from "../storage/schema.js";
 
@@ -823,6 +824,10 @@ export function markdownToHtml(md: string, title?: string): string {
     const safe = sanitizePublicUrl(url);
     return safe ? `<a href="${safe}" target="_blank" rel="noopener noreferrer">${label}</a>` : label;
   });
+
+  // GFM autolink literals: a bare `http(s)://…` in prose is a link here too, the same as the
+  // app's MarkdownView. Runs after the code and link passes so their contents are skipped.
+  html = autolinkHtmlText(html);
 
   // Bullet lists
   html = html.replace(/^\- (.+)$/gm, "<li>$1</li>");

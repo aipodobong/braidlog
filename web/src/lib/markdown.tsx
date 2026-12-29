@@ -3,6 +3,7 @@ import type { CSSProperties, ReactNode } from "react";
 import { Check, Copy } from "lucide-react";
 import { isTableDelimiterRow, parseInlineLink, splitTableRow } from "./markdown-inline";
 import { isSafeUrl as isSafeMarkdownUrl } from "./safe-url";
+import { AUTOLINK_URL_SOURCE, trimAutolinkUrl } from "../../../src/lib/autolink.js";
 import { proxiedImageSrc } from "./image-src";
 import { isPreviewableDocument } from "./doc-kinds";
 import { looksLikeHtml } from "./html-sandbox-core";
@@ -248,7 +249,17 @@ function renderInline(
   // than refusing every bracket inside the title.
   // `<br>`, `<br/>` and `<br />` are the one raw HTML tag a table cell may carry: a table is
   // where a writer needs a line break inside a cell, and GFM has no other spelling for it.
-  const re = /(\[\[[^\n]+?\]\]|!\[[^\]]*\]\(((?:[^()]|\([^()]*\))*)\)|\[[^\]]+\]\(((?:[^()]|\([^()]*\))*)\)|\*\*[^*]+\*\*|`[^`]+`|<[Bb][Rr]\s*\/?>)/g;
+  // A bare `http(s)://…` in prose is the last alternative: it only fires on text none of the
+  // earlier tokens claimed, so an inline code span, a `[label](url)` link or a wikilink keeps
+  // its own handling and the URL inside it is not autolinked a second time.
+  const re = new RegExp(
+    String.raw`(\[\[[^\n]+?\]\]|!\[[^\]]*\]\(((?:[^()]|\([^()]*\))*)\)|\[[^\]]+\]\(((?:[^()]|\([^()]*\))*)\)|\*\*[^*]+\*\*|` +
+      "`[^`]+`" +
+      String.raw`|<[Bb][Rr]\s*\/?>|` +
+      AUTOLINK_URL_SOURCE +
+      ")",
+    "g",
+  );
   let last = 0;
   let key = 0;
   for (const m of text.matchAll(re)) {
@@ -354,6 +365,28 @@ function renderInline(
             </span>,
           );
         }
+      }
+    } else if (/^[Hh][Tt][Tt][Pp][Ss]?:\/\//.test(tok)) {
+      // GFM autolink literal: the URL is the link text, and whatever prose followed it (a
+      // sentence period, a closing parenthesis, a Korean particle) stays outside the anchor.
+      const url = trimAutolinkUrl(tok);
+      if (url && isSafeUrl(url)) {
+        parts.push(
+          <a
+            key={k}
+            href={url}
+            target="_blank"
+            rel="noreferrer noopener"
+            className="font-medium underline underline-offset-2"
+            style={{ color: "var(--accent-soft-text)" }}
+          >
+            {url}
+          </a>,
+        );
+        const tail = tok.slice(url.length);
+        if (tail) parts.push(tail);
+      } else {
+        parts.push(tok);
       }
     } else if (/^<[Bb][Rr]\s*\/?>$/.test(tok)) {
       parts.push(<br key={k} />);
