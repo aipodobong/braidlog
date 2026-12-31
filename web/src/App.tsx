@@ -1174,7 +1174,7 @@ export function App() {
       </Suspense>
 
       {updateReady && (
-        <div role="status" aria-live="polite" className="pointer-events-none fixed inset-x-0 top-2 z-[70] flex justify-center px-3">
+        <div role="status" aria-live="polite" className="pointer-events-none fixed inset-x-0 top-[calc(3.5rem+env(safe-area-inset-top,0px)+0.5rem)] z-[70] flex justify-center px-3">
           <button
             type="button"
             onClick={reloadForUpdate}
