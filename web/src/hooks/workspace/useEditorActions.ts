@@ -6,11 +6,14 @@
 import type { Dispatch, RefObject, SetStateAction } from "react";
 import { insertBlockText, insertText, localStamp, prefixLines, toggleHeading, wrapSelection, type EditorKind } from "../../lib/editor";
 import { getDraftText, setDraftText } from "../../lib/draft-store";
-import { getEditSelectionGlobal, setEditSelectionGlobal } from "../../lib/edit-selection-bridge";
+import { getDraftSelectionGlobal, getEditSelectionGlobal, setDraftSelectionGlobal, setEditSelectionGlobal } from "../../lib/edit-selection-bridge";
+import { isImageFile } from "../../lib/draft-images";
+import { guardInlineImageBytes, guardInlineImageFile, imageRejectMessageKey, inlineImageMime } from "../../lib/image-upload-guard";
 import { compressImage, compressedName } from "../../lib/image-compress";
 import type { createTranslator } from "../../i18n";
 
 export interface EditorDeps {
+  setUploading: (busy: boolean) => void;
   blobEnabled: boolean;
   demoMode: boolean;
   draftRef: RefObject<HTMLTextAreaElement>;
@@ -25,7 +28,7 @@ export interface EditorDeps {
 
 export function useEditorActions(deps: EditorDeps) {
   const {
-    blobEnabled, demoMode, draftRef, editRef, setToolbarTarget, showToast, t, token,
+    setUploading, blobEnabled, demoMode, draftRef, editRef, setToolbarTarget, showToast, t, token,
     toolbarFileRef, toolbarTarget,
   } = deps;
 
@@ -37,6 +40,10 @@ export function useEditorActions(deps: EditorDeps) {
   const selectionOf = (kind: EditorKind): { start: number; end: number } => {
     if (kind === "edit") {
       const bridged = getEditSelectionGlobal();
+      if (bridged) return bridged;
+    }
+    if (kind === "draft") {
+      const bridged = getDraftSelectionGlobal();
       if (bridged) return bridged;
     }
     const el = editorEl(kind);
@@ -57,9 +64,10 @@ export function useEditorActions(deps: EditorDeps) {
       });
       return;
     }
-    const el = editorEl(kind);
-    if (!el) return;
     requestAnimationFrame(() => {
+      if (setDraftSelectionGlobal(result.selStart, result.selEnd)) return;
+      const el = editorEl(kind);
+      if (!el) return;
       el.focus();
       el.setSelectionRange(result.selStart, result.selEnd);
     });
@@ -100,22 +108,45 @@ export function useEditorActions(deps: EditorDeps) {
     const file = fileList?.[0];
     if (toolbarFileRef.current) toolbarFileRef.current.value = "";
     if (!file) return;
+    if (isImageFile(file)) {
+      const reason = guardInlineImageFile(file);
+      if (reason) {
+        showToast(t(imageRejectMessageKey(reason)));
+        return;
+      }
+    }
+    const pickedMime = inlineImageMime(file);
     // The caret is read before any await (compression + upload), so the picture lands where the
     // user was typing, as its own paragraph rather than mid-word.
     const kind = toolbarTarget;
-    const startValue = editorValue(kind);
     const { start, end } = selectionOf(kind);
+    setUploading(true);
     try {
-      const result = await compressImage(file, { keepOriginal: false });
+      const input = pickedMime && pickedMime !== file.type ? new File([file], file.name, { type: pickedMime }) : file;
+      const result = await compressImage(input, { keepOriginal: false });
       const uploadName = result.compressed ? compressedName(file.name) : file.name;
       const form = new FormData();
-      form.set("file", result.blob, uploadName);
+      const type = result.compressed ? "image/webp" : (pickedMime || result.blob.type || file.type || "image/png");
+      if (pickedMime) {
+        const reason = guardInlineImageBytes(result.blob.size, type);
+        if (reason) {
+          showToast(t(imageRejectMessageKey(reason)));
+          return;
+        }
+      }
+      form.set("file", new File([result.blob], uploadName, { type }));
       const res = await fetch("/api/v1/files", {
         method: "POST",
         headers: token ? { Authorization: `Bearer ${token}` } : {},
         body: form,
       });
-      if (!res.ok) throw new Error(await res.text());
+      if (!res.ok) {
+        const errText = await res.text().catch(() => "");
+        if (errText.includes("ERR|payload_too_large")) showToast(t("attach.imageTooLarge"));
+        else if (errText.includes("ERR|unsupported_media_type")) showToast(t("attach.imageOnly"));
+        else showToast(t("attach.failed"));
+        return;
+      }
       const uploaded = (await res.json()) as { url: string; content_type: string };
       const safeName = file.name.replace(/[[\]]/g, "");
       const markdown = /^image\//.test(uploaded.content_type)
@@ -126,6 +157,8 @@ export function useEditorActions(deps: EditorDeps) {
       showToast(t("attach.done"));
     } catch {
       showToast(t("attach.failed"));
+    } finally {
+      setUploading(false);
     }
   };
 

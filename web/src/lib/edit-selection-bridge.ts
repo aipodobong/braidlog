@@ -1,15 +1,6 @@
-/**
- * The single point the workspace toolbar/paste handlers ask for "where is the caret in the
- * `edit` draft?" while the inline-image editor is on screen.
- *
- * A plain note is one <textarea> and `editRef` answers everything directly. A note with a
- * standalone image line opens the block editor (several textareas + picture cards), where a
- * textarea's own `selectionStart` is only relative to its block. The block editor registers a
- * controller here while it is mounted; the handlers then read and write offsets in the whole
- * body instead of one textarea's local index. With no controller registered (a plain note, or
- * the composer), nothing changes.
- */
+import type { EditorKind } from "./editor";
 
+/** Each mounted block editor translates local textarea offsets to whole-draft offsets. */
 export interface EditSelection {
   start: number;
   end: number;
@@ -24,29 +15,59 @@ export interface EditSelectionController {
   focus(): void;
 }
 
-let controller: EditSelectionController | null = null;
+const controllers: Record<EditorKind, EditSelectionController | null> = { draft: null, edit: null };
 
-export function registerEditSelectionController(next: EditSelectionController | null): void {
-  controller = next;
+export function registerSelectionController(kind: EditorKind, next: EditSelectionController): void {
+  controllers[kind] = next;
 }
 
-export function hasEditSelectionController(): boolean {
-  return controller !== null;
+/** An older instance may unmount after its successor has already registered. */
+export function unregisterSelectionController(kind: EditorKind, owner: EditSelectionController): void {
+  if (controllers[kind] === owner) controllers[kind] = null;
 }
 
-export function getEditSelectionGlobal(): EditSelection | null {
-  return controller ? controller.getSelection() : null;
+export function getSelectionGlobal(kind: EditorKind): EditSelection | null {
+  return controllers[kind]?.getSelection() ?? null;
 }
 
-/** Returns true when the block editor took the request; false means "use the plain textarea". */
-export function setEditSelectionGlobal(start: number, end: number): boolean {
+export function setSelectionGlobal(kind: EditorKind, start: number, end: number): boolean {
+  const controller = controllers[kind];
   if (!controller) return false;
   controller.setSelection(start, end);
   return true;
 }
 
-export function focusEditGlobal(): boolean {
+export function focusSelectionGlobal(kind: EditorKind): boolean {
+  const controller = controllers[kind];
   if (!controller) return false;
   controller.focus();
   return true;
+}
+
+export function getDraftSelectionGlobal(): EditSelection | null {
+  return getSelectionGlobal("draft");
+}
+
+export function setDraftSelectionGlobal(start: number, end: number): boolean {
+  return setSelectionGlobal("draft", start, end);
+}
+
+export function registerEditSelectionController(next: EditSelectionController | null): void {
+  controllers.edit = next;
+}
+
+export function hasEditSelectionController(): boolean {
+  return controllers.edit !== null;
+}
+
+export function getEditSelectionGlobal(): EditSelection | null {
+  return getSelectionGlobal("edit");
+}
+
+export function setEditSelectionGlobal(start: number, end: number): boolean {
+  return setSelectionGlobal("edit", start, end);
+}
+
+export function focusEditGlobal(): boolean {
+  return focusSelectionGlobal("edit");
 }

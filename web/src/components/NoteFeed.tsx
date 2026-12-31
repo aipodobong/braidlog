@@ -410,6 +410,7 @@ export interface NoteFeedProps {
   keepOriginal: boolean;
   setKeepOriginal: Dispatch<SetStateAction<boolean>>;
   uploading: boolean;
+  replaceImage?: (file: File) => Promise<string | null>;
   demoMode: boolean;
   readOnly: boolean;
   blobEnabled: boolean;
@@ -479,6 +480,7 @@ export function NoteFeed({
   keepOriginal,
   setKeepOriginal,
   uploading,
+  replaceImage,
   demoMode,
   readOnly,
   blobEnabled,
@@ -777,6 +779,7 @@ export function NoteFeed({
                 demoMode={demoMode}
                 blobEnabled={blobEnabled}
                 uploading={uploading}
+                replaceImage={replaceImage}
                 submitting={submitting}
                 composerFolder={composerFolder}
                 setComposerFolder={setComposerFolder}

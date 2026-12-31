@@ -19,6 +19,8 @@ import { useEditorHistoryKeys } from "../lib/use-editor-history";
 import type { EditorKind } from "../lib/editor";
 import { MarkdownView } from "../lib/markdown";
 import { MarkdownToolbar, type ToolbarAction } from "../lib/markdown-toolbar";
+import { InlineImageEditor } from "./InlineImageEditor";
+import { blocksHaveImages, parseBlocks } from "../lib/inline-image-blocks";
 import { DraftImageStrip } from "./ImageStrip";
 import { useBackLayer } from "../lib/back-stack";
 
@@ -28,6 +30,7 @@ export interface NoteComposerProps {
   demoMode: boolean;
   blobEnabled: boolean;
   uploading: boolean;
+  replaceImage?: (file: File) => Promise<string | null>;
   submitting: boolean;
   composerFolder: string;
   setComposerFolder: Dispatch<SetStateAction<string>>;
@@ -55,6 +58,7 @@ export function NoteComposer({
   demoMode,
   blobEnabled,
   uploading,
+  replaceImage,
   submitting,
   composerFolder,
   setComposerFolder,
@@ -75,6 +79,7 @@ export function NoteComposer({
   setLightbox,
 }: NoteComposerProps) {
   const [draft, setDraft] = useDraftText("draft");
+  const hasInlineImages = useMemo(() => blocksHaveImages(parseBlocks(draft)), [draft]);
   const historyKeys = useEditorHistoryKeys("draft", draftRef);
   const [focused, setFocused] = useState(false);
   // While the cursor is in the composer (FAB 「새 글」 or a tap), the phone's Back button drops
@@ -163,7 +168,28 @@ export function NoteComposer({
             </label>
           )}
         </div>
-        {composerTab === "write" ? (
+        {composerTab === "write" && hasInlineImages ? (
+          <div
+            data-sn2="composer-inline"
+            style={{
+              display: "block",
+              border: "1px solid transparent",
+              ...(composerFull ? {} : { minHeight: 120, maxHeight: "55vh", padding: "8px 10px", overflowY: "auto" }),
+            }}
+            className={`w-full rounded-lg ${composerFull ? "min-h-0 flex-1 overflow-y-auto" : ""}`}
+          >
+            <InlineImageEditor
+              t={t}
+              kind="draft"
+              draft={draft}
+              setDraft={setDraft}
+              onPaste={handleEditorPaste}
+              onDrop={handleEditorDrop}
+              onImageClick={(src, alt) => setLightbox({ src, alt })}
+              replaceImage={replaceImage}
+            />
+          </div>
+        ) : composerTab === "write" ? (
           <textarea
             ref={draftRef}
             rows={composerFull ? 20 : 1}
@@ -264,14 +290,18 @@ export function NoteComposer({
           </span>
           <button
             type="button"
-            disabled={submitting || !draft.trim()}
+            disabled={submitting || uploading || !draft.trim()}
             onClick={handleCreate}
             aria-label={t("composer.submit")}
             title={t("composer.submit")}
             className="ml-0.5 grid h-9 w-9 shrink-0 cursor-pointer place-items-center rounded-full text-white transition-opacity hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-40"
             style={{ backgroundColor: "var(--accent)" }}
           >
-            <Send className="size-4" />
+            {uploading ? (
+              <span aria-hidden="true" data-sn2="composer-uploading" className="inline-block size-4 animate-spin rounded-full border-2 border-current border-t-transparent" />
+            ) : (
+              <Send className="size-4" />
+            )}
           </button>
         </div>
       </div>

@@ -788,6 +788,7 @@ export function App() {
                 keepOriginal={keepOriginal}
                 setKeepOriginal={setKeepOriginal}
                 uploading={uploading}
+                replaceImage={uploadEditorImageFile}
                 demoMode={demoMode}
                 readOnly={readOnly}
                 blobEnabled={blobEnabled}

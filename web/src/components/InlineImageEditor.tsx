@@ -26,7 +26,7 @@ import { isEditableTarget } from "../lib/draft-images";
 import { redoDraftText, undoDraftText, type DraftWriteMode } from "../lib/draft-store";
 import type { EditorKind } from "../lib/editor";
 import { undoRedoAction } from "../lib/editor-history";
-import { registerEditSelectionController, type EditSelectionController } from "../lib/edit-selection-bridge";
+import { registerSelectionController, unregisterSelectionController, type EditSelectionController } from "../lib/edit-selection-bridge";
 import { proxiedImageSrc } from "../lib/image-src";
 import {
   isExternalImageSrc,
@@ -45,6 +45,7 @@ type Translator = ReturnType<typeof createTranslator>;
 
 export interface InlineImageEditorProps {
   t: Translator;
+  kind?: EditorKind;
   /** The whole edit draft, subscribed by the parent from `lib/draft-store`. */
   draft: string;
   setDraft: (next: string, mode?: DraftWriteMode) => void;
@@ -58,6 +59,7 @@ export interface InlineImageEditorProps {
 /** A text chunk of the draft: the same auto-height textarea a plain note is edited in. */
 function BlockTextarea({
   value,
+  dataSn2 = "inline-block-text",
   ariaLabel,
   onChange,
   onFocus,
@@ -68,6 +70,7 @@ function BlockTextarea({
   registerEl,
 }: {
   value: string;
+  dataSn2?: string;
   ariaLabel: string;
   onChange: (event: ChangeEvent<HTMLTextAreaElement>) => void;
   onFocus: () => void;
@@ -78,12 +81,11 @@ function BlockTextarea({
   registerEl: (el: HTMLTextAreaElement | null) => void;
 }) {
   const localRef = useRef<HTMLTextAreaElement | null>(null);
-  const registerRef = useRef(registerEl);
-  registerRef.current = registerEl;
-  const setRef = useCallback((el: HTMLTextAreaElement | null) => {
-    localRef.current = el;
-    registerRef.current(el);
-  }, []);
+  // The keyed tail can move to another index when an earlier card is inserted or removed.
+  useLayoutEffect(() => {
+    registerEl(localRef.current);
+    return () => registerEl(null);
+  }, [registerEl]);
 
   // Exactly as tall as its chunk: measured after height:auto so shrinking works too. The block
   // editor owns the scrolling (inline: the page; full screen: the fixed overlay).
@@ -98,8 +100,8 @@ function BlockTextarea({
 
   return (
     <textarea
-      ref={setRef}
-      data-sn2="inline-block-text"
+      ref={localRef}
+      data-sn2={dataSn2}
       rows={1}
       value={value}
       aria-label={ariaLabel}
@@ -227,7 +229,7 @@ function ImageCard({
               ref={fileRef}
               data-sn2="inline-image-replace-input"
               type="file"
-              accept="image/*"
+              accept="image/png,image/jpeg,image/webp,image/gif"
               className="hidden"
               onChange={(event) => void pickReplacement(event)}
             />
@@ -295,6 +297,7 @@ function ImageCard({
 
 export function InlineImageEditor({
   t,
+  kind = "edit",
   draft,
   setDraft,
   onPaste,
@@ -317,6 +320,7 @@ export function InlineImageEditor({
     getSelection: () => {
       const now = blocksRef.current;
       let idx = activeRef.current;
+      if (idx === now.length) return null; // Synthetic tail uses the end-of-draft fallback.
       let block = now[idx];
       let el = elsRef.current.get(idx);
       if (!block || block.type !== "text" || !el) {
@@ -358,17 +362,17 @@ export function InlineImageEditor({
 
   useLayoutEffect(() => {
     const controller = controllerRef.current;
-    registerEditSelectionController(controller);
-    return () => registerEditSelectionController(null);
-  }, []);
+    registerSelectionController(kind, controller);
+    return () => unregisterSelectionController(kind, controller);
+  }, [kind]);
 
   // Undo / redo restores the whole body; the caret it reports is a whole-body offset, so it is
   // placed once the new blocks have rendered (the textarea that holds it may have moved).
   const step = useCallback((action: "undo" | "redo") => {
-    const result = action === "undo" ? undoDraftText("edit") : redoDraftText("edit");
+    const result = action === "undo" ? undoDraftText(kind) : redoDraftText(kind);
     if (!result) return;
     pendingCaretRef.current = result.caret;
-  }, []);
+  }, [kind]);
 
   useLayoutEffect(() => {
     const pending = pendingCaretRef.current;
@@ -412,7 +416,11 @@ export function InlineImageEditor({
     setDraft(joinBlocks(replaceImageRaw(blocks, index, raw)), "typing");
   };
   const swapImage = (index: number, url: string) => {
-    setDraft(joinBlocks(replaceImageSrc(blocks, index, url)), "record");
+    const current = blocksRef.current;
+    const target = current[index];
+    const original = blocks[index];
+    if (target?.type !== "image" || original?.type !== "image" || target.src !== original.src) return;
+    setDraft(joinBlocks(replaceImageSrc(current, index, url)), "record");
   };
   const deleteImage = (index: number) => {
     const target = blocks[index];
@@ -432,15 +440,19 @@ export function InlineImageEditor({
     step(action);
   };
 
+  // Keep the empty tail in the same keyed list as the paragraph it becomes on first input.
+  const rows = blocks[blocks.length - 1]?.type === "image" ? [...blocks, null] : blocks;
   return (
-    <div data-sn2="inline-image-editor" className="flex flex-col gap-2" onKeyDown={onEditorKeyDown}>
-      {blocks.map((block, index) => {
-        if (block.type === "text") {
+    <div data-sn2="inline-image-editor" data-kind={kind} className="flex flex-col gap-2" onKeyDown={onEditorKeyDown}>
+      {rows.map((block, index) => {
+        if (!block || block.type === "text") {
+          const tail = index === rows.length - 1 && rows[index - 1]?.type === "image";
           return (
             <BlockTextarea
-              key={`t-${index}`}
+              key={tail ? "t-tail" : `t-${index}`}
+              dataSn2={block ? "inline-block-text" : "inline-block-tail"}
               ariaLabel={t("editor.body")}
-              value={block.text}
+              value={block?.text ?? ""}
               registerEl={(el) => {
                 if (el) elsRef.current.set(index, el);
                 else elsRef.current.delete(index);
@@ -451,9 +463,15 @@ export function InlineImageEditor({
               onSelect={() => {
                 activeRef.current = index;
               }}
-              onChange={(event) => changeText(index, event.target.value)}
-              onPaste={(event) => onPaste("edit", event)}
-              onDrop={(event) => onDrop("edit", event)}
+              onChange={(event) => {
+                const value = event.target.value;
+                if (block) return changeText(index, value);
+                const base = draft;
+                const sep = base === "" || base.endsWith("\n\n") ? "" : base.endsWith("\n") ? "\n" : "\n\n";
+                setDraft(base + sep + value, "typing");
+              }}
+              onPaste={(event) => onPaste(kind, event)}
+              onDrop={(event) => onDrop(kind, event)}
               onBeforeInput={(event) => {
                 const inputType = (event.nativeEvent as InputEvent | undefined)?.inputType;
                 if (inputType !== "historyUndo" && inputType !== "historyRedo") return;

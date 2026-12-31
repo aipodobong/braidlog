@@ -13,6 +13,7 @@ import type { ClipboardEvent as ReactClipboardEvent, DragEvent as ReactDragEvent
 import { createTranslator, isLocaleLoaded, loadLocale, type Locale } from "../i18n";
 import { insertBlockText, insertText, isImageOnlyMarkdown, type EditorKind } from "../lib/editor";
 import { wrapHtmlAsSandboxBlock } from "../lib/html-sandbox-core";
+import { ImageUploadRejected, guardInlineImageBytes, guardInlineImageFile, imageRejectMessageKey, inlineImageMime, type InlineImageReject } from "../lib/image-upload-guard";
 import { compressImage, formatBytes } from "../lib/image-compress";
 import { convertHtmlToMarkdown } from "../lib/clip/html-to-markdown";
 import {
@@ -52,7 +53,7 @@ import {
 import { actorKind } from "../lib/actor";
 import { RUNNING_BUILD_SHA, fetchServerBuildSha, decideUpdate, clearAutoReloadGuard } from "../lib/app-update";
 import { beginDraftGroup, endDraftGroup, getDraftText, setDraftText, type DraftWriteMode } from "../lib/draft-store";
-import { getEditSelectionGlobal, setEditSelectionGlobal } from "../lib/edit-selection-bridge";
+import { getDraftSelectionGlobal, getEditSelectionGlobal, setDraftSelectionGlobal, setEditSelectionGlobal } from "../lib/edit-selection-bridge";
 import { clearAvatarMap, loadAvatars } from "../lib/avatars";
 import { avatarActorList } from "../lib/avatar-actors";
 import { notePath, noteTargetFromLocation, noteTargetFromUrl, type NoteLinkTarget } from "../lib/note-link";
@@ -247,7 +248,10 @@ export function useWorkspace() {
   // value (keep it) or never touched it (adopt whatever the newest version says).
   const [editFolderBase, setEditFolderBase] = useState("");
   const [editorTab, setEditorTab] = useState<"write" | "preview">("write");
-  const [uploading, setUploading] = useState(false);
+  // Picker, paste/drop and card replacement can overlap.
+  const [uploadCount, setUploadCount] = useState(0);
+  const uploading = uploadCount > 0;
+  const setUploading = (busy: boolean) => setUploadCount((count) => count + (busy ? 1 : -1));
   // Pictures pasted or dropped on the read view while they compress/upload: the local previews
   // painted at the end of the note until the save lands. Cleared per job when it settles.
   const [readUploadPreviews, setReadUploadPreviews] = useState<ReadUploadPreview[]>([]);
@@ -2729,8 +2733,10 @@ export function useWorkspace() {
     let compressed = false;
     const originalBytes = blob.size;
     let bytes = blob.size;
-    if ((blob.type || "").toLowerCase().startsWith("image/")) {
-      const result = await compressImage(new File([blob], filename, { type: blob.type || "image/png" }), { keepOriginal });
+    const declared = (blob.type || "").toLowerCase();
+    const mime = inlineImageMime({ type: declared, name: filename }) || declared;
+    if (mime.startsWith("image/")) {
+      const result = await compressImage(new File([blob], filename, { type: mime }), { keepOriginal });
       if (result.compressed) {
         uploadBlob = result.blob;
         uploadName = result.name || filename;
@@ -2738,14 +2744,24 @@ export function useWorkspace() {
         bytes = result.bytes;
       }
     }
+    const finalType = uploadBlob.type && uploadBlob.type !== "application/octet-stream"
+      ? inlineImageMime(uploadBlob) || uploadBlob.type
+      : (mime || uploadBlob.type || "image/png");
+    const rejected = guardInlineImageBytes(uploadBlob.size, finalType);
+    if (rejected) throw new ImageUploadRejected(rejected);
     const form = new FormData();
-    form.set("file", new File([uploadBlob], uploadName, { type: uploadBlob.type || blob.type || "image/png" }));
+    form.set("file", new File([uploadBlob], uploadName, { type: finalType }));
     const res = await fetch("/api/v1/files", {
       method: "POST",
       headers: token ? { Authorization: `Bearer ${token}` } : {},
       body: form,
     });
-    if (!res.ok) throw new Error(await res.text());
+    if (!res.ok) {
+      const text = await res.text();
+      if (text.includes("ERR|payload_too_large")) throw new ImageUploadRejected("size");
+      if (text.includes("ERR|unsupported_media_type")) throw new ImageUploadRejected("type");
+      throw new Error(text);
+    }
     const uploaded = (await res.json()) as { url: string; content_type: string };
     return { ...uploaded, compressed, originalBytes, bytes };
   };
@@ -2764,6 +2780,12 @@ export function useWorkspace() {
       showToast(t("attach.unavailable"));
       return null;
     }
+    const reason = guardInlineImageFile(file);
+    if (reason) {
+      showToast(t(imageRejectMessageKey(reason)));
+      return null;
+    }
+    setUploading(true);
     try {
       const uploaded = await uploadImageBlob(file, file.name || "image.png");
       if (!/^image\//.test(uploaded.content_type)) {
@@ -2776,19 +2798,25 @@ export function useWorkspace() {
           : t("attach.done"),
       );
       return uploaded.url;
-    } catch {
-      showToast(t("attach.failed"));
+    } catch (err) {
+      showToast(t(err instanceof ImageUploadRejected ? imageRejectMessageKey(err.reason) : "attach.failed"));
       return null;
+    } finally {
+      setUploading(false);
     }
   };
 
   /** Read the caret/selection synchronously, before any await can move it. */
   const captureCaret = (kind: EditorKind): { start: number; end: number } => {
     // A note with inline images is a stack of textareas: the block editor reports the caret in
-    // whole-body offsets through the bridge. Without it (plain note, composer) this is the same
+    // whole-body offsets through the bridge. Without it (plain text) this is the same
     // textarea read as before.
     if (kind === "edit") {
       const bridged = getEditSelectionGlobal();
+      if (bridged) return bridged;
+    }
+    if (kind === "draft") {
+      const bridged = getDraftSelectionGlobal();
       if (bridged) return bridged;
     }
     const value = editorValue(kind);
@@ -2833,7 +2861,7 @@ export function useWorkspace() {
     const current = editorValue(kind);
     const next = replacePendingToken(current, jobId, replacement);
     if (next === current) return;
-    const bridged = kind === "edit" ? getEditSelectionGlobal() : null;
+    const bridged = kind === "edit" ? getEditSelectionGlobal() : kind === "draft" ? getDraftSelectionGlobal() : null;
     const el = editorEl(kind);
     const caret = bridged ? bridged.start : el ? el.selectionStart : null;
     const delta = next.length - current.length;
@@ -2841,7 +2869,8 @@ export function useWorkspace() {
     if (bridged) {
       requestAnimationFrame(() => {
         const pos = Math.max(0, Math.min(next.length, (caret ?? next.length) + delta));
-        setEditSelectionGlobal(pos, pos);
+        if (kind === "edit") setEditSelectionGlobal(pos, pos);
+        else setDraftSelectionGlobal(pos, pos);
       });
       return;
     }
@@ -2872,18 +2901,28 @@ export function useWorkspace() {
       showToast(t("attach.unavailable"));
       return false;
     }
+    let rejection: InlineImageReject | null = null;
+    const accepted = files.filter((file) => {
+      const reason = guardInlineImageFile(file);
+      if (reason) rejection = reason;
+      return !reason;
+    });
+    if (!accepted.length) {
+      showToast(t(imageRejectMessageKey(rejection)));
+      return false;
+    }
     setUploading(true);
     // One paste is one undo step: the placeholder insert and every upload that settles into
     // Markdown later share a history group (Ctrl+Z removes the picture in one press).
     const group = beginDraftGroup(kind);
-    const jobIds = insertPendingEditorImages(kind, files, caret);
+    const jobIds = insertPendingEditorImages(kind, accepted, caret);
     let allOk = true;
     let compressedCount = 0;
     let originalBytes = 0;
     let bytes = 0;
     try {
-      for (let i = 0; i < files.length; i += 1) {
-        const file = files[i];
+      for (let i = 0; i < accepted.length; i += 1) {
+        const file = accepted[i];
         const jobId = jobIds[i];
         const safeName = (file.name || "image").replace(/[[\]]/g, "");
         try {
@@ -2897,7 +2936,8 @@ export function useWorkspace() {
             originalBytes += result.originalBytes;
             bytes += result.bytes;
           }
-        } catch {
+        } catch (err) {
+          if (err instanceof ImageUploadRejected) rejection = err.reason;
           // A failed upload leaves readable text (the alt/name) rather than a dead pending:// link.
           settleEditorPendingImage(kind, jobId, safeName || "image");
           allOk = false;
@@ -2905,14 +2945,16 @@ export function useWorkspace() {
           clearPendingPreview(jobId);
         }
       }
-      if (!allOk) {
-        showToast(compressedCount > 0 ? t("attach.partial").replace("{n}", String(files.length - compressedCount)) : t("attach.failed"));
+      if (rejection) {
+        showToast(t(imageRejectMessageKey(rejection)));
+      } else if (!allOk) {
+        showToast(compressedCount > 0 ? t("attach.partial").replace("{n}", String(accepted.length - compressedCount)) : t("attach.failed"));
       } else if (compressedCount > 0) {
         showToast(`${t("img.compressed")} · ${formatBytes(originalBytes)} → ${formatBytes(bytes)} WebP`);
       } else {
         showToast(t("attach.done"));
       }
-      return allOk;
+      return allOk && !rejection;
     } finally {
       endDraftGroup(kind, group);
       setUploading(false);
@@ -3351,7 +3393,11 @@ export function useWorkspace() {
 
   const handleCreate = async () => {
     const content = getDraftText("draft");
-    if (submitting || !content.trim()) return;
+    if (submitting || uploading || !content.trim()) return;
+    if (/\]\(pending:\/\//.test(content)) {
+      showToast(t("attach.waitUpload"));
+      return;
+    }
     setSubmitting(true);
     try {
       const res = await fetch("/api/v1/ingest", {
@@ -3726,6 +3772,7 @@ export function useWorkspace() {
   // --- Markdown toolbar (composer + inline editor) ---
   const { editorValue, editorEl, applyEditorResult, runToolbarAction,
     pickEditorFile, handleEditorFile } = useEditorActions({
+    setUploading,
     blobEnabled, demoMode, draftRef, editRef, setToolbarTarget, showToast, t, token,
     toolbarFileRef, toolbarTarget,
   });
