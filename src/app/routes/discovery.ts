@@ -479,6 +479,12 @@ export function registerDiscoveryRoutes(app: App): void {
           responses: { "200": { description: "Deleted" }, "403": { description: "Admin role required" }, "404": { description: "Not found" }, "409": { description: "File in use" } },
         },
       },
+      "/api/v1/transcribe": {
+        post: {
+          summary: "Transcribe a voice memo with Workers AI Whisper (multipart field `file`, audio/* up to 10 MB, Korean) → `{ ok, text, model, language }` — write token required; 429 ERR|ai_rate_limited on the daily free limit, 503 ERR|ai_not_configured when the host has no AI binding",
+          responses: { "200": { description: "Transcript: { ok, text, model, language }" }, "400": { description: "ERR|missing_file / ERR|empty_file / ERR|invalid_multipart" }, "401": { description: "Unauthorized" }, "413": { description: "ERR|payload_too_large" }, "415": { description: "ERR|unsupported_media_type (audio/* only)" }, "429": { description: "ERR|ai_rate_limited — daily free limit reached" }, "502": { description: "ERR|transcribe_failed" }, "503": { description: "ERR|ai_not_configured" } },
+        },
+      },
       "/api/v1/import": { post: { summary: "Bulk import Markdown/Obsidian notes in one transaction (all or nothing). Also accepts the JSON backup `GET /api/v1/export` produced, as-is: its notes/comments/edges/attachments rows are converted on the way in. Reads `_braidlog/manifest.json`; an admin token also restores folder, pin, archive state, timestamps, ids and comments. Max 40 tags per note (`400 ERR|too_many_tags`); `skipped_detail` explains every skipped file", responses: { "200": { description: "Imported" }, "400": { description: "Invalid payload or too many tags" }, "500": { description: "ERR|import_failed — the transaction rolled back" } } } },
       "/api/v1/export/obsidian": { get: { summary: "Export all active notes as one Deflate-compressed ZIP (method 8) with `_braidlog/manifest.json`; reads the tables in 200-row keyset chunks and enforces entry count/size limits", responses: { "200": { description: "ZIP archive" }, "413": { description: "ERR|export_too_large" } } } },
       "/api/v1/graph/{id}": { get: { summary: "Read temporal knowledge graph edges (?as_of=)", responses: { "200": { description: "Graph edges" } } } },
