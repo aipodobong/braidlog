@@ -224,6 +224,8 @@ export const ZH: LocaleTable = {
   "share.hint": "选择谁能通过链接打开这篇笔记。",
   "share.scope": "共享范围",
   "share.off": "私密",
+  "update.available": "有新版本可用",
+  "update.action": "更新",
   "share.on": "知道链接的任何人",
   "share.onTitle": "当前已通过链接公开 — 任何人都可以阅读",
   "share.offHint": "当前为私密，链接已关闭，只有你能查看。",

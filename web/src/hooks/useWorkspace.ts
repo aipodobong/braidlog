@@ -8,7 +8,7 @@
  * paint it, stay here.
  */
 
-import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { ClipboardEvent as ReactClipboardEvent, DragEvent as ReactDragEvent } from "react";
 import { createTranslator, isLocaleLoaded, loadLocale, type Locale } from "../i18n";
 import { insertBlockText, insertText, isImageOnlyMarkdown, type EditorKind } from "../lib/editor";
@@ -50,6 +50,7 @@ import {
   type MotionSetting,
 } from "../lib/motion";
 import { actorKind } from "../lib/actor";
+import { RUNNING_BUILD_SHA, fetchServerBuildSha, decideUpdate, clearAutoReloadGuard } from "../lib/app-update";
 import { beginDraftGroup, endDraftGroup, getDraftText, setDraftText, type DraftWriteMode } from "../lib/draft-store";
 import { getEditSelectionGlobal, setEditSelectionGlobal } from "../lib/edit-selection-bridge";
 import { clearAvatarMap, loadAvatars } from "../lib/avatars";
@@ -457,6 +458,7 @@ export function useWorkspace() {
   const [commentsError, setCommentsError] = useState(false);
   const [commentDraft, setCommentDraft] = useState("");
   const [commentBusy, setCommentBusy] = useState(false);
+  const [updateReady, setUpdateReady] = useState(false);
   const commentFileRef = useRef<HTMLInputElement | null>(null);
   // The toast and its timer: one owner, so a second message cannot be cut short by the
   // first one's timeout.
@@ -550,7 +552,7 @@ export function useWorkspace() {
 
   /** A public share page must not wake the workspace's own read routes behind it. */
   const publicShareRoute =
-    typeof window !== "undefined" && /^\/p\/[A-Za-z0-9]+\/?$/.test(window.location.pathname);
+    typeof window !== "undefined" && /^\/p\/(?:shr_)?[A-Za-z0-9]+\/?$/.test(window.location.pathname);
 
   /**
    * One status code, one sentence. "연결을 확인하세요" for a 403 or a 413 told the person nothing
@@ -1644,6 +1646,62 @@ export function useWorkspace() {
     } finally {
       setCommentAttachBusy(false);
     }
+  };
+
+  // The composer draft survives reloads in localStorage. Only protect transient work.
+  const hasUnsavedWork = useCallback(() =>
+    (editing && getDraftText("edit") !== (detail?.content_md ?? "")) ||
+    commentDraft.trim() !== "" || commentImages.length > 0 ||
+    submitting || editSaving || commentBusy || uploading,
+    [editing, detail?.content_md, commentDraft, commentImages.length, submitting, editSaving, commentBusy, uploading],
+  );
+  const hasUnsavedWorkRef = useRef(hasUnsavedWork);
+  useLayoutEffect(() => {
+    hasUnsavedWorkRef.current = hasUnsavedWork;
+  }, [hasUnsavedWork]);
+
+  useEffect(() => {
+    if (publicShareRoute) return;
+    let cancelled = false;
+    let lastCheck = -Infinity;
+    const check = async () => {
+      const now = Date.now();
+      if (document.visibilityState !== "visible" || now - lastCheck < 15_000) return;
+      lastCheck = now;
+      const serverSha = await fetchServerBuildSha();
+      if (cancelled || now !== lastCheck || document.visibilityState !== "visible") return;
+      const decision = decideUpdate({
+        runningSha: RUNNING_BUILD_SHA,
+        serverSha,
+        hasUnsavedWork: hasUnsavedWorkRef.current(),
+      });
+      if (decision === "reload") {
+        window.location.reload();
+        return;
+      }
+      setUpdateReady(decision === "prompt");
+    };
+    const onPageShow = (event: PageTransitionEvent) => {
+      if (event.persisted) void check();
+    };
+    const worker = navigator.serviceWorker;
+    void check();
+    document.addEventListener("visibilitychange", check);
+    window.addEventListener("focus", check);
+    window.addEventListener("pageshow", onPageShow);
+    worker?.addEventListener("controllerchange", check);
+    return () => {
+      cancelled = true;
+      document.removeEventListener("visibilitychange", check);
+      window.removeEventListener("focus", check);
+      window.removeEventListener("pageshow", onPageShow);
+      worker?.removeEventListener("controllerchange", check);
+    };
+  }, [publicShareRoute]);
+
+  const reloadForUpdate = () => {
+    clearAutoReloadGuard();
+    window.location.reload();
   };
 
   useEffect(() => {
@@ -3793,6 +3851,7 @@ export function useWorkspace() {
     setTrashOpen, trashRows, trashBusy, historyOpen, setHistoryOpen, historyRows, historyCurrent, historyPick,
     setHistoryPick, historyBusy, comments, commentsLoading, commentsError, commentDraft, setCommentDraft,
     commentReplyTo, setCommentReplyTo,
+    updateReady, reloadForUpdate,
     commentBusy, commentFileRef, commentImages, setCommentImages, toast, draftRef, editRef, toolbarFileRef, composerFull, setComposerFull,
     editorFull, setEditorFull, showToast, loadList, loadActivity, loadMore, signIn, signOut, changePassword,
     dropTargetProps, trashDropProps, folderActions: { create: createFolder, rename: renameFolder, remove: deleteFolder, moveUncategorized: moveUncategorizedToFolder }, hideEmptyUncategorized, toggleHideEmptyUncategorized, moveMemoToFolder, trashMemoById, openShare, setShareEnabled, shareUrl, attachCommentFiles, detailId,

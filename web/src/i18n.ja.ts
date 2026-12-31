@@ -224,6 +224,8 @@ export const JA: LocaleTable = {
   "share.hint": "リンクでこのメモを開ける範囲を選びます。",
   "share.scope": "共有範囲",
   "share.off": "非公開",
+  "update.available": "新しいバージョンがあります",
+  "update.action": "更新",
   "share.on": "リンクを知っている人全員",
   "share.onTitle": "現在リンクで公開中です — 誰でも読めます",
   "share.offHint": "非公開です。リンクはオフで、自分だけが読めます。",

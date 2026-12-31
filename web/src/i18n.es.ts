@@ -224,6 +224,8 @@ export const ES: LocaleTable = {
   "share.hint": "Elige quién puede abrir esta nota con un enlace.",
   "share.scope": "Alcance",
   "share.off": "Privada",
+  "update.available": "Hay una versión nueva",
+  "update.action": "Actualizar",
   "share.on": "Cualquiera con el enlace",
   "share.onTitle": "Público ahora — cualquiera con el enlace puede leerlo",
   "share.offHint": "Es privada: el enlace está apagado y solo tú puedes leerla.",

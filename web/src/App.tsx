@@ -163,6 +163,7 @@ export function App() {
     setTrashOpen, trashRows, trashBusy, historyOpen, setHistoryOpen, historyRows, historyCurrent, historyPick,
     setHistoryPick, historyBusy, comments, commentsLoading, commentsError, commentDraft, setCommentDraft,
     commentReplyTo, setCommentReplyTo,
+    updateReady, reloadForUpdate,
     commentBusy, commentFileRef, toast, draftRef, editRef, toolbarFileRef, composerFull, setComposerFull,
     editorFull, setEditorFull, showToast, loadList, loadActivity, loadMore, signIn, signOut, changePassword,
     dropTargetProps, trashDropProps, folderActions, hideEmptyUncategorized, toggleHideEmptyUncategorized, moveMemoToFolder, trashMemoById, openShare, setShareEnabled, shareUrl, attachCommentFiles, detailId,
@@ -1171,6 +1172,19 @@ export function App() {
           dismissToast={dismissToast}
         />
       </Suspense>
+
+      {updateReady && (
+        <div role="status" aria-live="polite" className="pointer-events-none fixed inset-x-0 top-2 z-[70] flex justify-center px-3">
+          <button
+            type="button"
+            onClick={reloadForUpdate}
+            className="pointer-events-auto inline-flex max-w-full items-center gap-1.5 rounded-full border px-3 py-1.5 text-xs font-medium shadow-lg"
+            style={{ backgroundColor: "var(--surface)", borderColor: "var(--border)", color: "var(--text)" }}
+          >
+            {t("update.available")} · {t("update.action")}
+          </button>
+        </div>
+      )}
 
       <FabMenu
         t={t}

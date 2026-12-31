@@ -306,7 +306,7 @@ describe("the service worker message opens the note in an already-open window", 
   });
 });
 
-describe("sw.js v8 — notificationclick posts to the window and navigates", () => {
+describe("sw.js v9 — notificationclick posts to the window and navigates", () => {
   const origin = "https://braidlog-staging.aipodobong.workers.dev";
 
   function loadWorker(clients: Array<Record<string, unknown>>) {
@@ -336,7 +336,7 @@ describe("sw.js v8 — notificationclick posts to the window and navigates", () 
     return { self, listeners, source };
   }
 
-  it("declares v8 and sends braidlog:open-note before navigating", async () => {
+  it("declares v9 and sends braidlog:open-note before navigating", async () => {
     const focused: string[] = [];
     const client = {
       url: `${origin}/`,
@@ -350,7 +350,7 @@ describe("sw.js v8 — notificationclick posts to the window and navigates", () 
       }),
     };
     const { listeners, source } = loadWorker([client]);
-    expect(source).toContain('const VERSION = "v8";');
+    expect(source).toContain('const VERSION = "v9";');
     let waited: Promise<unknown> | undefined;
     listeners["notificationclick"][0]({
       notification: { close: vi.fn(), data: { url: "/?note=abc123#comments" } },

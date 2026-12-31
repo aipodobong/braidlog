@@ -12,18 +12,19 @@
  * `notificationclick` focuses the app (or opens it) at the note the message names. `/api/` is
  * still never intercepted: a notification carries a title and a note id, never a note body.
  *
- * Batch 8-D: the entry files are served `immutable` for a year (`web/public/_headers`), so a
- * cache-first hit here is the same answer the browser would have used anyway; the version is
- * bumped with the deploy so this worker's caches are replaced in one activation, and the shell
- * now pre-caches `/index.html` too (a link straight to that URL used to need the network).
+ * v9: the build stamps an id so every deploy installs a new worker and replaces old caches.
+ * Root navigations refresh the offline shell. Hashed assets stay immutable and /api/ is
+ * still never intercepted.
  *
  * v8: `notificationclick` also posts the target note to the open window (`braidlog:open-note`).
  * `client.navigate` is ignored or slow in some mobile PWAs, so the page opens the note itself and
  * cleans the address to `/memo/<id>`; the navigate stays as the fallback when the message is lost.
  */
-const VERSION = "v8";
-const SHELL_CACHE = `braidlog-shell-${VERSION}`;
-const RUNTIME_CACHE = `braidlog-runtime-${VERSION}`;
+const VERSION = "v9";
+/** Stamped by web/vite.config.ts at build time, so every deploy changes this file's bytes. */
+const BUILD_ID = "__BRAIDLOG_BUILD_ID__";
+const SHELL_CACHE = `braidlog-shell-${VERSION}-${BUILD_ID}`;
+const RUNTIME_CACHE = `braidlog-runtime-${VERSION}-${BUILD_ID}`;
 const SHELL_URLS = ["/", "/index.html", "/manifest.webmanifest"];
 const STATIC_FILE_RE = /\.(?:css|js|mjs|png|jpe?g|gif|svg|webp|avif|ico|woff2?|ttf|otf|webmanifest)$/i;
 /** Old hashed assets must not pile up forever in the runtime cache across deploys. */
@@ -55,7 +56,7 @@ self.addEventListener("activate", (event) => {
 async function precacheShell() {
   const cache = await caches.open(SHELL_CACHE);
   // One unreachable URL must not fail the whole install.
-  await Promise.all(SHELL_URLS.map((url) => cache.add(url).catch(() => null)));
+  await Promise.all(SHELL_URLS.map((url) => cache.add(new Request(url, { cache: "reload" })).catch(() => null)));
   const shell = await cache.match("/");
   if (!shell) throw new Error("shell_not_cached");
   // The shell's hashed entry files are what make it usable offline. A browser that installs the
@@ -63,7 +64,7 @@ async function precacheShell() {
   const html = await shell.clone().text();
   const refs = new Set();
   for (const match of html.matchAll(/(?:src|href)="(\/assets\/[^"]+)"/g)) refs.add(match[1]);
-  await Promise.all([...refs].map((ref) => cache.add(ref).catch(() => null)));
+  await Promise.all([...refs].map((ref) => cache.add(new Request(ref, { cache: "reload" })).catch(() => null)));
 }
 
 function isCacheable(response) {
@@ -83,8 +84,19 @@ async function trimRuntime(cache) {
 async function networkFirstNavigation(event) {
   try {
     const response = await fetch(event.request);
+    if (response.ok) {
+      let pathname = "";
+      try { pathname = new URL(event.request.url).pathname; } catch { pathname = ""; }
+      if (pathname === "/" || pathname === "/index.html") {
+        const copy = response.clone();
+        event.waitUntil(
+          caches.open(SHELL_CACHE).then((cache) => cache.put("/", copy)).catch(() => null),
+        );
+      }
+      return response;
+    }
     // A 5xx is not a page the reader can use either: fall back to the shell, as when offline.
-    if (response.ok || response.status < 500) return response;
+    if (response.status < 500) return response;
   } catch {
     // offline: the cached shell below
   }

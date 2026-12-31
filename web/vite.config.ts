@@ -1,6 +1,35 @@
+import { execSync } from "node:child_process";
+import { existsSync, readFileSync, writeFileSync } from "node:fs";
+import { resolve } from "node:path";
 import { defineConfig } from "vite";
 import react from "@vitejs/plugin-react";
 import tailwindcss from "@tailwindcss/vite";
+
+const BUILD_SHA = (() => {
+  try {
+    return execSync("git rev-parse --short HEAD", { encoding: "utf8" }).trim() || "dev";
+  } catch {
+    return "dev";
+  }
+})();
+const BUILD_STAMP = new Date().toISOString();
+
+function stampServiceWorker(buildId: string) {
+  let outDir = "";
+  return {
+    name: "braidlog-stamp-service-worker",
+    apply: "build" as const,
+    configResolved(config: { root: string; build: { outDir: string } }) {
+      outDir = resolve(config.root, config.build.outDir);
+    },
+    closeBundle() {
+      const swPath = resolve(outDir, "sw.js");
+      if (!existsSync(swPath)) return;
+      const source = readFileSync(swPath, "utf8");
+      writeFileSync(swPath, source.split("__BRAIDLOG_BUILD_ID__").join(buildId), "utf8");
+    },
+  };
+}
 
 // The app bundle. The office/Hangul document viewer is NOT part of this build: its renderer
 // graph (pdf.js, Word/Excel/PowerPoint, Hangul WASM) is compiled separately by
@@ -10,11 +39,11 @@ import tailwindcss from "@tailwindcss/vite";
 // The 3D graph follows the same rule for the same reason: `vite.graph3d.config.ts` compiles
 // `src/graph3d/` into `/graph3d/braidlog-graph3d.js`, and this build copies it from `public/`.
 export default defineConfig({
-  plugins: [react(), tailwindcss()],
-  // A per-build id, used as the service worker's registration query: a new deploy must make the
-  // browser re-fetch sw.js and re-cache the shell it points at, even when the worker file itself
-  // did not change.
-  define: { __BRAIDLOG_BUILD__: JSON.stringify(new Date().toISOString()) },
+  plugins: [react(), tailwindcss(), stampServiceWorker(`${BUILD_SHA}-${BUILD_STAMP}`)],
+  define: {
+    __BRAIDLOG_BUILD__: JSON.stringify(BUILD_STAMP),
+    __BRAIDLOG_SHA__: JSON.stringify(BUILD_SHA),
+  },
   server: {
     proxy: {
       "/api": "http://127.0.0.1:8787",
