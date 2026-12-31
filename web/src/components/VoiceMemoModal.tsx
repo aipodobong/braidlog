@@ -9,14 +9,17 @@
  * `POST /api/v1/ingest` path as typed notes).
  */
 import { useCallback, useEffect, useId, useRef, useState } from "react";
-import { Mic, RotateCcw, Square, X } from "lucide-react";
+import { Mic, RotateCcw, Sparkles, Square, X } from "lucide-react";
 import type { createTranslator } from "../i18n";
 import {
   VOICE_MAX_SECONDS,
   baseAudioMime,
+  buildTranscribedVoiceMemoMarkdown,
   buildVoiceMemoMarkdown,
   formatDuration,
   pickVoiceMime,
+  requestTranscription,
+  transcribeErrorKey,
   voiceFileName,
 } from "../lib/voice-memo";
 
@@ -28,7 +31,7 @@ export interface VoiceMemoModalProps {
   onSave: (markdown: string) => void;
 }
 
-type Phase = "idle" | "starting" | "recording" | "recorded" | "uploading" | "error";
+type Phase = "idle" | "starting" | "recording" | "recorded" | "uploading" | "transcribing" | "error";
 
 export function VoiceMemoModal({ t, token, onClose, onSave }: VoiceMemoModalProps) {
   const titleId = useId();
@@ -209,44 +212,89 @@ export function VoiceMemoModal({ t, token, onClose, onSave }: VoiceMemoModalProp
     }
   };
 
-  const saveRecording = async () => {
-    const blob = blobRef.current;
-    if (!blob || phase === "uploading") return;
-    setError(null);
-    setPhase("uploading");
-    const mime = blob.type || "audio/webm";
-    const now = new Date();
-    const filename = voiceFileName(now, mime);
-    const file = new File([blob], filename, { type: baseAudioMime(mime) });
-    const form = new FormData();
-    form.set("file", file);
+  const uploadRecording = async (blob: Blob, filename: string): Promise<string | null> => {
     try {
+      const file = new File([blob], filename, { type: baseAudioMime(blob.type || "audio/webm") });
+      const form = new FormData();
+      form.set("file", file);
       const res = await fetch("/api/v1/files", {
         method: "POST",
         headers: token ? { Authorization: `Bearer ${token}` } : {},
         body: form,
       });
-      if (!res.ok) throw new Error(`upload_failed_${res.status}`);
+      if (!res.ok) return null;
       const data = (await res.json()) as { url?: string };
-      if (!data.url) throw new Error("upload_missing_url");
-      if (!aliveRef.current) return;
-      const markdown = buildVoiceMemoMarkdown({
-        url: data.url,
-        filename,
-        durationSeconds: durationRef.current || elapsed,
-        date: now,
-        titleLabel: t("voice.noteTitle"),
-      });
-      onSave(markdown);
+      return data.url ?? null;
     } catch {
-      if (!aliveRef.current) return;
-      setPhase("recorded");
-      setError(t("voice.uploadFailed"));
+      return null;
     }
   };
 
+  const saveRecording = async () => {
+    const blob = blobRef.current;
+    if (!blob || busy) return;
+    setError(null);
+    setPhase("uploading");
+    const mime = blob.type || "audio/webm";
+    const now = new Date();
+    const filename = voiceFileName(now, mime);
+    const url = await uploadRecording(blob, filename);
+    if (!aliveRef.current) return;
+    if (!url) {
+      setPhase("recorded");
+      setError(t("voice.uploadFailed"));
+      return;
+    }
+    const memo = buildVoiceMemoMarkdown({
+      url,
+      filename,
+      durationSeconds: durationRef.current || elapsed,
+      date: now,
+      titleLabel: t("voice.noteTitle"),
+    });
+    onSave(memo);
+  };
+
+  const transcribeRecording = async () => {
+    const blob = blobRef.current;
+    if (!blob || busy) return;
+    setError(null);
+    setPhase("transcribing");
+    const mime = blob.type || "audio/webm";
+    const now = new Date();
+    const filename = voiceFileName(now, mime);
+    const outcome = await requestTranscription({ blob, filename, token });
+    if (!aliveRef.current) return;
+    if (!outcome.ok) {
+      setPhase("recorded");
+      setError(t(transcribeErrorKey(outcome.code)));
+      return;
+    }
+    const text = outcome.text.trim();
+    if (!text) {
+      setPhase("recorded");
+      setError(t("voice.transcribeEmpty"));
+      return;
+    }
+    const url = await uploadRecording(blob, filename);
+    if (!aliveRef.current) return;
+    if (!url) {
+      setPhase("recorded");
+      setError(t("voice.uploadFailed"));
+      return;
+    }
+    const memo = buildVoiceMemoMarkdown({
+      url,
+      filename,
+      durationSeconds: durationRef.current || elapsed,
+      date: now,
+      titleLabel: t("voice.noteTitle"),
+    });
+    onSave(buildTranscribedVoiceMemoMarkdown(memo, text));
+  };
+
   const requestClose = () => {
-    if (phase === "uploading") return;
+    if (phase === "uploading" || phase === "transcribing") return;
     if (phase === "recording") stopRecording();
     onClose();
   };
@@ -262,8 +310,9 @@ export function VoiceMemoModal({ t, token, onClose, onSave }: VoiceMemoModalProp
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [phase]);
 
-  const timerText = formatDuration(phase === "recorded" || phase === "uploading" ? durationRef.current || elapsed : elapsed);
-  const busy = phase === "starting" || phase === "uploading";
+  const busy = phase === "starting" || phase === "uploading" || phase === "transcribing";
+  const hasRecording = phase === "recorded" || phase === "uploading" || phase === "transcribing";
+  const timerText = formatDuration(hasRecording ? durationRef.current || elapsed : elapsed);
 
   return (
     <div
@@ -292,7 +341,7 @@ export function VoiceMemoModal({ t, token, onClose, onSave }: VoiceMemoModalProp
             type="button"
             aria-label={t("common.close")}
             onClick={requestClose}
-            disabled={phase === "uploading"}
+            disabled={phase === "uploading" || phase === "transcribing"}
             className="stitch-btn h-10 w-10 shrink-0 hover:opacity-80 disabled:opacity-40"
             style={{ color: "var(--muted)" }}
           >
@@ -309,14 +358,16 @@ export function VoiceMemoModal({ t, token, onClose, onSave }: VoiceMemoModalProp
             />
             {phase === "recording"
               ? t("voice.recording")
-              : phase === "recorded" || phase === "uploading"
-                ? t("voice.ready")
-                : t("voice.idle")}
+              : phase === "transcribing"
+                ? t("voice.transcribing")
+                : hasRecording
+                  ? t("voice.ready")
+                  : t("voice.idle")}
           </div>
           <div className="tabular-nums text-[38px] font-semibold leading-none" style={{ fontFamily: "var(--font-display)" }}>
             {timerText}
           </div>
-          {previewUrl && (phase === "recorded" || phase === "uploading") && (
+          {previewUrl && hasRecording && (
             <audio controls src={previewUrl} preload="metadata" className="mt-1 w-full" aria-label={t("voice.playback")} />
           )}
         </div>
@@ -361,28 +412,48 @@ export function VoiceMemoModal({ t, token, onClose, onSave }: VoiceMemoModalProp
               {t("voice.stop")}
             </button>
           )}
-          {(phase === "recorded" || phase === "uploading") && (
-            <div className="flex gap-2">
+          {hasRecording && (
+            <>
               <button
                 type="button"
-                onClick={() => void startRecording()}
-                disabled={phase === "uploading"}
-                className="stitch-btn h-12 flex-1 justify-center rounded-full border text-sm font-medium hover:opacity-80 disabled:opacity-40"
-                style={{ borderColor: "var(--border)", backgroundColor: "var(--surface-2)", color: "var(--text)" }}
-              >
-                <RotateCcw className="size-4" />
-                {t("voice.retry")}
-              </button>
-              <button
-                type="button"
-                onClick={() => void saveRecording()}
+                onClick={() => void transcribeRecording()}
                 disabled={busy}
-                className="stitch-btn h-12 flex-[1.4] justify-center rounded-full text-sm font-semibold text-white hover:opacity-90 disabled:opacity-60"
-                style={{ backgroundColor: "var(--accent)" }}
+                className="stitch-btn stitch-accent-soft h-12 w-full justify-center rounded-full text-sm font-semibold hover:opacity-90 disabled:opacity-60"
               >
-                {phase === "uploading" ? t("voice.inserting") : t("voice.insert")}
+                {phase === "transcribing" ? (
+                  <>
+                    <span aria-hidden="true" className="inline-block size-4 shrink-0 animate-spin rounded-full border-2 border-current border-t-transparent" />
+                    {t("voice.transcribing")}
+                  </>
+                ) : (
+                  <>
+                    <Sparkles className="size-[18px]" />
+                    {t("voice.transcribe")}
+                  </>
+                )}
               </button>
-            </div>
+              <div className="flex gap-2">
+                <button
+                  type="button"
+                  onClick={() => void startRecording()}
+                  disabled={busy}
+                  className="stitch-btn h-12 flex-1 justify-center rounded-full border text-sm font-medium hover:opacity-80 disabled:opacity-40"
+                  style={{ borderColor: "var(--border)", backgroundColor: "var(--surface-2)", color: "var(--text)" }}
+                >
+                  <RotateCcw className="size-4" />
+                  {t("voice.retry")}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => void saveRecording()}
+                  disabled={busy}
+                  className="stitch-btn h-12 flex-[1.4] justify-center rounded-full text-sm font-semibold text-white hover:opacity-90 disabled:opacity-60"
+                  style={{ backgroundColor: "var(--accent)" }}
+                >
+                  {phase === "uploading" ? t("voice.inserting") : t("voice.insert")}
+                </button>
+              </div>
+            </>
           )}
         </div>
       </div>

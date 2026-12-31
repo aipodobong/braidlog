@@ -94,3 +94,43 @@ export function buildVoiceMemoMarkdown(opts: {
   const safeName = opts.filename.replace(/[[\]]/g, "");
   return `${opts.titleLabel} · ${dur} · ${stamp}\n\n[${safeName}](${opts.url})`;
 }
+
+/** Maps the API error code (ERR| prefix removed) to the i18n key the modal shows. */
+export function transcribeErrorKey(code?: string) {
+  if (code === "ai_rate_limited") return "voice.transcribeRateLimited";
+  if (code === "ai_not_configured") return "voice.transcribeUnavailable";
+  return "voice.transcribeFailed";
+}
+
+/** The voice-memo block plus the transcript as its own paragraph (empty transcript → unchanged). */
+export function buildTranscribedVoiceMemoMarkdown(memoMarkdown: string, transcript: string): string {
+  const text = transcript.replace(/\r\n/g, "\n").trim();
+  if (!text) return memoMarkdown;
+  return `${memoMarkdown}\n\n${text}`;
+}
+
+/** POST the recorded blob to /api/v1/transcribe (multipart field `file`) and parse the JSON answer. */
+export async function requestTranscription(opts: {
+  blob: Blob;
+  filename: string;
+  token: string;
+  fetchImpl?: typeof fetch;
+}): Promise<{ ok: true; text: string } | { ok: false; code: string }> {
+  const mime = baseAudioMime(opts.blob.type || "audio/webm");
+  const form = new FormData();
+  form.set("file", new Blob([opts.blob], { type: mime }), opts.filename);
+  const doFetch = opts.fetchImpl ?? fetch;
+  try {
+    const res = await doFetch("/api/v1/transcribe", {
+      method: "POST",
+      headers: opts.token ? { Authorization: `Bearer ${opts.token}` } : {},
+      body: form,
+    });
+    const data = (await res.json().catch(() => null)) as { text?: unknown; error?: unknown } | null;
+    if (res.ok && data && typeof data.text === "string") return { ok: true, text: data.text };
+    const raw = data && typeof data.error === "string" ? data.error : "";
+    return { ok: false, code: raw.replace(/^ERR\|/, "") || `http_${res.status}` };
+  } catch {
+    return { ok: false, code: "network" };
+  }
+}

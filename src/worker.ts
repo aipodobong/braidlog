@@ -2,6 +2,7 @@ import { createBraidlogApp, withSecurityHeaders } from "./app.js";
 import { GENERATED_BUILD_SHA, GENERATED_DEPLOYED_AT } from "./generated-build-info.js";
 import { aiAnswerText, normalizeInsightText } from "./lib/insight-text.js";
 import type { AiAdapter } from "./storage/adapter.js";
+import { TranscribeError } from "./storage/adapter.js";
 import { R2BlobAdapter } from "./storage/blob-adapter.js";
 import { CloudflareVectorAdapter, D1StorageAdapter } from "./storage/d1-adapter.js";
 import {
@@ -55,6 +56,28 @@ export interface Env {
  * changes with it — that field is how a live check proves which model answered.
  */
 const WORKERS_AI_MODEL = "@cf/google/gemma-4-26b-a4b-it";
+/** Workers AI Whisper models: turbo first (46.63 neurons/min), legacy as fallback (41.14/min). */
+const TRANSCRIBE_MODEL = "@cf/openai/whisper-large-v3-turbo";
+const TRANSCRIBE_FALLBACK_MODEL = "@cf/openai/whisper";
+const TRANSCRIBE_RATE_LIMIT_RE = /429|rate.?limit|too many requests|neuron|quota|exceeded|capacity/i;
+
+function bytesToBase64(bytes: Uint8Array): string {
+  let binary = "";
+  const chunk = 0x8000;
+  for (let i = 0; i < bytes.length; i += chunk) {
+    binary += String.fromCharCode(...bytes.subarray(i, i + chunk));
+  }
+  return btoa(binary);
+}
+
+function transcribeTextOf(answer: unknown): string {
+  if (typeof answer === "string") return answer.trim();
+  if (answer && typeof answer === "object") {
+    const text = (answer as { text?: unknown }).text;
+    if (typeof text === "string") return text.trim();
+  }
+  return "";
+}
 
 /** The chat input this Worker sends: one shape, so the two callers cannot drift apart. */
 type WorkersAiChatInput = {
@@ -135,7 +158,7 @@ function createWorkerAi(env: Env): AiAdapter | undefined {
     "- 노트가 다른 언어로 쓰였으면 고유명사와 핵심 원문 문장은 그대로 두고, 설명만 한국어로 쓴다.",
     "- 노트에 없는 추측·평가·인사말은 넣지 않는다.",
   ].join("\n");
-  return {
+  const adapter: AiAdapter = {
     async expandQuery(query: string): Promise<string[]> {
       if (!env.AI) return [];
       const text = await runWorkersAi(env, "expand_failed", {
@@ -194,6 +217,37 @@ function createWorkerAi(env: Env): AiAdapter | undefined {
       return { model: "none", summary: "" };
     },
   };
+  if (env.AI) {
+    adapter.transcribe = async (audio, opts) => {
+      const ai = env.AI!;
+      const language = opts.language ?? "ko";
+      try {
+        const answer = await ai.run(
+          TRANSCRIBE_MODEL as Parameters<Ai["run"]>[0],
+          { audio: bytesToBase64(audio), language, task: "transcribe", vad_filter: true } as unknown as Parameters<Ai["run"]>[1],
+        );
+        return { text: transcribeTextOf(answer), model: TRANSCRIBE_MODEL };
+      } catch (err) {
+        const detail = err instanceof Error ? `${err.name}: ${err.message}` : String(err);
+        console.error(`workers_ai_transcribe_failed ${JSON.stringify({ model: TRANSCRIBE_MODEL, detail })}`);
+        if (TRANSCRIBE_RATE_LIMIT_RE.test(detail)) throw new TranscribeError("rate_limited", detail);
+        // Model unavailable / input-shape difference → try the legacy Whisper once (it takes byte arrays).
+        try {
+          const answer = await ai.run(
+            TRANSCRIBE_FALLBACK_MODEL as Parameters<Ai["run"]>[0],
+            { audio: Array.from(audio), language } as unknown as Parameters<Ai["run"]>[1],
+          );
+          return { text: transcribeTextOf(answer), model: TRANSCRIBE_FALLBACK_MODEL };
+        } catch (err2) {
+          const detail2 = err2 instanceof Error ? `${err2.name}: ${err2.message}` : String(err2);
+          console.error(`workers_ai_transcribe_failed ${JSON.stringify({ model: TRANSCRIBE_FALLBACK_MODEL, detail: detail2 })}`);
+          if (TRANSCRIBE_RATE_LIMIT_RE.test(detail2)) throw new TranscribeError("rate_limited", detail2);
+          throw new TranscribeError("model_failed", detail2);
+        }
+      }
+    };
+  }
+  return adapter;
 }
 
 /**
