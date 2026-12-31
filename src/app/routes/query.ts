@@ -24,6 +24,7 @@ export interface QueryInput {
   actor?: string | null;
   tag?: string | null;
   pinned?: string | number | boolean | null;
+  shared?: string | null;
   sort_by?: string | null;
   sort?: string | null;
   order?: string | null;
@@ -114,6 +115,10 @@ export async function executeNoteQuery(ctx: AppContext, input: QueryInput): Prom
   // JSON-quoted, so `%"tag"%` matches the whole tag and not a prefix of a longer one.
   const pinnedQuery = String(input.pinned ?? "").trim().toLowerCase();
   if (pinnedQuery === "1" || pinnedQuery === "true") filters.push("m.pinned = 1");
+  const sharedQuery = String(input.shared ?? "").trim().toLowerCase();
+  if (sharedQuery === "1" || sharedQuery === "true" || sharedQuery === "yes") {
+    filters.push("EXISTS (SELECT 1 FROM public_shares s WHERE s.memo_id = m.id)");
+  }
   const tagQuery = String(input.tag ?? "").trim();
   if (tagQuery) {
     // The filter accepts exactly what the write side accepts (`MAX_TAG_LEN`): the old 100
@@ -181,6 +186,19 @@ export async function executeNoteQuery(ctx: AppContext, input: QueryInput): Prom
     // The work marker as one object (null on a note nobody claimed); the raw columns stay too.
     work: workFromRow(row as WorkColumns),
   });
+  const withSharedFlags = async (rows: Array<Record<string, unknown>>): Promise<Array<Record<string, unknown>>> => {
+    if (rows.length === 0) return rows;
+    const ids = rows.map((r) => String(r.id));
+    const ph = ids.map(() => "?").join(",");
+    let sharedIds = new Set<string>();
+    try {
+      const found = await deps.storage.query<{ memo_id: string }>(
+        `SELECT memo_id FROM public_shares WHERE memo_id IN (${ph})`, ids,
+      );
+      sharedIds = new Set(found.map((r) => String(r.memo_id)));
+    } catch { /* no table yet → nothing shared */ }
+    return rows.map((r) => ({ ...r, shared: sharedIds.has(String(r.id)) }));
+  };
   const toToon = (mode: string, total: number, echoOffset: number, rows: Array<Record<string, unknown>>) => {
     const header = `OK|mode=${mode}|total=${total}|limit=${limit}|offset=${echoOffset}${wantsSnippet ? "|snippet=1" : ""}`;
     return [
@@ -215,7 +233,7 @@ export async function executeNoteQuery(ctx: AppContext, input: QueryInput): Prom
       { sql: listSql, params: listParams },
     ])) as [Array<{ cnt: number }>, Array<Record<string, unknown>>];
     const total = cntRows[0]?.cnt ?? 0;
-    const items = (fetched.length > limit ? fetched.slice(0, limit) : fetched).map(withActorKind);
+    const items = await withSharedFlags((fetched.length > limit ? fetched.slice(0, limit) : fetched).map(withActorKind));
     const shaped = shapeRows(items, input.fields, input.max_tokens);
     // B-03 (2026-12-29 token/speed audit): the cursor follows the rows actually returned. A
     // `max_tokens` cut used to keep the cursor of the untruncated page, so every row dropped from
@@ -476,6 +494,7 @@ export async function executeNoteQuery(ctx: AppContext, input: QueryInput): Prom
   if (total === 0) mode = "none";
 
   items = items.map(withActorKind);
+  items = await withSharedFlags(items);
   // #5 Search match snippets: where in the body did `q` hit? One batched read of the page's
   // notes, then a ~100-char window around the first match + the block id + the match count.
   if (wantsSnippet && q && items.length > 0) {
@@ -536,6 +555,7 @@ export function registerQueryRoute(app: App, prefix: ApiPrefix, ctx: AppContext)
         actor: c.req.query("actor"),
         tag: c.req.query("tag"),
         pinned: c.req.query("pinned"),
+        shared: c.req.query("shared"),
         sort_by: c.req.query("sort_by"),
         sort: c.req.query("sort"),
         order: c.req.query("order"),

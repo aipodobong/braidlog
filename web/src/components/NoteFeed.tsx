@@ -304,6 +304,12 @@ const NoteCard = memo(function NoteCard({
         }
       >
       <div className="flex min-w-0 flex-wrap gap-1">
+        {item.shared && (
+          <span className="inline-flex shrink-0 items-center gap-0.5 rounded-full px-1.5 py-0.5 text-xs font-medium"
+            style={{ backgroundColor: "var(--surface-2)", color: "var(--success-text)" }}>
+            🌐 {t("note.publicBadge")}
+          </span>
+        )}
         {itemTags.map((tag) => (
           // `--muted` on `--surface-2` was 4.09:1 in the default light theme;
           // the soft accent text token clears AA in every theme.
@@ -747,7 +753,7 @@ export function NoteFeed({
                   )}
                   {scope !== "all" && (
                     <span className="inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1" style={{ borderColor: "var(--border)", backgroundColor: "var(--surface)" }}>
-                      {scope === "pinned" ? t("nav.pinned") : t("nav.archived")}
+                      {scope === "pinned" ? t("nav.pinned") : scope === "shared" ? t("nav.shared") : t("nav.archived")}
                       <button type="button" aria-label={t("search.clear")} onClick={() => applyScope("all")} className="-m-1 p-1 hover:opacity-80">
                         <X className="size-3.5" />
                       </button>
@@ -913,7 +919,9 @@ export function NoteFeed({
                         ? t("empty.archived")
                         : scope === "pinned"
                           ? t("empty.pinned")
-                          : t("empty.notes")}
+                          : scope === "shared"
+                            ? t("empty.shared")
+                            : t("empty.notes")}
                 </div>
               ) : (
                 <>

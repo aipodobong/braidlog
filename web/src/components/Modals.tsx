@@ -541,10 +541,12 @@ export function Modals({
                   <button
                     type="button"
                     aria-pressed={Boolean(shareInfo?.shared)}
+                    title={shareInfo?.shared ? t("share.onTitle") : t("share.on")}
+                    style={shareInfo?.shared ? { backgroundColor: "var(--success-text)", color: "var(--bg)", borderColor: "var(--success-text)" } : undefined}
                     disabled={shareBusy}
                     onClick={() => void setShareEnabled(true)}
                     className={`flex h-10 items-center justify-center gap-1 rounded-lg px-1 text-[12px] font-medium leading-tight disabled:opacity-50 ${
-                      shareInfo?.shared ? "stitch-accent-soft" : "hover:bg-white/5"
+                      shareInfo?.shared ? "" : "hover:bg-white/5"
                     }`}
                   >
                     <Globe className="size-3.5 shrink-0" /> {t("share.on")}

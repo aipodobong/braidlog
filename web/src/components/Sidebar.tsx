@@ -988,6 +988,7 @@ export function Sidebar({
             [
               { id: "all" as const, label: t("nav.notes"), icon: <LayoutGrid className="size-[17px]" /> },
               { id: "pinned" as const, label: t("nav.pinned"), icon: <Pin className="size-[17px]" /> },
+              { id: "shared" as const, label: t("nav.shared"), icon: <Globe className="size-[17px]" /> },
               { id: "archived" as const, label: t("nav.archived"), icon: <Archive className="size-[17px]" /> },
               { id: "activity" as const, label: t("nav.activity"), icon: <Activity className="size-[17px]" /> },
               { id: "graph" as const, label: t("nav.graph"), icon: <Network className="size-[17px]" /> },

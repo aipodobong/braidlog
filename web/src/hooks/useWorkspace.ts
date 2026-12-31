@@ -782,6 +782,7 @@ export function useWorkspace() {
       // "고정된 메모" is a server scope too, so the list holds exactly the pinned notes (and the
       // tag counts, asked for with the same filter, describe exactly that list).
       if (wantedScope === "pinned") params.set("pinned", "1");
+      if (wantedScope === "shared") params.set("shared", "1");
       if (wantedFolder !== null) params.set("folder", wantedFolder);
       if (wantedActor) params.set("actor", wantedActor);
       // #12: the tag filter is a server-side scope, so it reaches notes past the first page.
@@ -1096,6 +1097,7 @@ export function useWorkspace() {
       if (q.trim()) params.set("q", q.trim());
       if (query.scope === "archived") params.set("status", "archived");
       if (query.scope === "pinned") params.set("pinned", "1");
+      if (query.scope === "shared") params.set("shared", "1");
       if (query.folder !== null) params.set("folder", query.folder);
       if (query.actor) params.set("actor", query.actor);
       if (query.tag) params.set("tag", query.tag);

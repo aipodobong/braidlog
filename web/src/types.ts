@@ -16,6 +16,8 @@ export interface MemoSummary {
   updated_at: string;
   folder: string;
   pinned: number;
+  /** True when a public share link exists (public_shares row). */
+  shared?: boolean;
   status: string;
   /** `LENGTH(content)` hint from the list endpoint: the client skips warming oversized notes. */
   content_chars?: number;
@@ -81,7 +83,7 @@ export interface ActivityRow {
   snippet?: string;
 }
 
-export type ViewScope = "all" | "pinned" | "archived" | "activity" | "graph";
+export type ViewScope = "all" | "pinned" | "shared" | "archived" | "activity" | "graph";
 
 /**
  * One non-blocking remark the server sent back with a save (batch 9-D).

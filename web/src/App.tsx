@@ -671,7 +671,9 @@ export function App() {
                         ? t("nav.archived")
                         : scope === "pinned"
                           ? t("nav.pinned")
-                          : t("title.notes")}
+                          : scope === "shared"
+                            ? t("nav.shared")
+                            : t("title.notes")}
                 </span>
               </>
             )}
