@@ -427,6 +427,16 @@ export function registerCommentShareRoutes(app: App, prefix: ApiPrefix, ctx: App
         const posts = await visibilityPosts(deps.storage, [id]);
         const now = Date.now();
         const state = linkState(row, mayReadToken, now, memo);
+        // A held link (unscreened PII, or an incomplete approval) is quarantined so the list and
+        // the detail agree with this panel: it is not public until the owner re-approves it.
+        if (row && row.suspended_at === null && (state.withheld || (state.needs_reapproval && !row.legacy))) {
+          await deps.storage.execute(
+            `UPDATE public_shares SET suspended_at = COALESCE(suspended_at, ?), updated_at = ?
+             WHERE memo_id = ? AND suspended_at IS NULL`,
+            [new Date(now).toISOString(), new Date(now).toISOString(), id],
+          ).catch(() => {});
+          state.suspended = true;
+        }
         return c.json({
           ok: true, id, ...state,
           ...(memo && { visibility: noteVisibility({ ...memo }, state.shared ? "live" : state.expired && !state.suspended ? "expired" : "none", posts, now) }),

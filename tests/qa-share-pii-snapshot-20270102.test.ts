@@ -95,6 +95,10 @@ it("withholds sensitive legacy reads and promotes the first clean read", async (
   expect((await app.request("/api/v1/public/pages/" + token)).status).toBe(404);
   expect((await app.request("/p/" + token + ".md")).status).toBe(404);
   await edit(clean);
+  // A held link stays closed until the owner re-approves it (POST /share): a clean edit alone
+  // never revives a link that was taken down for unscreened PII.
+  expect((await app.request("/api/v1/public/pages/" + token)).status).toBe(404);
+  expect(await approve(200) === token).toBe(true);
   await check(token, clean);
   expect((await storage.query("SELECT 1 FROM public_shares s JOIN memos m ON m.id=s.memo_id WHERE s.approved_version=m.version")).length).toBe(1);
   await edit(clean + phone);

@@ -47,8 +47,21 @@ export async function readPublicShare(storage: StorageAdapter, token: string, no
 
   const { id, created_at, updated_at, approved_version, share_title, share_content, share_tags_json } = row;
   const legacy = approved_version === null && share_title === null && share_content === null && share_tags_json === null;
+  // A link that cannot be served (unscreened PII, or a half-written approval) is taken out of the
+  // live set everywhere: the list, the detail and the share panel read `suspended_at`, so one
+  // quarantined column keeps them from calling a dead link public. The owner re-approves through
+  // POST /share once the body is clean.
+  const quarantine = () =>
+    storage.execute(
+      `UPDATE public_shares SET suspended_at = COALESCE(suspended_at, ?), updated_at = ?
+       WHERE token = ? AND suspended_at IS NULL`,
+      [new Date(now).toISOString(), new Date(now).toISOString(), token],
+    ).catch(() => {});
   if (legacy) {
-    if (sharePiiCount(row)) return null;
+    if (sharePiiCount(row)) {
+      await quarantine();
+      return null;
+    }
     // A failed backfill must not break a clean, existing public URL.
     await storage.execute(
       `UPDATE public_shares SET share_title=?, share_content=?, share_tags_json=?, approved_version=?, updated_at=?
@@ -57,7 +70,10 @@ export async function readPublicShare(storage: StorageAdapter, token: string, no
       [row.title, row.content, row.tags_json, row.version, new Date(now).toISOString(), token],
     ).catch(() => {});
   } else {
-    if (approved_version === null || share_title === null || share_content === null || share_tags_json === null) return null;
+    if (approved_version === null || share_title === null || share_content === null || share_tags_json === null) {
+      await quarantine();
+      return null;
+    }
     if (row.version <= approved_version || sharePiiCount(row)) {
       return { id, created_at, updated_at, title: share_title, content: share_content, tags: parseTags(share_tags_json) };
     }

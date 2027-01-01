@@ -116,6 +116,23 @@ it("withholds sensitive legacy content and rejects partial snapshots", async () 
   expect(await state()).toMatchObject({ needs_reapproval: true, shared: false });
 });
 
+it("quarantines a withheld link so list and detail agree, then re-approves it once clean", async () => {
+  const { legacy, sensitive, statuses, state, request, storage, app, admin } = await fixture();
+  await legacy();
+  await sensitive();
+  expect(await statuses()).toEqual([404, 404, 401]);
+  const detail = await (await request("?with_share=1")).json() as Record<string, unknown>;
+  expect(detail).toMatchObject({ shared: false, share_state: "private", visibility: { link: "none" } });
+  const list = await (await app.request("/api/v1/query", { headers: bearer(admin) })).json() as { items: Array<Record<string, unknown>> };
+  expect(list.items[0]).toMatchObject({ shared: false, share_state: "private", visibility: { link: "none" } });
+  expect(await state()).toMatchObject({ suspended: true, withheld: true, shared: false });
+  await storage.execute("UPDATE memos SET content = REPLACE(content, ' sample@example.invalid', ''), version = version + 1");
+  const approved = await request("/share", "POST", {});
+  expect(approved.status).toBe(200);
+  expect(await approved.json()).toMatchObject({ shared: true, suspended: false, share_state: "public" });
+  expect(await statuses()).toEqual([200, 200, 200]);
+});
+
 it("rejects scoped link publication and invalid flags before a private restore", async () => {
   const { trash, restore, scoped, request, statuses } = await fixture();
   await trash();
