@@ -1,16 +1,4 @@
 // @vitest-environment jsdom
-/**
- * 2027-01-02 — a publicly shared note must look public from the note's own toolbar.
- *
- * The reader pointed at the toolbar's share icon on a public note that looked exactly like a
- * private one. Rendered behaviour (jsdom):
- *   1. a public note's share button carries the emerald active state, aria-pressed + a dot, and
- *      says "공개 중 · 공유 설정" instead of the plain "공유";
- *   2. a private note keeps the neutral grey button with no dot;
- *   3. the button still opens the share dialog, and the hook reads the state when a note opens.
- */
-import { readFileSync } from "node:fs";
-import { resolve } from "node:path";
 import { act } from "react";
 import type { ReactNode } from "react";
 import { createRoot, type Root } from "react-dom/client";
@@ -83,7 +71,7 @@ function detailProps(overrides: Record<string, unknown> = {}) {
     setMemoFlag: () => {},
     openDetail: async () => {},
     openShare: () => {},
-    detailShared: false,
+    detailShareState: "unknown",
     openHistory: async () => {},
     handleInsight: () => {},
     insightLoading: false,
@@ -163,46 +151,29 @@ function shareButton(container: HTMLElement): HTMLButtonElement {
   return btn!;
 }
 
-describe("NoteDetail toolbar share button marks a public note", () => {
-  it("shows the emerald public state and dot on a shared note", () => {
-    const { container } = mount(<NoteDetail {...(detailProps({ detailShared: true }) as never)} />);
+describe("메모 상세의 공유 버튼", () => {
+  it.each([
+    ["public", "var(--success-text)", "true", "공개 중 · 공유 설정", t("share.toolbarOnTitle")],
+    ["private", "var(--muted)", "false", "공유", "공유"],
+    ["unknown", "var(--muted)", null, "공유 상태 미확인 · 공유 설정", "공유 상태를 확인할 수 없습니다 — 눌러서 다시 확인"],
+  ])("%s 상태는 아이콘 선 색상과 접근성 속성으로 표시한다", (detailShareState, color, pressed, label, title) => {
+    const { container } = mount(<NoteDetail {...(detailProps({ detailShareState }) as never)} />);
     const btn = shareButton(container);
-    expect(btn.getAttribute("data-share-state")).toBe("public");
-    expect(btn.getAttribute("aria-pressed")).toBe("true");
-    expect(btn.getAttribute("aria-label")).toBe("공개 중 · 공유 설정");
-    expect(btn.getAttribute("title")).toContain("공개 중");
-    expect(btn.style.backgroundColor).toBe("var(--success-text)");
-    expect(btn.querySelector("[data-share-dot='public']")).toBeTruthy();
+    expect(btn.getAttribute("data-share-state")).toBe(detailShareState);
+    expect(btn.getAttribute("aria-pressed")).toBe(pressed);
+    expect(btn.getAttribute("aria-label")).toBe(label);
+    expect(btn.getAttribute("title")).toBe(title);
+    expect(btn.style.color).toBe(color);
+    expect(btn.style.backgroundColor).toBe("");
+    expect(btn.classList.contains("border-transparent")).toBe(true);
+    expect(btn.className).toContain("h-11 w-11");
+    expect(container.querySelector("[data-share-dot]")).toBeNull();
   });
 
-  it("keeps the neutral grey button with no dot on a private note", () => {
-    const { container } = mount(<NoteDetail {...(detailProps({ detailShared: false }) as never)} />);
-    const btn = shareButton(container);
-    expect(btn.getAttribute("data-share-state")).toBe("private");
-    expect(btn.getAttribute("aria-pressed")).toBe("false");
-    expect(btn.getAttribute("aria-label")).toBe("공유");
-    expect(btn.getAttribute("title")).toBe("공유");
-    expect(btn.style.color).toBe("var(--muted)");
-    expect(btn.querySelector("[data-share-dot='public']")).toBeNull();
-  });
-
-  it("still opens the share dialog from the toolbar", () => {
+  it.each(["public", "private", "unknown"])("%s 상태에서 공유 설정을 연다", (detailShareState) => {
     const openShare = vi.fn();
-    const { container } = mount(<NoteDetail {...(detailProps({ detailShared: true, openShare }) as never)} />);
-    act(() => {
-      shareButton(container).dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true }));
-    });
+    const { container } = mount(<NoteDetail {...(detailProps({ detailShareState, openShare }) as never)} />);
+    act(() => shareButton(container).click());
     expect(openShare).toHaveBeenCalledTimes(1);
-  });
-
-  it("reads the share state when a note opens and keeps it in step with the dialog", () => {
-    const hook = readFileSync(resolve(process.cwd(), "web/src/hooks/useWorkspace.ts"), "utf8");
-    // Opening a note asks the share endpoint beside the body (0ms from the list row, then confirmed).
-    expect(hook).toContain("const shareRequest = readShareState(id);");
-    expect(hook).toContain("setDetailShared(typeof rowShared === \"boolean\" ? rowShared : null);");
-    // Toggling inside the share dialog updates the toolbar state at once.
-    const modal = readFileSync(resolve(process.cwd(), "web/src/components/Modals.tsx"), "utf8");
-    expect(modal).toContain("shareInfo?.shared ? { backgroundColor: \"var(--success-text)\"");
-    expect(hook.match(/setDetailShared\(Boolean\(data\.shared\)\)/g)?.length).toBe(2);
   });
 });

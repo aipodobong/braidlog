@@ -48,7 +48,10 @@ function json(status: number, body: unknown): Response {
 
 let fetchMock: ReturnType<typeof vi.fn>;
 
+let shareResponse: () => Response | Promise<Response>;
+
 function mockApi() {
+  shareResponse = () => json(200, { ok: true, id: NOTE_ID, shared: false });
   fetchMock = vi.fn(async (input: RequestInfo | URL) => {
     const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
     if (url.includes(`/api/v1/pages/${NOTE_ID}/comments`)) {
@@ -58,7 +61,7 @@ function mockApi() {
     }
     // The toolbar's public-share marker reads this beside the body (2027-01-02).
     if (url.includes(`/api/v1/pages/${NOTE_ID}/share`)) {
-      return json(200, { ok: true, id: NOTE_ID, shared: false });
+      return shareResponse();
     }
     if (url.includes(`/api/v1/pages/${NOTE_ID}`)) {
       return json(200, NOTE);
@@ -66,7 +69,7 @@ function mockApi() {
     if (url.includes("/api/v1/query")) {
       return json(200, {
         ok: true,
-        items: [{ id: NOTE_ID, title: NOTE.title, summary_l0: "요약", version: NOTE.version }],
+        items: [{ id: NOTE_ID, shared: true, title: NOTE.title, summary_l0: "요약", version: NOTE.version }],
         total: 1,
         next_cursor: null,
       });
@@ -186,6 +189,46 @@ describe("note-link — one parser for every address a note arrives on", () => {
     expect(noteTargetFromLocation({ pathname: "/p/shr_abc", search: `?note=${NOTE_ID}`, hash: "" })).toBeNull();
     expect(noteTargetFromUrl(`https://evil.example/?note=${NOTE_ID}`, "https://braidlog.example", true)).toBeNull();
     expect(noteTargetFromUrl("/?note=x", "https://braidlog.example", true)).toEqual({ id: "x", comments: false });
+  });
+});
+
+describe("상세 공유 상태 동기화", () => {
+  it("기존 boolean 응답과 새 상태를 읽고 해제 실패 시 공개를 유지한다", async () => {
+    window.history.replaceState(null, "", `/?note=${NOTE_ID}`);
+    await mountAndSettle();
+    expect(latest?.detailShareState).toBe("private");
+    shareResponse = () => json(200, { share_state: "public", shared: false });
+    await act(async () => { await latest!.openShare(); });
+    expect(latest?.detailShareState).toBe("public");
+    for (const response of [
+      () => json(503, { share_state: "unknown" }),
+      () => Promise.reject(new Error("연결 실패")),
+      () => json(200, { ok: true }),
+    ]) {
+      shareResponse = response;
+      await act(async () => { await latest!.setShareEnabled(false); });
+      expect(latest?.shareInfo?.shared).toBe(true);
+      expect(latest?.detailShareState).toBe("public");
+    }
+    shareResponse = () => json(200, { share_state: "private" });
+    await act(async () => { await latest!.setShareEnabled(false); });
+    expect(latest?.shareInfo?.shared).toBe(false);
+    expect(latest?.detailShareState).toBe("private");
+  });
+
+  it("목록에서 즉시 표시한 상태도 조회 실패 시 미확인으로 갱신한다", async () => {
+    await mountAndSettle();
+    let finish!: (res: Response) => void;
+    shareResponse = () => new Promise((resolve) => { finish = resolve; });
+    await act(async () => { await latest!.openDetail(NOTE_ID); });
+    expect(latest?.detailShareState).toBe("public");
+    await act(async () => { finish(json(503, { share_state: "unknown" })); });
+    expect(latest?.detailShareState).toBe("unknown");
+    shareResponse = () => json(200, { share_state: "unknown", shared: false });
+    await act(async () => { await latest!.openShare(); });
+    expect(latest?.shareState).toBe("error");
+    expect(latest?.shareInfo).toBeNull();
+    expect(latest?.detailShareState).toBe("unknown");
   });
 });
 

@@ -190,14 +190,19 @@ export async function executeNoteQuery(ctx: AppContext, input: QueryInput): Prom
     if (rows.length === 0) return rows;
     const ids = rows.map((r) => String(r.id));
     const ph = ids.map(() => "?").join(",");
-    let sharedIds = new Set<string>();
+    let sharedIds: Set<string>;
     try {
       const found = await deps.storage.query<{ memo_id: string }>(
         `SELECT memo_id FROM public_shares WHERE memo_id IN (${ph})`, ids,
       );
       sharedIds = new Set(found.map((r) => String(r.memo_id)));
-    } catch { /* no table yet → nothing shared */ }
-    return rows.map((r) => ({ ...r, shared: sharedIds.has(String(r.id)) }));
+    } catch {
+      return rows.map((r) => ({ ...r, shared: null, share_state: "unknown" }));
+    }
+    return rows.map((r) => {
+      const shared = sharedIds.has(String(r.id));
+      return { ...r, shared, share_state: shared ? "public" : "private" };
+    });
   };
   const toToon = (mode: string, total: number, echoOffset: number, rows: Array<Record<string, unknown>>) => {
     const header = `OK|mode=${mode}|total=${total}|limit=${limit}|offset=${echoOffset}${wantsSnippet ? "|snippet=1" : ""}`;

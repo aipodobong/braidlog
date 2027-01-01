@@ -359,16 +359,20 @@ export function registerCommentShareRoutes(app: App, prefix: ApiPrefix, ctx: App
       const mayReadToken = readAuth.kind === "human" || readAuth.role !== "read";
       const readyErr = await ensureExtraTables();
       if (readyErr) return readyErr;
-      const id = (await resolveMemoId(deps.storage, c.req.param("id"))).id;
-      const row = await deps.storage
-        .first<{ token: string; created_at: string }>("SELECT token, created_at FROM public_shares WHERE memo_id = ?", [id])
-        .catch(() => null);
-      return c.json({
-        ok: true,
-        id,
-        shared: Boolean(row),
-        ...(row && mayReadToken ? { token: row.token, path: `/p/${row.token}`, created_at: row.created_at } : {}),
-      });
+      try {
+        const id = (await resolveMemoId(deps.storage, c.req.param("id"))).id;
+        const row = await deps.storage
+          .first<{ token: string; created_at: string }>("SELECT token, created_at FROM public_shares WHERE memo_id = ?", [id]);
+        return c.json({
+          ok: true,
+          id,
+          shared: Boolean(row),
+          share_state: row ? "public" : "private",
+          ...(row && mayReadToken ? { token: row.token, path: `/p/${row.token}`, created_at: row.created_at } : {}),
+        });
+      } catch {
+        return c.json({ ok: false, error: "ERR|share_state_unavailable", share_state: "unknown" }, 503);
+      }
     });
 
     app.post(`${prefix}/pages/:id/share`, async (c) => {
@@ -382,36 +386,40 @@ export function registerCommentShareRoutes(app: App, prefix: ApiPrefix, ctx: App
       }
       const readyErr = await ensureExtraTables();
       if (readyErr) return readyErr;
-      const id = (await resolveMemoId(deps.storage, c.req.param("id"))).id;
-      const memo = await deps.storage.first<{ id: string }>("SELECT id FROM memos WHERE id = ? AND status != 'trashed'", [id]);
-      if (!memo) return c.text(errText("page_not_found", 404).body, 404);
-      const existing = await deps.storage.first<{ token: string; created_at: string }>(
-        "SELECT token, created_at FROM public_shares WHERE memo_id = ?",
-        [id],
-      );
-      if (existing) {
-        return c.json({ ok: true, id, shared: true, token: existing.token, path: `/p/${existing.token}`, created_at: existing.created_at });
-      }
-      const token = shareToken();
-      const now = new Date().toISOString();
-      // Two presses (or two devices) on the same note passed the read above and the second INSERT
-      // hit `memo_id` as a PRIMARY KEY: a 500 for a race the caller did not cause. `DO NOTHING`
-      // turns the loser into the winner's token, so the answer is the same link either way.
-      const created = await deps.storage.execute(
-        "INSERT INTO public_shares (memo_id, token, created_at, updated_at) VALUES (?, ?, ?, ?) ON CONFLICT(memo_id) DO NOTHING",
-        [id, token, now, now],
-      );
-      if (created.changes === 0) {
-        const raced = await deps.storage.first<{ token: string; created_at: string }>(
+      try {
+        const id = (await resolveMemoId(deps.storage, c.req.param("id"))).id;
+        const memo = await deps.storage.first<{ id: string }>("SELECT id FROM memos WHERE id = ? AND status != 'trashed'", [id]);
+        if (!memo) return c.text(errText("page_not_found", 404).body, 404);
+        const existing = await deps.storage.first<{ token: string; created_at: string }>(
           "SELECT token, created_at FROM public_shares WHERE memo_id = ?",
           [id],
         );
-        if (raced) {
-          return c.json({ ok: true, id, shared: true, token: raced.token, path: `/p/${raced.token}`, created_at: raced.created_at });
+        if (existing) {
+          return c.json({ ok: true, id, shared: true, share_state: "public", token: existing.token, path: `/p/${existing.token}`, created_at: existing.created_at });
         }
-        return c.json({ ok: false, error: "ERR|internal_error" }, 500);
+        const token = shareToken();
+        const now = new Date().toISOString();
+        // Two presses (or two devices) on the same note passed the read above and the second INSERT
+        // hit `memo_id` as a PRIMARY KEY: a 500 for a race the caller did not cause. `DO NOTHING`
+        // turns the loser into the winner's token, so the answer is the same link either way.
+        const created = await deps.storage.execute(
+          "INSERT INTO public_shares (memo_id, token, created_at, updated_at) VALUES (?, ?, ?, ?) ON CONFLICT(memo_id) DO NOTHING",
+          [id, token, now, now],
+        );
+        if (created.changes === 0) {
+          const raced = await deps.storage.first<{ token: string; created_at: string }>(
+            "SELECT token, created_at FROM public_shares WHERE memo_id = ?",
+            [id],
+          );
+          if (raced) {
+            return c.json({ ok: true, id, shared: true, share_state: "public", token: raced.token, path: `/p/${raced.token}`, created_at: raced.created_at });
+          }
+          return c.json({ ok: false, error: "ERR|share_create_failed" }, 503);
+        }
+        return c.json({ ok: true, id, shared: true, share_state: "public", token, path: `/p/${token}`, created_at: now }, 201);
+      } catch {
+        return c.json({ ok: false, error: "ERR|share_create_failed" }, 503);
       }
-      return c.json({ ok: true, id, shared: true, token, path: `/p/${token}`, created_at: now }, 201);
     });
 
     app.delete(`${prefix}/pages/:id/share`, async (c) => {
@@ -425,11 +433,14 @@ export function registerCommentShareRoutes(app: App, prefix: ApiPrefix, ctx: App
       }
       const readyErr = await ensureExtraTables();
       if (readyErr) return readyErr;
-      const id = (await resolveMemoId(deps.storage, c.req.param("id"))).id;
-      const res = await deps.storage
-        .execute("DELETE FROM public_shares WHERE memo_id = ?", [id])
-        .catch(() => ({ changes: 0 }));
-      return c.json({ ok: true, id, shared: false, revoked: res.changes ?? 0 });
+      try {
+        const id = (await resolveMemoId(deps.storage, c.req.param("id"))).id;
+        const res = await deps.storage
+          .execute("DELETE FROM public_shares WHERE memo_id = ?", [id]);
+        return c.json({ ok: true, id, shared: false, share_state: "private", revoked: res.changes ?? 0 });
+      } catch {
+        return c.json({ ok: false, error: "ERR|share_revoke_failed", share_state: "unknown" }, 503);
+      }
     });
 
     // The public read. No credential at all: the token in the URL is the whole permission, and

@@ -5,6 +5,8 @@
  * both the sidebar's account menu and the header menu render. No logic lives in this module.
  */
 
+export type ShareState = "public" | "private" | "unknown";
+
 export interface MemoSummary {
   id: string;
   title: string;
@@ -17,7 +19,8 @@ export interface MemoSummary {
   folder: string;
   pinned: number;
   /** True when a public share link exists (public_shares row). */
-  shared?: boolean;
+  shared?: boolean | null;
+  share_state?: ShareState;
   status: string;
   /** `LENGTH(content)` hint from the list endpoint: the client skips warming oversized notes. */
   content_chars?: number;

@@ -233,6 +233,8 @@ export const ES: LocaleTable = {
   "share.onTitle": "Público ahora — cualquiera con el enlace puede leerlo",
   "share.toolbarOn": "Público · ajustes de compartir",
   "share.toolbarOnTitle": "Público ahora — cualquiera con el enlace puede leerlo. Abrir ajustes de compartir",
+  "share.toolbarUnknown": "Estado desconocido · ajustes de compartir",
+  "share.toolbarUnknownTitle": "No se pudo comprobar el estado del enlace — pulsa para volver a intentarlo",
   "share.offHint": "Es privada: el enlace está apagado y solo tú puedes leerla.",
   "share.linkLabel": "Enlace para compartir",
   "share.copy": "Copiar enlace",

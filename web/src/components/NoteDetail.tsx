@@ -39,7 +39,7 @@ import {
   isEditableTarget,
   isImageFile,
 } from "../lib/draft-images";
-import type { CommentRow, MarkdownWarning, MemoDetail, ReadUploadPreview, ViewScope } from "../types";
+import type { CommentRow, MarkdownWarning, MemoDetail, ReadUploadPreview, ShareState, ViewScope } from "../types";
 import { CommentsSection } from "./CommentsSection";
 import { DraftImageStrip } from "./ImageStrip";
 import { InlineImageEditor } from "./InlineImageEditor";
@@ -102,8 +102,7 @@ export interface NoteDetailProps {
   setMemoFlag: (field: "pinned" | "status") => void;
   openDetail: (id: string) => void;
   openShare: () => void;
-  /** True while the open note has a public share link; the toolbar's share button reads it. */
-  detailShared?: boolean;
+  detailShareState?: ShareState;
   openHistory: () => void;
   handleInsight: () => void;
   onDeleteInsight?: () => void;
@@ -400,7 +399,7 @@ export function NoteDetail({
   setMemoFlag,
   openDetail,
   openShare,
-  detailShared = false,
+  detailShareState = "unknown",
   openHistory,
   handleInsight,
   onDeleteInsight,
@@ -747,26 +746,14 @@ export function NoteDetail({
                     <button
                       type="button"
                       onClick={() => void openShare()}
-                      aria-pressed={detailShared}
-                      aria-label={detailShared ? t("share.toolbarOn") : t("share.button")}
-                      title={detailShared ? t("share.toolbarOnTitle") : t("share.button")}
-                      data-share-state={detailShared ? "public" : "private"}
-                      className="stitch-btn relative h-11 w-11 shrink-0 justify-center border p-0 transition-colors hover:bg-[var(--surface-2)]"
-                      style={
-                        detailShared
-                          ? { backgroundColor: "var(--success-text)", color: "var(--bg)", borderColor: "var(--success-text)" }
-                          : { color: "var(--muted)", borderColor: "transparent" }
-                      }
+                      aria-pressed={detailShareState === "unknown" ? undefined : detailShareState === "public"}
+                      aria-label={t(detailShareState === "public" ? "share.toolbarOn" : detailShareState === "unknown" ? "share.toolbarUnknown" : "share.button")}
+                      title={t(detailShareState === "public" ? "share.toolbarOnTitle" : detailShareState === "unknown" ? "share.toolbarUnknownTitle" : "share.button")}
+                      data-share-state={detailShareState}
+                      className="stitch-btn h-11 w-11 shrink-0 justify-center border border-transparent p-0 transition-colors hover:bg-[var(--surface-2)]"
+                      style={{ color: detailShareState === "public" ? "var(--success-text)" : "var(--muted)" }}
                     >
                       <Share2 className="size-4" />
-                      {detailShared ? (
-                        <span
-                          aria-hidden="true"
-                          data-share-dot="public"
-                          className="absolute right-1.5 top-1.5 size-1.5 rounded-full"
-                          style={{ backgroundColor: "var(--bg)" }}
-                        />
-                      ) : null}
                     </button>
                     <span aria-hidden="true" className="mx-0.5 h-4 w-px shrink-0 bg-[var(--border)]" />
                     {/* 관리용 보조 도구: 보관 · 기록 · AI 인사이트 */}
