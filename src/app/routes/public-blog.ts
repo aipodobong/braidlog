@@ -15,6 +15,8 @@ import {
   DEFAULT_BLOG_SETTINGS,
   type BlogSettingsRow,
   type PublicPostRow,
+  type BlogIndexPost,
+  type RssPost,
   renderBlogPostHtml,
   renderBlogIndexHtml,
   generateSitemapXml,
@@ -196,10 +198,11 @@ export function registerPublicBlogRoutes(app: App, prefix: ApiPrefix, ctx: AppCo
   async function readBlogIndex(
     page: number,
     limit: number,
-  ): Promise<{ settings: BlogSettingsRow; posts: PublicPostRow[]; totalPosts: number }> {
+  ): Promise<{ settings: BlogSettingsRow; posts: BlogIndexPost[]; totalPosts: number }> {
     const nowIso = new Date().toISOString();
     const offset = (page - 1) * limit;
-    const postsSql = `SELECT * FROM public_posts WHERE ${LIVE_SQL} ORDER BY published_at DESC LIMIT ? OFFSET ?`;
+    const postsSql = `SELECT slug, title, content_md, excerpt_md, series_id, series_part, series_total, published_at
+      FROM public_posts WHERE ${LIVE_SQL} ORDER BY published_at DESC LIMIT ? OFFSET ?`;
     const postsParams = [nowIso, nowIso, limit, offset];
     const countSql = `SELECT COUNT(*) AS c FROM public_posts WHERE ${LIVE_SQL}`;
     const countParams = [nowIso, nowIso];
@@ -208,14 +211,14 @@ export function registerPublicBlogRoutes(app: App, prefix: ApiPrefix, ctx: AppCo
         { sql: "SELECT * FROM blog_settings WHERE id = 1", params: [] },
         { sql: postsSql, params: postsParams },
         { sql: countSql, params: countParams },
-      ])) as [BlogSettingsRow[], PublicPostRow[], Array<{ c?: number }>];
+      ])) as [BlogSettingsRow[], BlogIndexPost[], Array<{ c?: number }>];
       // No row yet: the normal creator inserts the default settings (and reads it back).
       const settings = settingsRows?.[0] ?? (await getBlogSettings());
       return { settings, posts: posts ?? [], totalPosts: Number(countRows?.[0]?.c ?? 0) };
     }
     const [settings, posts, totalResult] = await Promise.all([
       getBlogSettings(),
-      deps.storage.query<PublicPostRow>(postsSql, postsParams),
+      deps.storage.query<BlogIndexPost>(postsSql, postsParams),
       deps.storage.first<{ c: number }>(countSql, countParams),
     ]);
     return { settings, posts, totalPosts: Number(totalResult?.c ?? 0) };
@@ -1305,8 +1308,9 @@ export function registerPublicBlogRoutes(app: App, prefix: ApiPrefix, ctx: AppCo
     const baseUrl = getBaseUrl(c, settings);
     const nowIso = new Date().toISOString();
 
-    const posts = await deps.storage.query<PublicPostRow>(
-      `SELECT * FROM public_posts WHERE ${LIVE_SQL} ORDER BY published_at DESC LIMIT 50`,
+    const posts = await deps.storage.query<RssPost>(
+      `SELECT status, slug, title, content_md, excerpt_md, published_at
+       FROM public_posts WHERE ${LIVE_SQL} ORDER BY published_at DESC LIMIT 50`,
       [nowIso, nowIso],
     );
 
@@ -1323,8 +1327,9 @@ export function registerPublicBlogRoutes(app: App, prefix: ApiPrefix, ctx: AppCo
     const baseUrl = getBaseUrl(c, settings);
     const nowIso = new Date().toISOString();
 
-    const posts = await deps.storage.query<PublicPostRow>(
-      `SELECT * FROM public_posts WHERE ${LIVE_SQL} ORDER BY published_at DESC LIMIT 50`,
+    const posts = await deps.storage.query<RssPost>(
+      `SELECT status, slug, title, content_md, excerpt_md, published_at
+       FROM public_posts WHERE ${LIVE_SQL} ORDER BY published_at DESC LIMIT 50`,
       [nowIso, nowIso],
     );
 

@@ -2234,10 +2234,16 @@ export function useWorkspace() {
     // The public-share marker rides beside the body, never in front of it.
     const shareReqId = ++shareReqRef.current;
     setShareBusy(false);
-    const shareRequest = readShareState(id);
-    void shareRequest.then((info) => {
-      if (detailReqRef.current !== reqId || shareReqRef.current !== shareReqId) return;
-      setDetailShareState(shareStateOf(info?.shared));
+    const detailRequest = readDetail(id);
+    void detailRequest.then(async ({ shareState }) => {
+      const current = () => detailReqRef.current === reqId && shareReqRef.current === shareReqId;
+      if (!current()) return;
+      if (shareState === "public" || shareState === "private" || shareState === "unknown") {
+        setDetailShareState(shareState);
+        return;
+      }
+      const info = await readShareState(id);
+      if (current()) setDetailShareState(shareStateOf(info?.shared));
     });
     const applyComments = (fetched: CommentsFetch) => {
       if (fetched.status === "ok") {
@@ -2274,7 +2280,7 @@ export function useWorkspace() {
           new Promise<null>((resolve) => window.setTimeout(() => resolve(null), 250)),
         ])
       : Promise.resolve<CommentsFetch | null>(null);
-    const [result, maybeComments] = await Promise.all([readDetail(id), commentsSettled]);
+    const [result, maybeComments] = await Promise.all([detailRequest, commentsSettled]);
     if (detailReqRef.current !== reqId) return;
     if (maybeComments) {
       applyComments(maybeComments);

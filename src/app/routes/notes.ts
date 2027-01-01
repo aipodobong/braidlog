@@ -1,3 +1,5 @@
+import { withReadTiming } from "../http/timing.js";
+import { noteVisibility, visibilityPosts } from "../notes/visibility.js";
 import { computeIncrementalRead, diffToon, outlineHeadings, outlineToon, readJson, readToon, validMaxBytes } from "../notes/incremental.js";
 import { blogTransition } from "../../lib/blog-lifecycle.js";
 // One note: read, block patch, full replace, organise, delete and restore.
@@ -78,6 +80,22 @@ export { outlineHeadings };
 export function registerNoteReadRoute(app: App, prefix: ApiPrefix, ctx: AppContext): void {
   const { deps, actorSet, authenticate } = ctx;
 
+  async function readShare({ id, status, version, updated_at }: MemoRow) {
+    try {
+      const [link, posts] = await Promise.all([
+        deps.storage.first("SELECT 1 AS present FROM public_shares WHERE memo_id = ?", [id]),
+        visibilityPosts(deps.storage, [id]),
+      ]);
+      const shared = Boolean(link);
+      return {
+        shared, share_state: shared ? "public" : "private",
+        visibility: posts ? noteVisibility({ id, status, version, updated_at }, shared, posts, Date.now()) : null,
+      };
+    } catch {
+      return { shared: null, share_state: "unknown", visibility: null };
+    }
+  }
+
   /** A short, quote-free token for a representation part of the ETag. */
   const repToken = (value: string) => weakEtagOf(value).replace(/^W\/"/, "").replace(/"$/, "");
 
@@ -85,6 +103,7 @@ export function registerNoteReadRoute(app: App, prefix: ApiPrefix, ctx: AppConte
     "view",
     "format",
     "since_version",
+    "with_share",
     "fallback",
     "max_bytes",
     "fold",
@@ -134,7 +153,7 @@ export function registerNoteReadRoute(app: App, prefix: ApiPrefix, ctx: AppConte
     // include=content_md|blocks|all|none, ?format=toon compact wire format,
     // ?since_version=<N> incremental diff, ?section=<heading>&depth&occurrence / ?from=bN&count=M
     // section/window read, ?todos=open|done|all, ?fields= projection)
-    app.get(`${prefix}/pages/:id`, async (c) => {
+    app.get(`${prefix}/pages/:id`, withReadTiming, async (c) => {
       // A short id prefix (`a897fccc`) resolves to its one note before the read below.
       const resolved = await resolveMemoId(deps.storage, c.req.param("id"));
       const id = resolved.id;
@@ -187,6 +206,8 @@ export function registerNoteReadRoute(app: App, prefix: ApiPrefix, ctx: AppConte
       const countParam = intParam(q("count") ?? undefined, 20, 1, 200);
       const todosRaw = q("todos");
       const hasTodos = todosRaw !== undefined;
+      const regularMode = hasSection ? "section" : hasFrom ? "blocks" : hasTodos ? "todos" : view;
+      c.set("readMode", sinceVersion !== null ? "diff" : regularMode);
       const todoFilter = normalizeTodoFilter(todosRaw);
       const fieldsParam = parseFieldsParam(q("fields"));
       const includeParam = (q("include") ?? "").trim().toLowerCase();
@@ -248,6 +269,9 @@ export function registerNoteReadRoute(app: App, prefix: ApiPrefix, ctx: AppConte
       if (foldRequested) representation += `-fold${foldRaw.replace(/[^a-z0-9]/g, "")}`;
       if (fallback) representation += `-fb${fallback}`;
       if (maxBytes !== undefined) representation += `-mb${maxBytes}`;
+      // Link and publication changes do not bump the memo version.
+      const share = q("with_share") === "1" ? await readShare(row) : undefined;
+      if (share) representation += `-ws-${repToken(JSON.stringify(share))}`;
       const etag = pageEtag(row, representation, format);
       const baseHeaders: Record<string, string> = {
         ETag: etag,
@@ -260,16 +284,24 @@ export function registerNoteReadRoute(app: App, prefix: ApiPrefix, ctx: AppConte
       const send = (wire: string | null) => wire === null ? invalidLimit() : c.body(wire, 200, {
         ...baseHeaders, "Content-Type": format === "toon" ? "text/plain; charset=utf-8" : "application/json",
       });
-      const jsonRead = (body: Record<string, unknown>) => send(readJson(row, body, maxBytes));
-      const toonText = (body: string) => send(readToon(row, body, maxBytes, diffFallback));
+      const jsonRead = (body: Record<string, unknown>) => send(readJson(row, body, maxBytes, share));
+      const shareHeader = share
+        ? `|shared=${share.shared === null ? "null" : Number(share.shared)}|share_state=${share.share_state}|blog=${share.visibility?.blog ?? "unknown"}`
+        : "";
+      // Reserve the ASCII suffix before fitting the body, including truncated outlines.
+      const toonLimit = maxBytes === undefined ? undefined : maxBytes - shareHeader.length;
+      const sendToon = (wire: string | null) => send(wire && shareHeader ? wire.replace(/$/m, shareHeader) : wire);
+      const toonText = (body: string) => sendToon(readToon(row, body, toonLimit, diffFallback));
       const cell = (value: unknown) => String(value ?? "").replace(/[\r\n|]+/g, " ").trim();
 
       if (sinceVersion !== null) {
         const result = await computeIncrementalRead(deps.storage, row, { sinceVersion, fallback });
         if (result.kind !== "fallback_full") {
+          c.set("readMode", result.kind);
           if (format === "json") return jsonRead({ ...result.body, ...ignoredFields });
-          return send(result.kind === "diff" ? diffToon(result.body, maxBytes) : outlineToon(row, maxBytes, result.body));
+          return sendToon(result.kind === "diff" ? diffToon(result.body, toonLimit) : outlineToon(row, toonLimit, result.body));
         }
+        c.set("readMode", regularMode);
         diffFallback = "snapshot_not_found";
       }
 

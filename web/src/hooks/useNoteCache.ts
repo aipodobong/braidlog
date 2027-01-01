@@ -328,7 +328,7 @@ export function useNoteCache(token: string): NoteCache {
     const holder: { promise?: Promise<DetailFetch> } = {};
     const request: Promise<DetailFetch> = (async (): Promise<DetailFetch> => {
       try {
-        const res = await fetch(`/api/v1/pages/${encodeURIComponent(id)}`, { headers });
+        const res = await fetch(`/api/v1/pages/${encodeURIComponent(id)}?with_share=1`, { headers });
         if (!stillCurrent()) return { detail: null, status: "error" };
         if (res.status === 304) {
           // Re-reading a note keeps it warm on the device: refresh its LRU slot and its age.
@@ -352,13 +352,14 @@ export function useNoteCache(token: string): NoteCache {
           return { detail: null, status: code.includes("page_trashed") ? "trashed" : "notfound" };
         }
         if (!res.ok) return { detail: null, status: "error" };
-        const loaded = (await res.json()) as MemoDetail;
+        const { share_state, shared, visibility, ...loaded } = (await res.json()) as MemoDetail &
+          Pick<MemoSummary, "share_state" | "shared"> & { visibility?: unknown };
         if (!stillCurrent()) return { detail: null, status: "error" };
         const etag = res.headers.get("ETag") || noteDetailEtag(loaded);
         detailEtagRef.current.set(id, etag);
         remember(detailCacheRef.current, id, loaded);
         persistBody(token, loaded, etag);
-        return { detail: loaded, status: "ok" };
+        return { detail: loaded, status: "ok", shareState: share_state };
       } catch {
         if (!stillCurrent()) return { detail: null, status: "error" };
         // Offline, a note read once still opens: the body the reader already saw is the body.

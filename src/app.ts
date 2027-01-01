@@ -3,6 +3,7 @@
 // route table and `DESIGN.md` describes the layering rules.
 import { OpenAPIHono } from "@hono/zod-openapi";
 import { createAppContext } from "./app/context.js";
+import { withServerTiming } from "./app/http/timing.js";
 import { withSecurityHeaders } from "./app/http/security.js";
 import { registerDiscoveryRoutes } from "./app/routes/discovery.js";
 import { SHARE_SHELL_HTML, isSharePath } from "./lib/public-blog.js";
@@ -20,6 +21,8 @@ export function createBraidlogApp(deps: AppDeps) {
   // in one process (two test suites, two tenants) stay independent.
   const ctx = createAppContext(deps);
   const { authenticate, statsBuffer, flushTelemetry, ensureOpsTables } = ctx;
+
+  app.use("/api/*", withServerTiming);
 
   // Every response (API, SPA fallback, static files served by the Node adapter) carries the
   // policy and the no-referrer header. Worker assets are wrapped in `worker.ts`.

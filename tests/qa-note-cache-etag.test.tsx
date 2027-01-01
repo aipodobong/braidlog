@@ -192,9 +192,9 @@ describe("useNoteCache — ETag revalidation (2026-12-21)", () => {
       await new Promise((resolve) => setTimeout(resolve, 20));
     });
     expect(requests.length).toBeGreaterThanOrEqual(2);
-    expect(requests[0].url).toMatch(new RegExp(`/api/v1/pages/${NOTE_ID}$`));
+    expect(requests[0].url).toBe(`/api/v1/pages/${NOTE_ID}?with_share=1`);
     expect(requests.some((r) => r.url.includes("/comments"))).toBe(true);
-    const bodyIndex = requests.findIndex((r) => r.url.endsWith(`/pages/${NOTE_ID}`));
+    const bodyIndex = requests.findIndex((r) => r.url.endsWith(`/pages/${NOTE_ID}?with_share=1`));
     const commentsIndex = requests.findIndex((r) => r.url.includes("/comments"));
     expect(bodyIndex).toBeLessThan(commentsIndex);
   });

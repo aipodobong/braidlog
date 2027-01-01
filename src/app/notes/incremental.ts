@@ -123,7 +123,8 @@ function fitPrefix(max: number, count: number, render: (n: number) => string): s
   return best;
 }
 
-export function readJson(row: ReadRow, body: Body, max?: number): string | null {
+export function readJson(row: ReadRow, body: Body, max?: number, share?: Body): string | null {
+  if (share) body = { ...body, ...share };
   const wire = JSON.stringify(body);
   if (max === undefined || bytes(wire) <= max) return wire;
   if (body.mode === "diff") {
@@ -155,7 +156,7 @@ export function readJson(row: ReadRow, body: Body, max?: number): string | null 
     : {
         id: row.id, title: row.title, version: row.version, truncated: true,
         max_bytes_exceeded: true, content_bytes: bytes(row.content), hint: fullHint,
-        diff_fallback: body.diff_fallback,
+        diff_fallback: body.diff_fallback, ...share,
       };
   delete header.headings;
   const render = (n: number) => JSON.stringify({

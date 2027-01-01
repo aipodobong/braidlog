@@ -73,6 +73,7 @@ export interface WorkInfo {
  * `unchanged` is the 304 case — the cached copy is still the newest one.
  */
 export type DetailFetch = {
+  shareState?: ShareState; // Only from a fresh detail response.
   detail: MemoDetail | null;
   status: "ok" | "unchanged" | "notfound" | "trashed" | "error";
 };

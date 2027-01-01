@@ -48,9 +48,11 @@ function json(status: number, body: unknown): Response {
 
 let fetchMock: ReturnType<typeof vi.fn>;
 
+let detailResponse: () => Response;
 let shareResponse: () => Response | Promise<Response>;
 
 function mockApi() {
+  detailResponse = () => json(200, NOTE);
   shareResponse = () => json(200, { ok: true, id: NOTE_ID, shared: false });
   fetchMock = vi.fn(async (input: RequestInfo | URL) => {
     const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
@@ -59,12 +61,12 @@ function mockApi() {
         items: [{ id: "c1", content: "댓글입니다", author: "podobong", created_at: "2026-12-19T00:01:00.000Z" }],
       });
     }
-    // The toolbar's public-share marker reads this beside the body (2027-01-02).
+    // Share modal and fallback for unchanged or legacy details.
     if (url.includes(`/api/v1/pages/${NOTE_ID}/share`)) {
       return shareResponse();
     }
     if (url.includes(`/api/v1/pages/${NOTE_ID}`)) {
-      return json(200, NOTE);
+      return detailResponse();
     }
     if (url.includes("/api/v1/query")) {
       return json(200, {
@@ -230,6 +232,26 @@ describe("상세 공유 상태 동기화", () => {
     expect(latest?.shareInfo).toBeNull();
     expect(latest?.detailShareState).toBe("unknown");
   });
+});
+
+it("uses the fresh share state without a second request and rechecks on 304", async () => {
+  window.history.replaceState(null, "", `/?note=${NOTE_ID}`);
+  detailResponse = () => json(200, { ...NOTE, share_state: "public" });
+  await mountAndSettle();
+  const shareCalls = () => fetchMock.mock.calls.filter(([url]) => String(url).endsWith("/share")).length;
+  expect(fetchMock.mock.calls.some(([url]) => String(url).endsWith(`/pages/${NOTE_ID}?with_share=1`))).toBe(true);
+  expect(latest?.detailShareState).toBe("public");
+  expect(shareCalls()).toBe(0);
+  detailResponse = () => new Response(null, { status: 304 });
+  // Advance past openDetail's 250 ms duplicate deep-link guard.
+  const clock = vi.spyOn(Date, "now").mockReturnValue(Date.now() + 300);
+  try {
+    await act(async () => { await latest!.openDetail(NOTE_ID); });
+  } finally {
+    clock.mockRestore();
+  }
+  expect(shareCalls()).toBe(1);
+  expect(latest?.detailShareState).toBe("private");
 });
 
 describe("the workspace opens a note named by `/?note=`", () => {

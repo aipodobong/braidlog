@@ -551,11 +551,12 @@ export function renderBlogPostHtml(
 </html>`;
 }
 
-/**
- * Render the blog index page (list of posts).
- */
+export type BlogIndexPost = Pick<PublicPostRow,
+  "slug" | "title" | "content_md" | "excerpt_md" | "series_id" | "series_part" | "series_total" | "published_at">;
+
+/** Render the blog index page (list of posts). */
 export function renderBlogIndexHtml(
-  posts: PublicPostRow[],
+  posts: BlogIndexPost[],
   settings: BlogSettingsRow,
   baseUrl: string,
   opts: { lang?: "ko" | "en"; page?: number; totalPages?: number; totalPosts?: number } = {}
@@ -759,9 +760,12 @@ export function generateRobotsTxt(baseUrl: string, settings: BlogSettingsRow): s
   return lines.join("\n") + "\n";
 }
 
+export type RssPost = Pick<PublicPostRow,
+  "status" | "slug" | "title" | "content_md" | "excerpt_md" | "published_at">;
+
 /** Generate rss.xml */
 export function generateRssXml(
-  posts: PublicPostRow[],
+  posts: RssPost[],
   settings: BlogSettingsRow,
   baseUrl: string,
   opts: { lang?: "ko" | "en" } = {}
