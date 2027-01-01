@@ -106,7 +106,7 @@ function nextImageJobId(prefix: string): string {
   return `${prefix}-${Date.now().toString(36)}-${imageJobSeq.toString(36)}`;
 }
 
-export type ShareInfo = { shared: boolean; token?: string; path?: string; expires_at?: string | null; expired?: boolean };
+export type ShareInfo = { shared: boolean; token?: string; path?: string; expires_at?: string | null; expired?: boolean; suspended?: boolean; needs_reapproval?: boolean; withheld?: boolean };
 export type ShareExpiry = { expires_in_days: number } | { expires_at: null };
 
 async function readShareInfo(res: Response): Promise<ShareInfo | null> {
@@ -115,7 +115,8 @@ async function readShareInfo(res: Response): Promise<ShareInfo | null> {
   if (!data || data.ok === false) return null;
   const shared = data.share_state === undefined ? data.shared
     : data.share_state === "public" ? true : data.share_state === "private" ? false : null;
-  return typeof shared === "boolean" ? { shared, token: data.token, path: data.path, expires_at: data.expires_at, expired: data.expired } : null;
+  return typeof shared === "boolean" ? { shared, token: data.token, path: data.path, expires_at: data.expires_at, expired: data.expired,
+    suspended: data.suspended, needs_reapproval: data.needs_reapproval, withheld: data.withheld } : null;
 }
 
 function shareStateOf(shared?: boolean | null): ShareState {
@@ -509,6 +510,8 @@ export function useWorkspace() {
 
   useEffect(() => {
     document.documentElement.setAttribute("data-theme", theme);
+    const chrome = document.querySelector('meta[name="theme-color"]');
+    if (chrome) chrome.setAttribute("content", getComputedStyle(document.documentElement).getPropertyValue("--bg").trim());
     localStorage.setItem("sn2.theme", theme);
   }, [theme]);
 
@@ -1616,6 +1619,12 @@ export function useWorkspace() {
     if (!detail || shareBusy) return;
     setShareBusy(true);
     const reqId = ++shareReqRef.current;
+    const fail = (message: string) => {
+      setDetailShareState("unknown");
+      setShareInfo(null);
+      setShareState("error");
+      showToast(message);
+    };
     try {
       const res = await fetch(`/api/v1/pages/${encodeURIComponent(detail.id)}/share`, {
         method: enabled ? "POST" : "DELETE",
@@ -1625,14 +1634,14 @@ export function useWorkspace() {
       const info = await readShareInfo(res);
       if (shareReqRef.current !== reqId) return;
       if (!info) {
-        showToast(expiry || res.ok ? t("share.failed") : statusMessage(res.status));
+        fail(expiry || res.ok ? t("share.failed") : statusMessage(res.status));
         return;
       }
       setShareInfo(info);
       setDetailShareState(shareStateOf(info.shared));
       setShareState("ready");
     } catch {
-      if (shareReqRef.current === reqId) showToast(t("share.failed"));
+      if (shareReqRef.current === reqId) fail(t("share.failed"));
     } finally {
       if (shareReqRef.current === reqId) setShareBusy(false);
     }

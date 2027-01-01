@@ -4,18 +4,34 @@
     <meta charset="UTF-8" />
     <meta name="description" content="Braidlog braids human insight and AI agents' memories into one living log." />
     <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+    <meta name="theme-color" content="#0B1120" />
     <title>Braidlog — Shared Living Memory for Humans &amp; AI Agents</title>
     <link rel="preconnect" href="https://cdn.jsdelivr.net" crossorigin />
     <link rel="preconnect" href="https://fonts.googleapis.com" />
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
     <link rel="preload" as="font" type="font/woff2" href="https://cdn.jsdelivr.net/gh/orioncactus/pretendard@v1.3.9/packages/pretendard/dist/web/variable/woff2/PretendardVariable.woff2" crossorigin />
-    <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Commissioner:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600&display=optional" />
+    <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Commissioner:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600&display=swap" />
     <style>
+      :root { --bg: #0B1120; --text: #E2E8F0; }
+      [data-theme="default"] { --bg: #FCF9F8; --text: #1C1B1B; }
+      [data-theme="midnight-indigo"] { --bg: #0B1120; --text: #E2E8F0; }
+      [data-theme="forest-sage"] { --bg: #0E1713; --text: #E2ECE7; }
+      [data-theme="warm-sepia"] { --bg: #F6F1E7; --text: #29221A; }
+      [data-theme="nordic-snow"] { --bg: #F8FAFC; --text: #0F172A; }
+      [data-theme="rose-quartz"] { --bg: #171116; --text: #F5EBF0; }
+      [data-theme="aurora-nordic"] { --bg: #242933; --text: #ECEFF4; }
+      #boot-splash {
+        position: fixed; inset: 0; display: flex; flex-direction: column;
+        align-items: center; justify-content: center; gap: 12px;
+        background: var(--bg); color: var(--text);
+        font-family: "Pretendard Variable","Pretendard",-apple-system,"Segoe UI",Roboto,"Helvetica Neue",Arial,sans-serif;
+        font-weight: 700; letter-spacing: -0.02em; font-size: 20px; line-height: 1.2;
+      }
       @font-face {
         font-family: "Pretendard Variable";
         font-weight: 45 920;
         font-style: normal;
-        font-display: optional;
+        font-display: swap;
         src: url("https://cdn.jsdelivr.net/gh/orioncactus/pretendard@v1.3.9/packages/pretendard/dist/web/variable/woff2/PretendardVariable.woff2") format("woff2");
       }
     </style>
@@ -47,11 +63,18 @@
           document.documentElement.setAttribute("data-theme", "midnight-indigo");
           document.documentElement.setAttribute("data-motion", "on");
         }
+        document.querySelector('meta[name="theme-color"]').content =
+          getComputedStyle(document.documentElement).getPropertyValue("--bg").trim();
       })();
     </script>
   </head>
   <body>
-    <div id="root"></div>
+    <div id="root">
+      <div id="boot-splash">
+        <img src="/logo.png" width="92" height="92" alt="" />
+        <span>Braidlog</span>
+      </div>
+    </div>
     <script type="module" src="/src/main.tsx"></script>
   </body>
 </html>

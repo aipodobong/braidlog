@@ -11,7 +11,7 @@ export type VisibilityFilter = "public" | "link" | "blog" | "scheduled";
 
 export interface MemoSummary {
   visibility?: {
-    link: "live" | "none";
+    link: "live" | "expired" | "none" | "unknown";
     blog: "published" | "scheduled" | "none" | "unknown";
     published_version: number | null;
     current_version: number;

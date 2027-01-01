@@ -1034,7 +1034,7 @@ export function NoteDetail({
                         clearRecovery();
                         refreshRecovery((v) => v + 1);
                       }}>{t("editRecovery.discard")}</button>
-                      <button type="button" className="stitch-btn relative h-9 border px-3 text-xs after:absolute after:inset-x-0 after:-inset-y-1 border-transparent text-[var(--accent)]" onClick={startEdit}>
+                      <button type="button" className="stitch-btn relative h-9 border px-3 text-xs after:absolute after:inset-x-0 after:-inset-y-1 border-transparent text-[var(--accent-soft-text)]" onClick={startEdit}>
                         {t(recovery.conflict ? "editRecovery.compare" : "editRecovery.restore")}
                       </button>
                     </div>
@@ -1454,7 +1454,7 @@ export function PublicNotePage({ token, t }: { token: string; t: ReturnType<type
     <div className="min-h-dvh w-full" style={{ backgroundColor: "var(--bg)", color: "var(--text)" }}>
       <header className="sticky top-0 z-10 flex items-center gap-2 border-b px-4 py-3" style={{ backgroundColor: "var(--bg)", borderColor: "var(--border)" }}>
         <img src="/logo.png" alt="" width={22} height={22} className="size-5.5 object-contain" />
-        <span className="text-[13px] font-bold tracking-wide">{t("app.title")}</span>
+        <span className="text-[13px] font-sans font-bold tracking-tight">{t("app.title")}</span>
         <span className="ml-auto text-[12px]" style={{ color: "var(--muted)" }}>
           {t("share.publicBadge")}
         </span>

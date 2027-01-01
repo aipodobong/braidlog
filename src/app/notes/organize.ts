@@ -1,3 +1,4 @@
+import { isAgentActor } from "./guardrails.js";
 import { blogTransition } from "../../lib/blog-lifecycle.js";
 import { MAX_TAGS } from "../constants.js";
 import type { AppContext } from "../context.js";
@@ -54,7 +55,7 @@ export async function organizeNote(input: {
     {
       sql: `UPDATE memos SET folder = ?, pinned = ?, status = ?, tags_json = ?, superseded_by = ?,
             last_actor = ?, updated_at = ?, version = ?, mutation_id = ?
-            WHERE id = ? AND version = ? AND status != 'trashed'`,
+            WHERE id = ? AND version = ? AND status != 'trashed'${isAgentActor(auth) ? " AND locked = 0" : ""}`,
       params: [folder, pinned, status, tagsJson, nextSupersededBy, auth.agentId, now, nextVersion, mutationId, id, row.version],
     },
     ...(status === "archived" ? await blogTransition(storage, id, "archived", nextVersion) : []),

@@ -109,8 +109,8 @@ it("distinguishes unknown sharing from private and rejects trash", async () => {
   const { storage, read } = await setup();
   storage.execRaw("DROP TABLE public_shares");
   for (const view of ["status", "meta"]) {
-    expect(await (await read(view)).json()).toMatchObject({ shared: null, share_state: "unknown", visibility: null });
-    expect(await (await read(view + "&format=toon")).text()).toContain("|shared=|share_state=unknown|link=|blog=|");
+    expect(await (await read(view)).json()).toMatchObject({ shared: null, share_state: "unknown", visibility: { link: "unknown", blog: "none" } });
+    expect(await (await read(view + "&format=toon")).text()).toContain("|shared=|share_state=unknown|link=unknown|blog=none|");
   }
   storage.execRaw("UPDATE memos SET status = 'trashed'");
   const res = await read();

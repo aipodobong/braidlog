@@ -11,6 +11,10 @@ const initSql = readFileSync(new URL("../migrations/0001_init.sql", import.meta.
 class TestStorage extends NodeSqliteAdapter {
   fail = "";
   postReads = 0;
+  override async first<T>(sql: string, params?: SqlParam[]) {
+    if (this.fail && sql.includes(this.fail)) throw new Error("simulated read failure");
+    return super.first<T>(sql, params);
+  }
   override async query<T>(sql: string, params?: SqlParam[]) {
     if (sql.includes("FROM public_posts WHERE memo_id IN")) this.postReads++;
     if (this.fail && sql.includes(this.fail)) throw new Error("simulated read failure");
@@ -116,5 +120,35 @@ it("upgrades legacy posts and still reports the blog when the share read fails",
   await storage.execute("UPDATE memos SET updated_at = '2021-01-01T00:00:00Z' WHERE id = ?", [id]);
   storage.fail = "FROM public_shares";
   expect(await list()).toMatchObject([{ id, shared: null, share_state: "unknown",
-    visibility: { link: "none", blog: "published", published_version: null, modified: true } }]);
+    visibility: { link: "unknown", blog: "published", published_version: null, modified: true } }]);
+});
+
+it.each(["links", "posts", "expired", "none"])("keeps independent visibility across REST, MCP and TOON for %s", async mode => {
+  const { create, list, storage, json, request, humanToken, publish } = setup();
+  const id = await create();
+  const page = "/pages/" + id;
+  if (mode !== "none") await json(page + "/share", {});
+  await publish(id, await humanToken());
+  if (mode === "expired") await storage.execute("UPDATE public_shares SET expires_at = '2000-01-01T00:00:00Z'");
+  storage.fail = mode === "links" ? "FROM public_shares" : mode === "posts" ? "FROM public_posts" : "";
+  const link = mode === "links" ? "unknown" : mode === "posts" ? "live" : mode;
+  const blog = mode === "posts" ? "unknown" : "published";
+  const shared = link === "unknown" ? null : link === "live";
+  const share_state = shared === null ? "unknown" : shared ? "public" : "private";
+  const expected = { shared, share_state, visibility: { link, blog, modified: false } };
+  expect(await list()).toMatchObject([expected]);
+  expect(await json(page + "?with_share=1")).toMatchObject(expected);
+  for (const view of ["status", "meta"]) {
+    expect(await json(page + "?view=" + view)).toMatchObject(expected);
+    const toon = await (await request(page + "?view=" + view + "&format=toon")).text();
+    expect(toon).toContain(`|share_state=${share_state}|link=${link}|blog=${blog}|`);
+    const rpc = await json("/mcp", { jsonrpc: "2.0", id: 1, method: "tools/call",
+      params: { name: "read_note", arguments: { id, view } } });
+    expect(JSON.parse(rpc.result.content[0].text)).toMatchObject(expected);
+  }
+  if (mode === "links") {
+    const response = await request(page + "/share");
+    expect(response.status).toBe(503);
+    expect(await response.json()).toMatchObject({ shared: null, share_state: "unknown", visibility: null });
+  } else expect(await json(page + "/share")).toMatchObject(expected);
 });

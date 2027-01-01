@@ -1,3 +1,6 @@
+import { prepareLifecycle } from "../notes/lifecycle.js";
+import { raceConflictResponse } from "../notes/commit.js";
+import { checkNoteWrite } from "../notes/guardrails.js";
 // Moving a whole workspace in and out: bulk import and Obsidian export.
 import { MAX_COMMENT_BYTES, MAX_TAGS, NOTE_ID_RE } from "../constants.js";
 import { errText } from "../errors.js";
@@ -415,6 +418,7 @@ export function registerImportRoute(app: App, prefix: ApiPrefix, ctx: AppContext
       // wraps it in BEGIN/COMMIT, so a failure halfway leaves zero memos, comments or edges
       // behind instead of the partial 200 the old per-row loop produced (Manus #2).
       const statements: StatementSpec[] = [];
+      const restores: Array<{ row: MemoRow; offset: number; plan: Awaited<ReturnType<typeof prepareLifecycle>> }> = [];
       const batchHashes = new Set<string>();
       const batchIds = new Set<string>();
       const batchCommentIds = new Set<string>();
@@ -428,20 +432,22 @@ export function registerImportRoute(app: App, prefix: ApiPrefix, ctx: AppContext
         const inBatch = batchHashes.has(item.hash) || batchIds.has(item.id);
         const exists = inBatch
           ? null
-          : await deps.storage.first<{ id: string; status: string }>(
-              "SELECT id, status FROM memos WHERE ingest_hash = ? OR id = ?",
+          : await deps.storage.first<MemoRow>(
+              "SELECT * FROM memos WHERE ingest_hash = ? OR id = ?",
               [item.hash, item.id],
             );
         if (inBatch || exists) {
           if (exists && exists.status === "trashed") {
             // Importing an identical note that sits in the trash restores it.
-            statements.push({
-              sql: "UPDATE memos SET status = 'normal', deleted_at = NULL, last_actor = ?, updated_at = ? WHERE id = ?",
-              params: [item.actor, now, exists.id],
-            });
+            const guard = checkNoteWrite(auth, exists);
+            if (guard) return c.json(guard.json ?? { ok: false, error: guard.body }, guard.status);
+            const plan = await prepareLifecycle(ctx, c, auth, exists, "restore", "import", { atomicImport: true });
+            restores.push({ row: exists, offset: statements.length, plan });
+            statements.push(...plan.statements);
+            batchHashes.add(item.hash);
+            batchIds.add(exists.id);
             restored++;
-            wikilinkSources.push({ id: exists.id, markdown: item.clean });
-            vectorTargets.push({ id: exists.id, title: extractTitle(item.clean), body: item.clean });
+            vectorTargets.push({ id: exists.id, title: exists.title, body: exists.content });
           } else {
             // Already present, either in the store or twice inside this same payload.
             skipped++;
@@ -561,11 +567,22 @@ export function registerImportRoute(app: App, prefix: ApiPrefix, ctx: AppContext
         edgesImported++;
       }
       if (statements.length > 0) {
+        let results: unknown[];
         try {
-          await deps.storage.batch(statements);
+          results = await deps.storage.batch(statements);
         } catch {
-          // The transaction rolled back: nothing from this import was kept.
+          // The batch rolled back. Distinguish a stale or newly locked restore
+          // from a storage failure without reporting any item as imported.
+          for (const { row } of restores) {
+            const latest = await deps.storage.first<MemoRow>("SELECT * FROM memos WHERE id = ?", [row.id]);
+            if (!latest || latest.version !== row.version || latest.status !== row.status || checkNoteWrite(auth, latest)) {
+              return raceConflictResponse(c, deps, ctx.actorSet, row.id, row.version);
+            }
+          }
           return c.text(errText("import_failed", 500).body, 500);
+        }
+        for (const { row, plan, offset } of restores) {
+          if (!await plan.finish(results, offset)) return raceConflictResponse(c, deps, ctx.actorSet, row.id, row.version);
         }
       }
       // Imported notes join the vector index like REST/MCP ingests do.
@@ -588,7 +605,7 @@ export function registerImportRoute(app: App, prefix: ApiPrefix, ctx: AppContext
       } catch {
         // The notes are committed; a graph hiccup must not turn a successful import into a 500.
       }
-      await emitChange(c, "note.imported", { id: "", version: null }, auth.agentId, {
+      if (imported || edgesImported || attachmentsRestored) await emitChange(c, "note.imported", { id: "", version: null }, auth.agentId, {
         imported,
         skipped,
         edges_imported: edgesImported,

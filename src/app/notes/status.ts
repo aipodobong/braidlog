@@ -3,7 +3,7 @@ import { classifyActor, extractHeadingsL1, markdownToBlocks } from "../../lib/no
 import { parseTodos } from "../../lib/note-todos.js";
 import { workFromRow, workToonCell } from "../../lib/note-work.js";
 import type { MemoRow } from "../types.js";
-import { noteVisibility, visibilityPosts } from "./visibility.js";
+import { linkVisibility, type LinkRow, noteVisibility, visibilityPosts } from "./visibility.js";
 
 type VisibilityMemo = Pick<MemoRow, "id" | "status" | "version" | "updated_at">;
 type ShareState = {
@@ -17,25 +17,20 @@ export async function noteShareState(
   storage: StorageAdapter, memo: VisibilityMemo | string, now = Date.now(),
 ): Promise<ShareState> {
   const id = typeof memo === "string" ? memo : memo.id;
-  try {
-    const [link, posts, row] = await Promise.all([
-      storage.first(
-        "SELECT 1 AS present FROM public_shares WHERE memo_id = ? AND suspended_at IS NULL AND (expires_at IS NULL OR expires_at > ?)",
-        [id, new Date(now).toISOString()],
-      ),
-      visibilityPosts(storage, [id]),
-      typeof memo === "string"
-        ? storage.first<VisibilityMemo>("SELECT id, status, version, updated_at FROM memos WHERE id = ?", [id]).catch(() => null)
-        : memo,
-    ]);
-    const shared = Boolean(link);
-    return {
-      shared, share_state: shared ? "public" : "private",
-      visibility: posts && row ? noteVisibility(row, shared, posts, now) : null,
-    };
-  } catch {
-    return { shared: null, share_state: "unknown", visibility: null };
-  }
+  const [share, posts, row] = await Promise.all([
+    storage.first<LinkRow>("SELECT expires_at, suspended_at FROM public_shares WHERE memo_id = ?", [id])
+      .catch(() => undefined),
+    visibilityPosts(storage, [id]),
+    typeof memo === "string"
+      ? storage.first<VisibilityMemo>("SELECT id, status, version, updated_at FROM memos WHERE id = ?", [id]).catch(() => null)
+      : memo,
+  ]);
+  const link = linkVisibility(share, now);
+  const shared = link === "unknown" ? null : link === "live";
+  return {
+    shared, share_state: shared === null ? "unknown" : shared ? "public" : "private",
+    visibility: row ? noteVisibility(row, link, posts, now) : null,
+  };
 }
 
 export function noteTags(row: MemoRow): string[] {
@@ -50,7 +45,7 @@ export function noteTags(row: MemoRow): string[] {
 export const cell = (value: unknown) => String(value ?? "").replace(/[\r\n|]+/g, " ").trim();
 
 export function shareToon({ shared, share_state, visibility: v }: ShareState) {
-  return `|shared=${v ? Number(shared) : ""}|share_state=${v ? share_state : "unknown"}|link=${v?.link ?? ""}|blog=${v?.blog ?? ""}|pub_ver=${v?.published_version ?? ""}|modified=${v?.modified ? 1 : 0}`;
+  return `|shared=${shared === null ? "" : Number(shared)}|share_state=${share_state}|link=${v?.link ?? ""}|blog=${v?.blog ?? ""}|pub_ver=${v?.published_version ?? ""}|modified=${v?.modified ? 1 : 0}`;
 }
 
 export function buildNoteStatus(

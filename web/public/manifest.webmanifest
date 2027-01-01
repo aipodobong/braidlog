@@ -4,8 +4,8 @@
   "description": "Where human insight and AI agents' memories braid into one living log.",
   "start_url": "/",
   "display": "standalone",
-  "background_color": "#0f172a",
-  "theme_color": "#3b82f6",
+  "background_color": "#0B1120",
+  "theme_color": "#0B1120",
   "icons": [
     {
       "src": "/icon-192.png",

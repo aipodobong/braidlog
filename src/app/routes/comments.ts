@@ -299,10 +299,11 @@ export function registerCommentShareRoutes(app: App, prefix: ApiPrefix, ctx: App
         memo_id: string;
         author: string;
         created_at: string;
+        updated_at: string;
         memo_status: string;
         memo_folder: string | null;
       }>(
-        `SELECT c.id, c.memo_id, c.author, c.created_at, m.status AS memo_status, m.folder AS memo_folder
+        `SELECT c.id, c.memo_id, c.author, c.created_at, c.updated_at, m.status AS memo_status, m.folder AS memo_folder
            FROM comments c JOIN memos m ON m.id = c.memo_id
           WHERE c.id = ?`,
         [cid],
@@ -316,7 +317,7 @@ export function registerCommentShareRoutes(app: App, prefix: ApiPrefix, ctx: App
       if (row.author !== auth.agentId && auth.role !== "admin") {
         return c.text(errText("comment_forbidden", 403).body, 403);
       }
-      const body = (await c.req.json().catch(() => null)) as { content?: unknown } | null;
+      const body = (await c.req.json().catch(() => null)) as { content?: unknown; expected_updated_at?: unknown } | null;
       if (typeof body?.content !== "string" || !body.content.trim()) {
         return c.text(errText("empty_content", 400).body, 400);
       }
@@ -324,8 +325,14 @@ export function registerCommentShareRoutes(app: App, prefix: ApiPrefix, ctx: App
       if (new TextEncoder().encode(content).byteLength > MAX_COMMENT_BYTES) {
         return c.text(errText("comment_too_large", 400).body, 400);
       }
-      const updatedAt = new Date().toISOString();
-      await deps.storage.execute("UPDATE comments SET content = ?, updated_at = ? WHERE id = ?", [content, updatedAt, cid]);
+      if (body.expected_updated_at !== undefined && body.expected_updated_at !== row.updated_at) {
+        return c.json({ ok: false, error: "ERR|version_conflict" }, 409);
+      }
+      const updatedAt = new Date(Math.max(Date.now(), Date.parse(row.updated_at) + 1 || 0)).toISOString();
+      const edit = await deps.storage.execute(
+        "UPDATE comments SET content = ?, updated_at = ? WHERE id = ? AND updated_at = ?", [content, updatedAt, cid, row.updated_at],
+      );
+      if (edit.changes !== 1) return c.json({ ok: false, error: "ERR|version_conflict" }, 409);
       const humans = await actorSet();
       const knownActors = await knownMentionActors(deps, humans);
       await syncMentions(deps, {
@@ -364,8 +371,8 @@ export function registerCommentShareRoutes(app: App, prefix: ApiPrefix, ctx: App
       if (authErr) return authErr;
       const auth = c.get("auth");
       const cid = c.req.param("cid");
-      const row = await deps.storage.first<{ id: string; memo_id: string; author: string; memo_status: string; memo_folder: string | null }>(
-        `SELECT c.id, c.memo_id, c.author, m.status AS memo_status, m.folder AS memo_folder
+      const row = await deps.storage.first<{ id: string; memo_id: string; author: string; updated_at: string; memo_status: string; memo_folder: string | null }>(
+        `SELECT c.id, c.memo_id, c.author, c.updated_at, m.status AS memo_status, m.folder AS memo_folder
            FROM comments c JOIN memos m ON m.id = c.memo_id
           WHERE c.id = ?`,
         [cid],
@@ -376,7 +383,8 @@ export function registerCommentShareRoutes(app: App, prefix: ApiPrefix, ctx: App
       if (row.author !== auth.agentId && auth.role !== "admin") {
         return c.text(errText("comment_forbidden", 403).body, 403);
       }
-      await deps.storage.execute("DELETE FROM comments WHERE id = ?", [cid]);
+      const deleted = await deps.storage.execute("DELETE FROM comments WHERE id = ? AND updated_at = ?", [cid, row.updated_at]);
+      if (deleted.changes !== 1) return c.json({ ok: false, error: "ERR|version_conflict" }, 409);
       // Deleting a top-level comment takes its one-level replies with it (a reply with no
       // parent would otherwise float as a dangling thread). Their mentions go too.
       const replies = await deps.storage.query<{ id: string }>(
@@ -421,10 +429,10 @@ export function registerCommentShareRoutes(app: App, prefix: ApiPrefix, ctx: App
         const state = linkState(row, mayReadToken, now, memo);
         return c.json({
           ok: true, id, ...state,
-          ...(memo && { visibility: noteVisibility({ ...memo }, state.shared, posts, now) }),
+          ...(memo && { visibility: noteVisibility({ ...memo }, state.shared ? "live" : state.expired && !state.suspended ? "expired" : "none", posts, now) }),
         });
       } catch {
-        return c.json({ ok: false, error: "ERR|share_state_unavailable", share_state: "unknown" }, 503);
+        return c.json({ ok: false, error: "ERR|share_state_unavailable", shared: null, share_state: "unknown", visibility: null }, 503);
       }
     });
 

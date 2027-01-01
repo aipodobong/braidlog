@@ -172,6 +172,8 @@ const NoteCard = memo(function NoteCard({
   const visibility = item.visibility;
   if (visibility) {
     if (visibility.link === "live") badges.push(`🔗 ${t("visibility.link")}`);
+    if (visibility.link === "expired") badges.push(`⏳ ${t("visibility.linkExpired")}`);
+    if (visibility.link === "unknown" || visibility.blog === "unknown") badges.push(`⚠ ${t("visibility.unknown")}`);
     if (visibility.blog === "published") {
       badges.push(`🌐 ${t("visibility.blog")}`);
       if (visibility.modified) badges.push(`🟠 ${t("visibility.modified")}`);

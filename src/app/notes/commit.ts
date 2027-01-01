@@ -9,7 +9,7 @@ import { MAX_TAGS } from "../constants.js";
 import { errText } from "../errors.js";
 import { wantsJson } from "../http/respond.js";
 import { mergeTags, tagsTooLong } from "./meta.js";
-import { knownMentionActors, syncMentions } from "./guardrails.js";
+import { isAgentActor, checkNoteWrite, knownMentionActors, syncMentions } from "./guardrails.js";
 import { scheduleWriteTail, type WriteTimer } from "./after-write.js";
 import { batchChanges } from "../errors.js";
 import { classifyActor, diffBlocks, extractHeadingsL1, extractSummaryL0, extractTitle, publicBlocks } from "../../lib/note-utils.js";
@@ -113,13 +113,17 @@ export async function versionConflictResponse(
  * state the caller must merge against, not the row they read before the race.
  */
 export async function raceConflictResponse(
-  c: ConflictContext,
+  c: ConflictContext & { get(key: "auth"): AuthIdentity; json(body: Record<string, unknown>, status: 423): Response },
   deps: AppContext["deps"],
   actorSet: () => Promise<ReadonlySet<string>>,
   id: string,
   expectedVersion: number,
 ): Promise<Response> {
   const latest = await deps.storage.first<MemoRow>("SELECT * FROM memos WHERE id = ?", [id]);
+  if (latest?.version === expectedVersion) {
+    const guard = checkNoteWrite(c.get("auth"), latest);
+    if (guard?.status === 423) return c.json(guard.json!, 423);
+  }
   if (latest) return versionConflictResponse(c, deps, latest, expectedVersion, await actorSet());
   return c.json(
     { ok: false, error: "ERR|version_conflict", current_version: expectedVersion + 1 },
@@ -204,7 +208,7 @@ export async function commitNoteContent(input: CommitNoteInput): Promise<CommitN
     deps.storage.batch([
       {
         sql: `UPDATE memos SET content = ?, title = ?, summary_l0 = ?, headings_json = ?, tags_json = ?, version = ?, last_actor = ?, updated_at = ?, ingest_hash = CASE WHEN EXISTS (SELECT 1 FROM memos WHERE ingest_hash = ? AND id != ?) THEN NULL ELSE ? END, folder = ?, pinned = ?, status = ?, mutation_id = ?
-              WHERE id = ? AND version = ? AND status != 'trashed'`,
+              WHERE id = ? AND version = ? AND status != 'trashed'${isAgentActor(auth) ? " AND locked = 0" : ""}`,
         params: [
           nextContent,
           nextTitle,

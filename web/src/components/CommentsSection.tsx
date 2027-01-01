@@ -312,8 +312,8 @@ export function CommentsSection({
                 type="button"
                 disabled={deleteBusy}
                 onClick={() => void confirmDelete(cm.id)}
-                className="stitch-btn h-7 px-2.5 text-[12px] text-white disabled:opacity-40"
-                style={{ backgroundColor: "var(--error-text)" }}
+                className="stitch-btn h-7 px-2.5 text-[12px] border disabled:opacity-40"
+                style={{ color: "var(--error-text)", backgroundColor: "var(--danger-soft)", borderColor: "var(--danger-border)" }}
               >
                 {t("comments.delete")}
               </button>

@@ -13,6 +13,7 @@ const CORE_TOKENS = [
   "--muted",
   "--accent-soft-text",
   "--error-text",
+  "--danger-soft",
   "--success-text",
 ];
 
@@ -27,6 +28,7 @@ const CHECKS = [
   ["--accent-soft-text", "--surface", false],
   ["--accent-soft-text", "--surface-2", true],
   ["--error-text", "--surface", false],
+  ["--error-text", "--danger-soft", false],
   ["--success-text", "--surface", false],
 ];
 

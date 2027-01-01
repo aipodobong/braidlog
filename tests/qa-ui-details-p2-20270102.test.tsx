@@ -54,6 +54,7 @@ it.each([false, true])("복구 안내 아래 폐기와 복구 또는 비교 버�
     expect(row.classList.contains("gap-2")).toBe(true);
     const buttons = Array.from(row.querySelectorAll("button"));
     expect(buttons.map(btn => btn.textContent)).toEqual(["폐기", conflict ? t("editRecovery.compare") : "복구"]);
+    expect(buttons[1].className).toContain("text-[var(--accent-soft-text)]");
     act(() => buttons[0].click());
     expect(host.contains(prompt)).toBe(false);
   } finally {
@@ -77,4 +78,16 @@ it("공개 필터 네 개 중 선택된 탭에만 밑줄을 표시한다", () =>
     expect(tab.getAttribute("aria-pressed")).toBe(String(i === 2));
     expect(!!tab.querySelector('[aria-hidden="true"][class~="h-0.5"]')).toBe(i === 2);
   });
+});
+
+it("링크 만료와 미확인 배지를 표시하고 미확인 경고는 한 번만 표시한다", () => {
+  const items = ["unknown", "expired"].map(link => ({
+    id: link, title: "Example", tags: [], summary_l0: "", updated_at: new Date().toISOString(),
+    visibility: { link, blog: link === "unknown" ? "unknown" : "none" },
+  }));
+  const props = { t, locale: "ko", items, visibleItems: items, viewMode: "list", folderPaths: [],
+    folderFilter: null, search: "", scope: "all", visibilityFilter: "public" };
+  act(() => root.render(<NoteFeed {...(props as never)} />));
+  expect(host.textContent?.split("⚠ " + t("visibility.unknown"))).toHaveLength(2);
+  expect(host.textContent).toContain("⏳ " + t("visibility.linkExpired"));
 });

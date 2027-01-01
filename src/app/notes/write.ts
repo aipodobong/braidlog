@@ -48,12 +48,13 @@ export function createNoteWriteHelpers(deps: AppDeps) {
    * live workspace showed "다른 곳에서 먼저 수정된 메모입니다" over a note that really had gone to the
    * trash — and the client, believing the conflict, never left the note. Read the row back.
    */
-  async function memoStatusApplied(id: string, status: string, version: number): Promise<boolean> {
-    const row = await deps.storage.first<{ status: string; version: number }>(
-      "SELECT status, version FROM memos WHERE id = ?",
+  async function memoStatusApplied(id: string, status: string, version: number, mutationId?: string): Promise<boolean> {
+    const row = await deps.storage.first<{ status: string; version: number; mutation_id: string | null }>(
+      "SELECT status, version, mutation_id FROM memos WHERE id = ?",
       [id],
     );
-    return Boolean(row) && row!.status === status && Number(row!.version) === version;
+    return !!row && row.status === status && Number(row.version) === version
+      && (mutationId === undefined || row.mutation_id === mutationId);
   }
 
   /**

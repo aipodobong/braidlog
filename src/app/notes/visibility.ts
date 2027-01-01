@@ -50,8 +50,16 @@ export async function visibilityPosts(storage: StorageAdapter, ids: string[]) {
   }
 }
 
+export type LinkRow = { expires_at: string | null; suspended_at: string | null };
+
+export function linkVisibility(row: LinkRow | null | undefined, now: number) {
+  if (row === undefined) return "unknown";
+  if (!row || row.suspended_at !== null) return "none";
+  return row.expires_at && row.expires_at <= new Date(now).toISOString() ? "expired" : "live";
+}
+
 export function noteVisibility(
-  memo: Record<string, unknown>, shared: boolean | null, posts: Map<string, Post> | null, now: number,
+  memo: Record<string, unknown>, link: ReturnType<typeof linkVisibility>, posts: Map<string, Post> | null, now: number,
 ) {
   const post = posts?.get(String(memo.id));
   let blog: "published" | "scheduled" | "none" | "unknown" = posts ? "none" : "unknown";
@@ -64,7 +72,7 @@ export function noteVisibility(
   const current = Number(memo.version);
   const published = post?.published_version ?? null;
   return {
-    link: shared ? "live" : "none",
+    link,
     blog,
     published_version: published,
     current_version: current,

@@ -58,7 +58,7 @@ it("공유 조회 실패는 비공개가 아닌 미확인으로 응답한다", a
   storage.fail = "SELECT token, created_at, expires_at, suspended_at";
   const res = await share();
   expect(res.status).toBe(503);
-  expect(await res.json()).toEqual({ ok: false, error: "ERR|share_state_unavailable", share_state: "unknown" });
+  expect(await res.json()).toEqual({ ok: false, error: "ERR|share_state_unavailable", shared: null, share_state: "unknown", visibility: null });
 });
 
 it("해제 실패 후에도 실제 공유 행이 남아 있다", async () => {
@@ -90,7 +90,7 @@ it("목록의 공유 조회만 실패하면 모든 행을 미확인으로 표시
     expect.objectContaining({ id, shared: true, share_state: "public" }),
     expect.objectContaining({ id: other, shared: false, share_state: "private" }),
   ]) });
-  storage.fail = "SELECT memo_id FROM public_shares";
+  storage.fail = "SELECT memo_id, expires_at, suspended_at FROM public_shares";
   const res = await list();
   expect(res.status).toBe(200);
   const unknown = { shared: null, share_state: "unknown" };

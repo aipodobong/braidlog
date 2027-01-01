@@ -1,13 +1,14 @@
+import { applyDedup } from "../notes/lifecycle.js";
 // Creating a note from Markdown or TOON (`POST /{prefix}/ingest`).
 import { MAX_TAGS, MAX_INGEST_BYTES } from "../constants.js";
 import { errText, errWithHint, receivedFields } from "../errors.js";
 import { readTextWithLimit } from "../http/body.js";
 import { noteWebUrl } from "../http/note-url.js";
 import { tagsTooLong, parseMemoMeta } from "../notes/meta.js";
-import { extractHeadingsL1, extractSummaryL0, extractTags, extractTitle, isJunkTag, normalizeTags, parseToonPayload, sha256Hex, stripFrontmatter } from "../../lib/note-utils.js";
+import { extractHeadingsL1, extractSummaryL0, extractTags, extractTitle, normalizeTags, parseToonPayload, sha256Hex, stripFrontmatter } from "../../lib/note-utils.js";
 import { checkNoteWrite, checkTokenWrite, knownMentionActors, syncMentions } from "../notes/guardrails.js";
 import { validMutationId } from "../notes/write.js";
-import { commitNoteContent } from "../notes/commit.js";
+import { commitNoteContent, raceConflictResponse } from "../notes/commit.js";
 import { applyDocumentEdge } from "../../lib/note-section.js";
 import { createWriteTimer, logWriteTiming, nowMs, scheduleWriteTail } from "../notes/after-write.js";
 import type { AppContext } from "../context.js";
@@ -148,7 +149,7 @@ export function registerIngestRoute(app: App, prefix: ApiPrefix, ctx: AppContext
           });
           if (!committed.ok) {
             if (committed.code === "conflict") {
-              return c.json({ ok: false, error: "ERR|version_conflict", id: target.id, current_version: target.version }, 409, { "X-Current-Version": String(target.version) });
+              return raceConflictResponse(c, deps, actorSet, target.id, target.version);
             }
             return c.text(errText(committed.code, 400).body, 400);
           }
@@ -174,11 +175,11 @@ export function registerIngestRoute(app: App, prefix: ApiPrefix, ctx: AppContext
       }
 
       const ingestHash = await sha256Hex(cleanContent);
-      const existing = await timer.step("dedup_read", () => deps.storage.first<{ id: string; version: number; status: string; content: string; tags_json: string; folder: string | null }>(
-        "SELECT id, version, status, content, tags_json, folder FROM memos WHERE ingest_hash = ?",
+      const existing = await timer.step("dedup_read", () => deps.storage.first<MemoRow>(
+        "SELECT * FROM memos WHERE ingest_hash = ?",
         [ingestHash],
       ));
-      if (existing) {
+      const dedupResponse = async (existing: MemoRow) => {
         // A dedup hit is still a write to the note that already exists: the tag merge and the
         // restore below touch it, so a token scoped to `allowed` must not reach a `secret` note
         // just because the body matches (QA muse P2). Only the folder is checked — the body itself
@@ -187,38 +188,12 @@ export function registerIngestRoute(app: App, prefix: ApiPrefix, ctx: AppContext
         if (dedupGuard) {
           return dedupGuard.json ? c.json(dedupGuard.json, dedupGuard.status) : c.text(dedupGuard.body, dedupGuard.status);
         }
-        // K2: an identical body can still carry new explicit tags; merge them instead of
-        // returning a dedup hit that silently drops the caller's tags.
-        let tagsApplied = 0;
-        let mergedTags: string[] | null = null;
-        if (explicitTags.length > 0) {
-          const prevTags = JSON.parse(existing.tags_json || "[]") as string[];
-          mergedTags = [...new Set([...prevTags, ...explicitTags].filter((tag) => !isJunkTag(tag)))];
-          // #1/D-6: a re-ingest that adds tags to an existing note obeys the same 40-tag ceiling
-          // as a fresh ingest, instead of quietly growing past it through the dedup path.
-          if (mergedTags.length > MAX_TAGS) return c.text(errText("too_many_tags", 400).body, 400);
-          if (mergedTags.length !== prevTags.length) {
-            await deps.storage.execute("UPDATE memos SET tags_json = ? WHERE id = ?", [JSON.stringify(mergedTags), existing.id]);
-            tagsApplied = 1;
-          }
-        }
-        const tagPatch = tagsApplied ? { tags_applied: 1 } : {};
-        if (existing.status === "trashed") {
-          await deps.storage.execute(
-            "UPDATE memos SET status = 'normal', deleted_at = NULL, last_actor = ?, updated_at = ? WHERE id = ?",
-            [actor, new Date().toISOString(), existing.id],
-          );
-          await safeSyncWikilinkEdges(existing.id, existing.content);
-          await syncInboundWikilinks(extractTitle(existing.content), existing.id).catch(() => 0);
-          await emitChange(c, "note.restored", { id: existing.id, title: extractTitle(existing.content), version: existing.version }, actor, {
-            via: "ingest_dedup_restore",
-          });
-          return c.json({ ok: true, id: existing.id, version: existing.version, dedup: 1, restored: 1, url: noteWebUrl(existing.id), ...tagPatch });
-        }
-        // Keep the graph honest even when dedup short-circuits the insert.
-        await safeSyncWikilinkEdges(existing.id, existing.content);
-        return c.json({ ok: true, id: existing.id, version: existing.version, dedup: 1, url: noteWebUrl(existing.id), ...tagPatch });
-      }
+        const change = await applyDedup(ctx, c, auth, existing, explicitTags, "ingest_dedup_restore");
+        if (change === "too_many_tags") return c.text(errText("too_many_tags", 400).body, 400);
+        if (change === "conflict") return raceConflictResponse(c, deps, actorSet, existing.id, existing.version);
+        return c.json({ ok: true, id: existing.id, dedup: 1, url: noteWebUrl(existing.id), ...change });
+      };
+      if (existing) return dedupResponse(existing);
 
       const id = crypto.randomUUID();
       const now = new Date().toISOString();
@@ -257,11 +232,8 @@ export function registerIngestRoute(app: App, prefix: ApiPrefix, ctx: AppContext
           ],
         ));
       } catch {
-        const race = await deps.storage.first<{ id: string; version: number }>(
-          "SELECT id, version FROM memos WHERE ingest_hash = ?",
-          [ingestHash],
-        );
-        if (race) return c.json({ ok: true, id: race.id, version: race.version, dedup: 1, url: noteWebUrl(race.id) });
+        const race = await deps.storage.first<MemoRow>("SELECT * FROM memos WHERE ingest_hash = ?", [ingestHash]);
+        if (race) return dedupResponse(race);
         return c.text(errText("ingest_failed", 500).body, 500);
       }
 

@@ -605,7 +605,7 @@ export function Sidebar({
               className="flex shrink-0 items-center gap-2 rounded-lg px-1 py-1 text-left transition-colors hover:bg-[var(--surface-2)]"
             >
               <img src="/logo.png" alt="" width={24} height={24} className="size-6 shrink-0 object-contain" />
-              <span className="whitespace-nowrap text-[13px] font-bold tracking-wide">{t("app.title")}</span>
+              <span className="whitespace-nowrap text-[13px] font-sans font-bold tracking-tight">{t("app.title")}</span>
             </a>
             <button
               type="button"

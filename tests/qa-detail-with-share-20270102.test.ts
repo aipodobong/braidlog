@@ -38,6 +38,6 @@ it("preserves the body and reports unknown when the link lookup fails", async ()
   const res = await request(page + "?with_share=1");
   expect(res.status).toBe(200);
   expect(await res.json()).toMatchObject({
-    shared: null, share_state: "unknown", visibility: null, content_md: expect.stringContaining("TimingBody"),
+    shared: null, share_state: "unknown", visibility: { link: "unknown", blog: "none" }, content_md: expect.stringContaining("TimingBody"),
   });
 });

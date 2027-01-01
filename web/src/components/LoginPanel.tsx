@@ -80,9 +80,9 @@ export function LoginPanel({
         className="stitch-card w-full max-w-[340px] p-6"
         style={{ backgroundColor: "var(--surface)", borderColor: "var(--border)" }}
       >
-        <div className="mb-5 flex flex-col items-center gap-2 text-center">
-          <img src="/logo.png" alt="" width={44} height={44} className="size-11 object-contain" />
-          <h1 className="text-lg font-bold tracking-wide">{t("app.title")}</h1>
+        <div className="mb-5 flex flex-col items-center gap-2.5 text-center">
+          <img src="/logo.png" alt="" width={56} height={56} className="size-14 object-contain" />
+          <h1 className="font-sans font-bold tracking-tight text-xl">{t("app.title")}</h1>
           <p className="text-[12px] leading-relaxed" style={{ color: "var(--muted)" }}>
             {t("login.subtitle")}
           </p>

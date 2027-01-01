@@ -1,3 +1,4 @@
+import { prepareLifecycle } from "../notes/lifecycle.js";
 import { withReadTiming } from "../http/timing.js";
 import { buildNoteStatus, cell, metaCounts, noteShareState, noteTags, shareToon } from "../notes/status.js";
 import { computeIncrementalRead, diffToon, outlineHeadings, outlineToon, readJson, readToon, validMaxBytes } from "../notes/incremental.js";
@@ -19,7 +20,7 @@ import { applyDocumentEdge, blockWindow, extractSection, scanHeadings } from "..
 import { filterTodos, normalizeTodoFilter, parseTodos } from "../../lib/note-todos.js";
 import { workFromRow, workToonCell } from "../../lib/note-work.js";
 import { BLOCK_OPS, applyBlockOps, type BlockOp } from "../../lib/note-edit.js";
-import { carriesScope, checkNoteWrite, knownMentionActors, syncMentions, clearMentions, type GuardFailure } from "../notes/guardrails.js";
+import { isAgentActor, carriesScope, checkNoteWrite, knownMentionActors, syncMentions, clearMentions, type GuardFailure } from "../notes/guardrails.js";
 import { createWriteTimer, logWriteTiming, nowMs, scheduleWriteTail } from "../notes/after-write.js";
 import { organizeNote } from "../notes/organize.js";
 import { validMutationId } from "../notes/write.js";
@@ -745,7 +746,7 @@ export function registerNoteWriteRoutes(app: App, prefix: ApiPrefix, ctx: AppCon
       const putRes = await timer.step("batch", () => deps.storage.batch([
         {
           sql: `UPDATE memos SET content = ?, title = ?, summary_l0 = ?, headings_json = ?, tags_json = ?, version = ?, last_actor = ?, updated_at = ?, ingest_hash = CASE WHEN EXISTS (SELECT 1 FROM memos WHERE ingest_hash = ? AND id != ?) THEN NULL ELSE ? END, folder = ?, pinned = ?, status = ?, mutation_id = ?
-                WHERE id = ? AND version = ? AND status != 'trashed'`,
+                WHERE id = ? AND version = ? AND status != 'trashed'${isAgentActor(auth) ? " AND locked = 0" : ""}`,
           params: [
             nextContent,
             nextTitle,
@@ -856,7 +857,7 @@ export function registerNoteWriteRoutes(app: App, prefix: ApiPrefix, ctx: AppCon
       const mutationId = crypto.randomUUID();
       const res = await deps.storage.batch([
         {
-          sql: "UPDATE memos SET pinned = ?, status = ?, last_actor = ?, updated_at = ?, version = ?, mutation_id = ? WHERE id = ? AND version = ? AND status != 'trashed'",
+          sql: "UPDATE memos SET pinned = ?, status = ?, last_actor = ?, updated_at = ?, version = ?, mutation_id = ? WHERE id = ? AND version = ? AND status != 'trashed'" + (isAgentActor(auth) ? " AND locked = 0" : ""),
           params: [pinned, status, auth.agentId, now, nextVersion, mutationId, id, current.version],
         },
         ...(status === "archived" ? await blogTransition(deps.storage, id, "archived", nextVersion) : []),
@@ -1022,7 +1023,7 @@ export function registerNoteWriteRoutes(app: App, prefix: ApiPrefix, ctx: AppCon
 }
 
 export function registerNoteDeleteRoutes(app: App, prefix: ApiPrefix, ctx: AppContext): void {
-  const { deps, actorSet, safeSyncWikilinkEdges, syncInboundWikilinks, computeTags, memoStatusApplied, authenticate, emitChange } = ctx;
+  const { deps, actorSet, computeTags, authenticate, emitChange } = ctx;
 
     // 7. Soft Delete (hard=true allowed only for owner/admin) & Restore
     app.delete(`${prefix}/pages/:id`, async (c) => {
@@ -1079,37 +1080,11 @@ export function registerNoteDeleteRoutes(app: App, prefix: ApiPrefix, ctx: AppCo
       // only remove notes inside the folders its token was issued for.
       const guarded = guardResponse(c, checkNoteWrite(auth, row));
       if (guarded) return guarded;
-      const now = new Date().toISOString();
-      const nextVersion = row.version + 1;
-      // A delete is a write: it bumps `version` under the same optimistic guard as an edit, so an
-      // editor holding the old version gets a 409 instead of saving into a note that moved to the
-      // trash behind their back.
-      const delRes = await deps.storage.batch([
-        {
-          sql: "UPDATE memos SET status = 'trashed', deleted_at = ?, last_actor = ?, updated_at = ?, version = ? WHERE id = ? AND version = ? AND status != 'trashed'",
-          params: [now, auth.agentId, now, nextVersion, id, row.version],
-        },
-        {
-          sql: `UPDATE public_shares SET suspended_at = ?, updated_at = ?
-                WHERE memo_id = ? AND suspended_at IS NULL
-                  AND EXISTS (SELECT 1 FROM memos WHERE id = ? AND version = ? AND status = 'trashed')`,
-          params: [now, now, id, id, nextVersion],
-        },
-        ...await blogTransition(deps.storage, id, "trashed", nextVersion),
-        {
-          sql: `INSERT INTO memo_snapshots (id, memo_id, version, content, reason, actor, created_at)
-                SELECT ?, ?, ?, ?, 'delete', ?, ?
-                WHERE EXISTS (SELECT 1 FROM memos WHERE id = ? AND version = ? AND status = 'trashed')
-                  AND NOT EXISTS (SELECT 1 FROM memo_snapshots WHERE memo_id = ? AND version = ?)`,
-          params: [crypto.randomUUID(), id, row.version, row.content, auth.agentId, now, id, nextVersion, id, row.version],
-        },
-      ]);
-      if (batchChanges(delRes[0]) !== 1 && !(await memoStatusApplied(id, "trashed", nextVersion))) {
-        return raceConflictResponse(c, deps, actorSet, id, row.version);
-      }
+      const plan = await prepareLifecycle(ctx, c, auth, row, "delete", "trash");
+      const result = await plan.finish(await deps.storage.batch(plan.statements));
+      if (!result) return raceConflictResponse(c, deps, actorSet, id, row.version);
       await clearMentions(deps, "note", id);
-      await emitChange(c, "note.deleted", { id, title: row.title, version: nextVersion }, auth.agentId, { soft: true });
-      return c.json({ ok: true, id, status: "trashed", version: nextVersion, deleted_at: now });
+      return c.json({ ok: true, id, status: "trashed", version: result.version, deleted_at: result.now });
     });
 
     app.post(`${prefix}/pages/:id/restore`, async (c) => {
@@ -1131,40 +1106,11 @@ export function registerNoteDeleteRoutes(app: App, prefix: ApiPrefix, ctx: AppCo
       if (link && carriesScope(auth)) return c.text("ERR|folder_scope_denied", 403);
       if ((link || blog) && sharePiiCount(row)) return c.text("ERR|pii_detected", 400);
 
-      const now = new Date().toISOString();
-      const nextVersion = row.version + 1;
-      // Restoring is a write too: another device that restored (or purged) the same note first
-      // wins, and this call reports a conflict rather than double-writing the state.
-      const blogUpdates = blog ? await blogTransition(deps.storage, id, "restore", nextVersion, now) : [];
-      const restored = await deps.storage.batch([
-        { sql: "UPDATE memos SET status = 'normal', deleted_at = NULL, last_actor = ?, updated_at = ?, version = ? WHERE id = ? AND version = ? AND status = 'trashed'", params: [auth.agentId, now, nextVersion, id, row.version] },
-        {
-          sql: `UPDATE public_shares SET ${link
-            ? "share_title = ?, share_content = ?, share_tags_json = ?, approved_version = ?, suspended_at = NULL"
-            : "suspended_at = COALESCE(suspended_at, ?)"}, updated_at = ?
-                WHERE memo_id = ? AND changes() = 1
-                  AND EXISTS (SELECT 1 FROM memos WHERE id = ? AND version = ? AND status = 'normal')`,
-          params: [...(link ? [row.title, row.content, row.tags_json, nextVersion] : [now]), now, id, id, nextVersion],
-        },
-        ...blogUpdates,
-        ...(link ? [{
-          sql: `SELECT 1 FROM public_shares WHERE memo_id = ? AND suspended_at IS NULL
-                AND (expires_at IS NULL OR expires_at > ?)`,
-          params: [id, now],
-        }] : []),
-      ]);
-      if (batchChanges(restored[0]) !== 1 && !(await memoStatusApplied(id, "normal", nextVersion))) {
-        return raceConflictResponse(c, deps, actorSet, id, row.version);
-      }
-      await safeSyncWikilinkEdges(id, row.content);
-      await syncInboundWikilinks(row.title, id).catch(() => 0);
-      await syncNoteMentions(deps, actorSet, id, row.content, auth.agentId);
-      await emitChange(c, "note.restored", { id, title: row.title, version: nextVersion }, auth.agentId, { via: "restore" });
-      return c.json({
-        ok: true, id, status: "normal", version: nextVersion, updated_at: now, url: noteWebUrl(id),
-        link_republished: link && batchChanges(restored[1]) > 0 && batchChanges(restored.at(-1)) > 0,
-        blog_republished: blogUpdates.length > 0 && batchChanges(restored[2]) > 0,
-      });
+      const plan = await prepareLifecycle(ctx, c, auth, row, "restore", "restore", { link, blog });
+      const result = await plan.finish(await deps.storage.batch(plan.statements));
+      if (!result) return raceConflictResponse(c, deps, actorSet, id, row.version);
+      const { now, ...fields } = result;
+      return c.json({ ok: true, id, status: "normal", ...fields, updated_at: now, url: noteWebUrl(id) });
     });
 
     // 8. Reindex (skip snapshot when unchanged)
@@ -1183,20 +1129,20 @@ export function registerNoteDeleteRoutes(app: App, prefix: ApiPrefix, ctx: AppCo
       const nextTitle = extractTitle(clean);
       const nextL0 = extractSummaryL0(clean);
       const nextHeadings = JSON.stringify(extractHeadingsL1(clean));
-      const nextTags = JSON.stringify(computeTags(row.tags_json, row.content, clean));
+      const nextTags = computeTags(row.tags_json, row.content, clean);
 
-      if (nextTitle === row.title && nextL0 === row.summary_l0 && nextHeadings === row.headings_json && nextTags === row.tags_json) {
+      if (nextTitle === row.title && nextL0 === row.summary_l0 && nextHeadings === row.headings_json && JSON.stringify(nextTags) === row.tags_json) {
         return c.json({ ok: true, id, version: row.version, unchanged: 1 });
       }
-      const nextVersion = row.version + 1;
-      await deps.storage.execute(
-        "UPDATE memos SET title = ?, summary_l0 = ?, headings_json = ?, tags_json = ?, version = ?, updated_at = ? WHERE id = ?",
-        [nextTitle, nextL0, nextHeadings, nextTags, nextVersion, new Date().toISOString(), id],
-      );
+      const plan = await prepareLifecycle(ctx, c, c.get("auth"), row, "organize", "reindex", {
+        tags: nextTags, index: { title: nextTitle, summary: nextL0, headings: nextHeadings },
+      });
+      const result = await plan.finish(await deps.storage.batch(plan.statements));
+      if (!result) return raceConflictResponse(c, deps, actorSet, id, row.version);
       if (deps.vector) {
         await deps.vector.upsert(id, `${nextTitle}\n${clean}`, { status: "normal" }).catch(() => {});
       }
-      return c.json({ ok: true, id, version: nextVersion, unchanged: 0 });
+      return c.json({ ok: true, id, version: result.version, unchanged: 0 });
     });
 
 }

@@ -1,4 +1,4 @@
-import { LINK_SQL, noteVisibility, visibilityFilter, visibilityPosts } from "../notes/visibility.js";
+import { LINK_SQL, linkVisibility, type LinkRow, noteVisibility, visibilityFilter, visibilityPosts } from "../notes/visibility.js";
 // Search or list notes (`GET /{prefix}/query`), and the one implementation MCP `query_notes`
 // calls too so both surfaces rank, page and clamp the same way.
 import { errText } from "../errors.js";
@@ -211,17 +211,18 @@ export async function executeNoteQuery(ctx: AppContext, input: QueryInput): Prom
     const ids = rows.map((r) => String(r.id));
     const ph = ids.map(() => "?").join(",");
     const [shares, posts] = await Promise.all([
-      deps.storage.query<{ memo_id: string }>(
-        `SELECT memo_id FROM public_shares WHERE memo_id IN (${ph}) AND suspended_at IS NULL AND (expires_at IS NULL OR expires_at > ?)`, [...ids, nowIso],
+      deps.storage.query<LinkRow & { memo_id: string }>(
+        `SELECT memo_id, expires_at, suspended_at FROM public_shares WHERE memo_id IN (${ph})`, ids,
       ).catch(() => null),
       visibilityPosts(deps.storage, ids),
     ]);
-    const sharedIds = shares && new Set(shares.map((row) => row.memo_id));
+    const byId = shares && new Map(shares.map(row => [row.memo_id, row]));
     return rows.map((r) => {
-      const shared = sharedIds?.has(String(r.id)) ?? null;
+      const link = linkVisibility(byId ? byId.get(String(r.id)) ?? null : undefined, now);
+      const shared = link === "unknown" ? null : link === "live";
       return {
         ...r, shared, share_state: shared === null ? "unknown" : shared ? "public" : "private",
-        visibility: noteVisibility(r, shared, posts, now),
+        visibility: noteVisibility(r, link, posts, now),
       };
     });
   };

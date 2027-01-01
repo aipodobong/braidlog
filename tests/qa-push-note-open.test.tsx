@@ -195,7 +195,7 @@ describe("note-link — one parser for every address a note arrives on", () => {
 });
 
 describe("상세 공유 상태 동기화", () => {
-  it("기존 boolean 응답과 새 상태를 읽고 해제 실패 시 공개를 유지한다", async () => {
+  it("기존 boolean 응답과 새 상태를 읽고 해제 실패 시 미확인으로 전환한다", async () => {
     window.history.replaceState(null, "", `/?note=${NOTE_ID}`);
     await mountAndSettle();
     expect(latest?.detailShareState).toBe("private");
@@ -209,8 +209,9 @@ describe("상세 공유 상태 동기화", () => {
     ]) {
       shareResponse = response;
       await act(async () => { await latest!.setShareEnabled(false); });
-      expect(latest?.shareInfo?.shared).toBe(true);
-      expect(latest?.detailShareState).toBe("public");
+      expect(latest?.shareInfo).toBeNull();
+      expect(latest?.shareState).toBe("error");
+      expect(latest?.detailShareState).toBe("unknown");
     }
     shareResponse = () => json(200, { share_state: "private" });
     await act(async () => { await latest!.setShareEnabled(false); });

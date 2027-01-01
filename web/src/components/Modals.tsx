@@ -398,7 +398,8 @@ export function Modals({
       {/* Delete Confirm Dialog */}
       {deleteOpen && (
         <div
-          className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4"
+          className="fixed inset-0 z-50 flex items-center justify-center p-4"
+          style={{ backgroundColor: "color-mix(in srgb, var(--text) 16%, var(--bg) 64%)" }}
           data-fade
           // The backdrop closes it, like every other dialog here: the only way out used to be the
           // two buttons, and a press beside them did nothing at all.
@@ -408,30 +409,21 @@ export function Modals({
             role="dialog"
             aria-modal="true"
             aria-labelledby="sn2-delete-title"
-            className="relative w-full max-w-xs rounded-2xl border p-5 shadow-xl"
+            className="w-full max-w-xs rounded-2xl border p-5 shadow-xl"
             data-pop
             style={{ backgroundColor: "var(--surface)", borderColor: "var(--border)" }}
             onClick={(e) => e.stopPropagation()}
           >
-            <button
-              type="button"
-              aria-label={t("common.cancel")}
-              onClick={() => setDeleteOpen(false)}
-              className="absolute right-2 top-2 grid size-8 place-items-center rounded-full hover:bg-[var(--surface-2)]"
-              style={{ color: "var(--muted)" }}
-            >
-              <X className="size-4" />
-            </button>
-            <p id="sn2-delete-title" className="mb-4 pr-6 text-sm font-medium">{t("note.deleteConfirm")}</p>
-            <div className="flex justify-end gap-2">
+            <p id="sn2-delete-title" className="mb-4 text-sm font-semibold leading-snug">{t("note.deleteConfirm")}</p>
+            <div className="grid grid-cols-2 gap-2.5">
               <button
                 type="button"
                 onClick={(e) => {
                   e.stopPropagation();
                   setDeleteOpen(false);
                 }}
-                className="h-11 rounded-lg px-3 text-xs"
-                style={{ backgroundColor: "var(--surface-2)" }}
+                className="h-10 rounded-xl text-[13px] font-medium border"
+                style={{ backgroundColor: "var(--surface-2)", color: "var(--text)", borderColor: "var(--border)" }}
               >
                 {t("note.cancel")}
               </button>
@@ -441,7 +433,8 @@ export function Modals({
                   e.stopPropagation();
                   handleDelete();
                 }}
-                className="h-11 rounded-lg bg-red-600 px-3 text-xs font-semibold text-white"
+                className="h-10 rounded-xl text-[13px] font-medium"
+                style={{ backgroundColor: "var(--danger-soft)", color: "var(--error-text)", border: "1px solid var(--danger-border)" }}
               >
                 {t("note.delete")}
               </button>
@@ -520,7 +513,7 @@ export function Modals({
               <p className="text-xs" style={{ color: "var(--muted)" }}>{t("common.loadingMore")}</p>
             ) : shareState === "error" ? (
               <div className="flex flex-col items-start gap-2 rounded-xl border px-3 py-3" style={{ borderColor: "var(--border)", backgroundColor: "var(--surface-2)" }} role="alert">
-                <p className="m-0 text-xs" style={{ color: "var(--error-text)" }}>{t("share.error")}</p>
+                <p className="m-0 text-xs" style={{ color: "var(--error-text)" }}>{t("share.stateUnknown")}</p>
                 <button
                   type="button"
                   onClick={() => retryShare()}
@@ -603,7 +596,7 @@ export function Modals({
                   </div>
                 ) : (
                   <p className="text-[12px] leading-relaxed" style={{ color: "var(--muted)" }}>
-                    {expired ? t("share.expiredHint") : t("share.offHint")}
+                    {expired ? t("share.expiredHint") : shareInfo?.suspended ? t("share.suspendedHint") : t("share.offHint")}
                   </p>
                 )}
 

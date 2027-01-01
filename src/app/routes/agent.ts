@@ -1,3 +1,4 @@
+import { applyDedup } from "../notes/lifecycle.js";
 // Agent-facing surfaces: the guide, byte telemetry, insights and the MCP endpoint.
 import { AGENT_GUIDE, QUICK_GUIDE, MAX_COMMENT_BYTES, MAX_TAGS, MAX_TAG_LEN } from "../constants.js";
 import { batchChanges, errText, errWithHint } from "../errors.js";
@@ -7,7 +8,7 @@ import { etagMatches, respondJsonWithEtag, respondTextWithEtag, weakEtagOf } fro
 import { intParamClamped, isoSinceParam } from "../../lib/params.js";
 import { parseFieldsParam } from "../../lib/search.js";
 import { buildLocalInsight, diffBlocks, extractHeadingsL1, extractSummaryL0, extractTags, extractTitle, normalizeFolder, normalizeTags, publicBlocks, sha256Hex, stripFrontmatter } from "../../lib/note-utils.js";
-import { carriesScope, checkNoteScope, checkNoteWrite, checkTokenWrite, knownMentionActors, syncMentions, unknownMentionWarnings } from "../notes/guardrails.js";
+import { isAgentActor, carriesScope, checkNoteScope, checkNoteWrite, checkTokenWrite, knownMentionActors, syncMentions, unknownMentionWarnings } from "../notes/guardrails.js";
 import { buildNoteStatus, metaCounts, noteShareState } from "../notes/status.js";
 import { parseWorkInput, workFromRow } from "../../lib/note-work.js";
 import { readContextPack } from "../notes/context-pack.js";
@@ -668,6 +669,13 @@ export function registerMcpRoute(app: App, prefix: ApiPrefix, ctx: AppContext): 
       }
       // Every JSON-RPC error is delivered with HTTP 200: the call was accepted and the
       // failure is a protocol-level result (`error.code`), never a transport error.
+      const writeConflict = async (before: MemoRow, errorCode = "version_conflict") => {
+        const latest = await deps.storage.first<MemoRow>("SELECT * FROM memos WHERE id = ?", [before.id]);
+        if (latest?.version === before.version && checkNoteWrite(c.get("auth"), latest)?.status === 423) {
+          return rpcError(-32003, "ERR|note_locked", "note_locked");
+        }
+        return rpcError(-32009, "Version conflict", errorCode);
+      };
       const rpcError = (code: number, message: string, errCode?: string) =>
         c.json({ jsonrpc: "2.0", id: rpcId, error: { code, message, ...(errCode ? { data: `ERR|${errCode}` } : {}) } }, 200);
 
@@ -1078,59 +1086,23 @@ export function registerMcpRoute(app: App, prefix: ApiPrefix, ctx: AppContext): 
             if (tags.some((tag) => tag.length > MAX_TAG_LEN)) return rpcError(-32602, "Tag is too long", "tag_too_long");
             if (tags.length > MAX_TAGS) return rpcError(-32602, "Too many tags", "too_many_tags");
             const hash = await sha256Hex(content);
-            const existing = await deps.storage.first<{ id: string; version: number; status: string; folder: string | null; tags_json: string }>(
-              "SELECT id, version, status, folder, tags_json FROM memos WHERE ingest_hash = ?",
+            const existing = await deps.storage.first<MemoRow>(
+              "SELECT * FROM memos WHERE ingest_hash = ?",
               [hash],
             );
-            if (existing) {
+            const dedupResponse = async (existing: MemoRow) => {
               const dedupGuard = checkTokenWrite(auth, { targetFolder: existing.folder ?? "", bodyWrite: false });
               if (dedupGuard) return rpcError(-32003, dedupGuard.body, dedupGuard.body.replace(/^ERR\|/, ""));
               // The same non-blocking warnings REST ingest gives (lint + unknown mentions), on a
               // dedup hit too: a repeated body with a typo'd @handle still deserves the warning.
               const dedupLint = await lintNote(content, extractTitle(content));
               const dedupWarnings = dedupLint.warnings.length ? { warnings: dedupLint.warnings } : {};
-              const dedupActors = await knownMentionActors(deps, await actorSet());
-              await syncMentions(deps, {
-                memoId: existing.id,
-                sourceType: "note",
-                sourceId: existing.id,
-                content,
-                mentionedBy: auth.agentId,
-                knownActors: dedupActors,
-              });
-              let tagsApplied = 0;
-              if (explicitTags.length > 0) {
-                let prevTags: string[] = [];
-                try {
-                  const parsed = JSON.parse(existing.tags_json || "[]") as unknown;
-                  if (Array.isArray(parsed)) prevTags = parsed.filter((tag): tag is string => typeof tag === "string");
-                } catch {
-                  prevTags = [];
-                }
-                const merged = [...new Set([...prevTags, ...normalizeTags(explicitTags)])];
-                if (merged.length > MAX_TAGS) return rpcError(-32602, "Too many tags", "too_many_tags");
-                if (merged.length !== prevTags.length) {
-                  await deps.storage.execute("UPDATE memos SET tags_json = ? WHERE id = ?", [JSON.stringify(merged), existing.id]);
-                  tagsApplied = 1;
-                }
-              }
-              const tagPatch = tagsApplied ? { tags_applied: 1 } : {};
-              if (existing.status === "trashed") {
-                // M2: dedup must restore a trashed note exactly like REST POST /ingest.
-                await deps.storage.execute(
-                  "UPDATE memos SET status = 'normal', deleted_at = NULL, last_actor = ?, updated_at = ? WHERE id = ?",
-                  [auth.agentId, new Date().toISOString(), existing.id],
-                );
-                await safeSyncWikilinkEdges(existing.id, content);
-                await syncInboundWikilinks(extractTitle(content), existing.id).catch(() => 0);
-                await emitChange(c, "note.restored", { id: existing.id, title: extractTitle(content), version: existing.version }, auth.agentId, {
-                  via: "mcp_dedup_restore",
-                });
-                return textResult({ ok: true, id: existing.id, version: existing.version, dedup: 1, restored: 1, ...tagPatch, ...dedupWarnings });
-              }
-              await safeSyncWikilinkEdges(existing.id, content);
-              return textResult({ ok: true, id: existing.id, version: existing.version, dedup: 1, ...tagPatch, ...dedupWarnings });
-            }
+              const change = await applyDedup(ctx, c, auth, existing, explicitTags, "mcp_dedup_restore");
+              if (change === "too_many_tags") return rpcError(-32602, "Too many tags", "too_many_tags");
+              if (change === "conflict") return writeConflict(existing);
+              return textResult({ ok: true, id: existing.id, dedup: 1, ...change, ...dedupWarnings });
+            };
+            if (existing) return dedupResponse(existing);
             const id = crypto.randomUUID();
             const now = new Date().toISOString();
             const title = extractTitle(content);
@@ -1140,10 +1112,8 @@ export function registerMcpRoute(app: App, prefix: ApiPrefix, ctx: AppContext): 
                 [id, content, title, extractSummaryL0(content), JSON.stringify(extractHeadingsL1(content)), JSON.stringify(tags), auth.agentId, hash, now, now, folder],
               );
             } catch {
-              const race = await deps.storage.first<{ id: string; version: number }>("SELECT id, version FROM memos WHERE ingest_hash = ?", [hash]);
-              if (race) {
-                return textResult({ ok: true, id: race.id, version: race.version, dedup: 1 });
-              }
+              const race = await deps.storage.first<MemoRow>("SELECT * FROM memos WHERE ingest_hash = ?", [hash]);
+              if (race) return dedupResponse(race);
               return rpcError(-32603, "Could not create the note", "ingest_failed");
             }
             // M2: a new MCP note gets the same vector + wikilink work as a REST ingest.
@@ -1266,7 +1236,7 @@ export function registerMcpRoute(app: App, prefix: ApiPrefix, ctx: AppContext): 
                            SET content = ?, title = ?, summary_l0 = ?, headings_json = ?, tags_json = ?,
                                version = ?, last_actor = ?, updated_at = ?, mutation_id = ?,
                                ingest_hash = CASE WHEN EXISTS (SELECT 1 FROM memos WHERE ingest_hash = ? AND id != ?) THEN NULL ELSE ? END
-                         WHERE id = ? AND version = ? AND status != 'trashed'`,
+                         WHERE id = ? AND version = ? AND status != 'trashed'${isAgentActor(auth) ? " AND locked = 0" : ""}`,
                   params: [
                     nextContent,
                     nextTitle,
@@ -1293,7 +1263,7 @@ export function registerMcpRoute(app: App, prefix: ApiPrefix, ctx: AppContext): 
                 },
               ]);
               if (batchChanges(res[0]) !== 1 && !(await ctx.memoWriteApplied(id, nextVersion, nextContent, mutationId, snapshotId))) {
-                return rpcError(-32009, "Version conflict", "version_conflict");
+                return writeConflict(row);
               }
             } catch (err) {
               console.error("mcp_update_failed", err instanceof Error ? err.message : String(err));
@@ -1379,7 +1349,7 @@ export function registerMcpRoute(app: App, prefix: ApiPrefix, ctx: AppContext): 
               meta: {},
             });
             if (!committed.ok) {
-              if (committed.code === "conflict") return rpcError(-32009, "Version conflict", "ERR|version_conflict");
+              if (committed.code === "conflict") return writeConflict(row, "ERR|version_conflict");
               return rpcError(-32602, `Could not append: ${committed.code}`, committed.code);
             }
             return textResult({
@@ -1445,7 +1415,7 @@ export function registerMcpRoute(app: App, prefix: ApiPrefix, ctx: AppContext): 
               explicitTags: explicitTags.tags,
             });
             if (!committed.ok) {
-              if (committed.code === "conflict") return rpcError(-32009, "Version conflict", "ERR|version_conflict");
+              if (committed.code === "conflict") return writeConflict(row, "ERR|version_conflict");
               return rpcError(-32602, `Edit refused: ${committed.code}`, committed.code);
             }
             return textResult({
@@ -1503,7 +1473,7 @@ export function registerMcpRoute(app: App, prefix: ApiPrefix, ctx: AppContext): 
               supersededBy, mutationId: args.mutation_id, via: "mcp",
             });
             if (result.ok) return textResult(result);
-            if (result.code === "conflict") return rpcError(-32009, "Version conflict", "ERR|version_conflict");
+            if (result.code === "conflict") return writeConflict(row, "ERR|version_conflict");
             return rpcError(-32602, result.code === "too_many_tags" ? "Too many tags" : "Tag is too long", result.code);
           }
           if (name === "toggle_todo") {
@@ -1558,7 +1528,7 @@ export function registerMcpRoute(app: App, prefix: ApiPrefix, ctx: AppContext): 
               meta: {},
             });
             if (!committed.ok) {
-              if (committed.code === "conflict") return rpcError(-32009, "Version conflict", "ERR|version_conflict");
+              if (committed.code === "conflict") return writeConflict(row, "ERR|version_conflict");
               return rpcError(-32602, `Could not toggle: ${committed.code}`, committed.code);
             }
             return textResult({
