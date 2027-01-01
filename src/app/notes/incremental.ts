@@ -123,10 +123,15 @@ function fitPrefix(max: number, count: number, render: (n: number) => string): s
   return best;
 }
 
-export function readJson(row: ReadRow, body: Body, max?: number, share?: Body): string | null {
+export function readJson(row: ReadRow, body: Body, max?: number, share?: Body, view?: "status" | "meta"): string | null {
   if (share) body = { ...body, ...share };
   const wire = JSON.stringify(body);
   if (max === undefined || bytes(wire) <= max) return wire;
+  // Status must never fall back to parsing the Markdown for an outline, even after projection.
+  if (view === "status") {
+    const compact = JSON.stringify({ mode: "status", id: row.id, version: row.version, truncated: true, max_bytes_exceeded: true });
+    return bytes(compact) <= max ? compact : null;
+  }
   if (body.mode === "diff") {
     const { changed_blocks: blocks, ...header } = body as DiffBody;
     if (!blocks.length) {
@@ -211,7 +216,11 @@ export function outlineToon(row: ReadRow, max?: number, fallback?: Partial<Outli
   return fitPrefix(max, lines.length, render);
 }
 
-export function readToon(row: ReadRow, wire: string, max?: number, diffFallback?: string): string | null {
+export function readToon(row: ReadRow, wire: string, max?: number, diffFallback?: string, view?: "status" | "meta"): string | null {
   if (max === undefined || bytes(wire) <= max) return wire;
+  if (view === "status") {
+    const compact = `OK|mode=page|view=status|id=${row.id}|version=${row.version}|truncated=1|max_bytes_exceeded=1`;
+    return bytes(compact) <= max ? compact : null;
+  }
   return outlineToon(row, max, { diff_fallback: diffFallback });
 }

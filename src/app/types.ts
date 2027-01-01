@@ -146,7 +146,7 @@ interface AuthIdentity {
   expiresAt?: string | null;
 }
 
-type ReadMode = "diff" | "outline" | "section" | "blocks" | "todos" | "summary" | "meta" | "full";
+type ReadMode = "diff" | "outline" | "section" | "blocks" | "todos" | "summary" | "meta" | "status" | "full";
 
 type Variables = {
   readMode?: ReadMode;

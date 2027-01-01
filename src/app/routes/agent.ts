@@ -8,7 +8,8 @@ import { intParamClamped, isoSinceParam } from "../../lib/params.js";
 import { parseFieldsParam } from "../../lib/search.js";
 import { buildLocalInsight, diffBlocks, extractHeadingsL1, extractSummaryL0, extractTags, extractTitle, normalizeFolder, normalizeTags, publicBlocks, sha256Hex, stripFrontmatter } from "../../lib/note-utils.js";
 import { carriesScope, checkNoteScope, checkNoteWrite, checkTokenWrite, knownMentionActors, syncMentions, unknownMentionWarnings } from "../notes/guardrails.js";
-import { parseWorkInput, workFromRow, type WorkColumns } from "../../lib/note-work.js";
+import { buildNoteStatus, metaCounts, noteShareState } from "../notes/status.js";
+import { parseWorkInput, workFromRow } from "../../lib/note-work.js";
 import { readContextPack } from "../notes/context-pack.js";
 import { parseExplicitTags, parseMemoMeta } from "../notes/meta.js";
 import { organizeNote } from "../notes/organize.js";
@@ -91,12 +92,12 @@ const MCP_TOOLS = [
   {
     name: "read_note",
     description:
-      "Read a note by id (a full UUID or a unique 4-36 character prefix). view=summary|outline|full; since_version returns changed blocks (fallback=full|outline for missing snapshots); max_bytes limits UTF-8 output to 128..200000 bytes; section=<heading text> returns only that heading's subtree (h1–h6, optional depth 1..6, occurrence for duplicate headings); todos=open|done|all returns the checkbox list",
+      "Read a note by id (a full UUID or a unique 4-36 character prefix). view=summary|outline|full|meta|status (status includes sharing without body or counts, meta adds counts); since_version returns changed blocks (fallback=full|outline for missing snapshots); max_bytes limits UTF-8 output to 128..200000 bytes; section=<heading text> returns only that heading's subtree (h1–h6, optional depth 1..6, occurrence for duplicate headings); todos=open|done|all returns the checkbox list",
     inputSchema: {
       type: "object",
       properties: {
         id: { type: "string" },
-        view: { type: "string", enum: ["summary", "outline", "full"] },
+        view: { type: "string", enum: ["summary", "outline", "full", "meta", "status"] },
         since_version: { type: "integer", minimum: 1 },
         fallback: { type: "string", enum: ["full", "outline"] },
         max_bytes: { type: "integer", ...byteLimits },
@@ -711,7 +712,7 @@ export function registerMcpRoute(app: App, prefix: ApiPrefix, ctx: AppContext): 
               instructions: [
                 "Start with GET /api/v1/agent/guide?view=quick. Braidlog MCP is stateless: call tools/list or tools/call directly, no initialize needed.",
                 "Tools: get_inbox, ack_inbox, query_notes, read_note, list_comments, ingest_note, get_summary, update_note, add_comment, append_note, patch_note, organize_note, toggle_todo.",
-                "Start each turn with get_inbox; ack what you handled with ack_inbox. read_note accepts view=summary|outline|full, since_version, section=<heading>, todos=open|done|all and a short id prefix.",
+                "Start each turn with get_inbox; ack what you handled with ack_inbox. read_note accepts view=summary|outline|full|meta|status (status includes sharing without body or counts, meta adds counts), since_version, section=<heading>, todos=open|done|all and a short id prefix.",
                 "Prefer append_note / patch_note / toggle_todo over update_note: one call, no full-body rewrite. update_note requires expected_version; a stale write answers -32009 with current_version.",
                 "Live events: GET /api/v1/events/stream (SSE, text/event-stream, `Last-Event-ID` replays).",
                 "Cheap catch-up: GET /api/v1/sync?cursor=<cursor> (weak ETag, 304) or GET /api/v1/changes?since=<iso>&since_id=<id>.",
@@ -939,23 +940,15 @@ export function registerMcpRoute(app: App, prefix: ApiPrefix, ctx: AppContext): 
             const resolved = await resolveMemoId(deps.storage, args.id.trim());
             // R5: archived notes are readable over REST (`GET /pages/:id`), so MCP reads them too;
             // only trash stays out of reach.
-            const row = await deps.storage.first<{
-              id: string;
-              title: string;
-              content: string;
-              summary_l0: string;
-              headings_json: string;
-              version: number;
-              status: string;
-            } & WorkColumns>(
-              "SELECT id, title, content, summary_l0, headings_json, version, status, work_state, work_actor, work_until, work_at, work_note FROM memos WHERE id = ? AND status IN ('normal', 'archived')",
+            const row = await deps.storage.first<MemoRow>(
+              "SELECT id, title, content, summary_l0, headings_json, version, status, work_state, work_actor, work_until, work_at, work_note, last_actor, folder, pinned, tags_json, updated_at, locked, superseded_by FROM memos WHERE id = ? AND status IN ('normal', 'archived')",
               [resolved.id],
             );
             if (!row) return rpcError(-32004, "Note not found");
             const rowWork = workFromRow(row);
             const view = typeof args.view === "string" ? args.view.trim().toLowerCase() : "full";
-            if (view !== "summary" && view !== "outline" && view !== "full") {
-              return rpcError(-32602, "Invalid params: view must be summary, outline or full", "invalid_view");
+            if (view !== "summary" && view !== "outline" && view !== "full" && view !== "meta" && view !== "status") {
+              return rpcError(-32602, "Invalid params: view must be summary, outline, full, meta or status", "invalid_view");
             }
             if (args.since_version !== undefined && (typeof args.since_version !== "number" || !Number.isInteger(args.since_version) || args.since_version < 1)) {
               return rpcError(-32602, "Invalid params: since_version must be a positive integer", "invalid_since_version");
@@ -967,7 +960,7 @@ export function registerMcpRoute(app: App, prefix: ApiPrefix, ctx: AppContext): 
             const invalidLimit = () => rpcError(-32602, "Invalid params: max_bytes must be 128..200000 and fit the required metadata", "invalid_max_bytes");
             if (maxBytes !== undefined && !validMaxBytes(maxBytes)) return invalidLimit();
             const readResult = (body: Record<string, unknown>) => {
-              const wire = readJson(row, body, maxBytes);
+              const wire = readJson(row, body, maxBytes, undefined, body.mode === "status" ? "status" : undefined);
               return wire === null ? invalidLimit() : rawTextResult(wire);
             };
             if (args.todos !== undefined) {
@@ -1024,6 +1017,13 @@ export function registerMcpRoute(app: App, prefix: ApiPrefix, ctx: AppContext): 
                 content_md: slice.content_md,
                 body_md: slice.body_md,
               });
+            }
+            if (view === "status" || view === "meta") {
+              const [actors, state] = await Promise.all([actorSet(), noteShareState(deps.storage, row)]);
+              const { body } = buildNoteStatus(row, actors, state);
+              if (view === "status") return readResult(body);
+              const { mode, ...meta } = body;
+              return readResult({ ...meta, counts: metaCounts(row.content, body.content_bytes) });
             }
             if (view === "summary") {
               return readResult({ id: row.id, title: row.title, summary_l0: row.summary_l0, version: row.version, work: rowWork });

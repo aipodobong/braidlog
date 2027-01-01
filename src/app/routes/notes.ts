@@ -1,5 +1,5 @@
 import { withReadTiming } from "../http/timing.js";
-import { noteVisibility, visibilityPosts } from "../notes/visibility.js";
+import { buildNoteStatus, cell, metaCounts, noteShareState, noteTags, shareToon } from "../notes/status.js";
 import { computeIncrementalRead, diffToon, outlineHeadings, outlineToon, readJson, readToon, validMaxBytes } from "../notes/incremental.js";
 import { blogTransition } from "../../lib/blog-lifecycle.js";
 // One note: read, block patch, full replace, organise, delete and restore.
@@ -80,22 +80,6 @@ export { outlineHeadings };
 export function registerNoteReadRoute(app: App, prefix: ApiPrefix, ctx: AppContext): void {
   const { deps, actorSet, authenticate } = ctx;
 
-  async function readShare({ id, status, version, updated_at }: MemoRow) {
-    try {
-      const [link, posts] = await Promise.all([
-        deps.storage.first("SELECT 1 AS present FROM public_shares WHERE memo_id = ?", [id]),
-        visibilityPosts(deps.storage, [id]),
-      ]);
-      const shared = Boolean(link);
-      return {
-        shared, share_state: shared ? "public" : "private",
-        visibility: posts ? noteVisibility({ id, status, version, updated_at }, shared, posts, Date.now()) : null,
-      };
-    } catch {
-      return { shared: null, share_state: "unknown", visibility: null };
-    }
-  }
-
   /** A short, quote-free token for a representation part of the ETag. */
   const repToken = (value: string) => weakEtagOf(value).replace(/^W\/"/, "").replace(/"$/, "");
 
@@ -149,7 +133,7 @@ export function registerNoteReadRoute(app: App, prefix: ApiPrefix, ctx: AppConte
     return c.body(null, 200, headers);
   });
 
-    // 5. Read Page (ETag/304 per view+format, view=summary|outline|full|meta,
+    // 5. Read Page (ETag/304 per view+format, view=summary|outline|full|meta|status,
     // include=content_md|blocks|all|none, ?format=toon compact wire format,
     // ?since_version=<N> incremental diff, ?section=<heading>&depth&occurrence / ?from=bN&count=M
     // section/window read, ?todos=open|done|all, ?fields= projection)
@@ -173,7 +157,7 @@ export function registerNoteReadRoute(app: App, prefix: ApiPrefix, ctx: AppConte
 
       const q = (name: string) => c.req.query(name);
       const viewParam = (q("view") ?? "").trim().toLowerCase();
-      const view = viewParam === "summary" || viewParam === "outline" || viewParam === "meta" ? viewParam : "full";
+      const view = viewParam === "summary" || viewParam === "outline" || viewParam === "meta" || viewParam === "status" ? viewParam : "full";
       const format = (q("format") ?? "").trim().toLowerCase() === "toon" ? "toon" : "json";
       const sinceRaw = (q("since_version") ?? "").trim();
       const sinceVersion = /^\d+$/.test(sinceRaw) && Number(sinceRaw) > 0 ? Number(sinceRaw) : null;
@@ -227,7 +211,7 @@ export function registerNoteReadRoute(app: App, prefix: ApiPrefix, ctx: AppConte
       // tell a superseded snapshot from the note that replaced it.
       const supersededBy = row.superseded_by ?? null;
       let supersededByTitle: string | null = null;
-      if (supersededBy) {
+      if (supersededBy && regularMode !== "status") {
         const canonical = await deps.storage
           .first<{ title: string }>("SELECT title FROM memos WHERE id = ?", [supersededBy])
           .catch(() => null);
@@ -241,17 +225,11 @@ export function registerNoteReadRoute(app: App, prefix: ApiPrefix, ctx: AppConte
         superseded_by_url: supersededBy ? noteWebUrl(supersededBy) : null,
         work,
       };
-      let tags: string[] = [];
-      try {
-        const parsedTags = JSON.parse(row.tags_json || "[]") as unknown;
-        if (Array.isArray(parsedTags)) tags = parsedTags.filter((t): t is string => typeof t === "string");
-      } catch {
-        tags = [];
-      }
+      const tags = noteTags(row);
       const contentBytes = new TextEncoder().encode(row.content).byteLength;
 
       // The ETag names the representation a caller is asking for, not just the row: `view`
-      // (summary/outline/full/meta), the `since_version` of a diff, a section/window/todo slice,
+      // (summary/outline/full/meta/status), the `since_version` of a diff, a section/window/todo slice,
       // a field projection and the wire `format` are all part of it, so a summary ETag can never
       // answer 304 to a full read that was never sent.
       // The insight and lock markers stay too: neither bumps `version`, and both change the read.
@@ -262,16 +240,20 @@ export function registerNoteReadRoute(app: App, prefix: ApiPrefix, ctx: AppConte
       else if (hasTodos) representation = `todos-${todoFilter}`;
       else representation = view;
       if (fieldsParam) representation += `-f${repToken(fieldsParam.join(","))}`;
-      if (include === "none") representation += "-incnone";
-      // `include=blocks|all` changes the JSON body (blocks / folded_blocks) but used to share the
-      // default (content_md) validator, so a cached default read could answer 304 to it (B-04).
-      else if (include !== "content_md") representation += `-inc${include}`;
+      if (regularMode !== "status" && include !== "content_md") representation += `-inc${include}`;
       if (foldRequested) representation += `-fold${foldRaw.replace(/[^a-z0-9]/g, "")}`;
       if (fallback) representation += `-fb${fallback}`;
       if (maxBytes !== undefined) representation += `-mb${maxBytes}`;
       // Link and publication changes do not bump the memo version.
-      const share = q("with_share") === "1" ? await readShare(row) : undefined;
-      if (share) representation += `-ws-${repToken(JSON.stringify(share))}`;
+      const hasState = regularMode === "status" || regularMode === "meta";
+      const withShare = q("with_share") === "1";
+      const state = hasState || withShare ? await noteShareState(deps.storage, row) : undefined;
+      if (state) {
+        if (hasState && sinceVersion !== null) representation += `-${regularMode}${withShare ? "-withshare" : ""}`;
+        representation += `-ws-${repToken(JSON.stringify(state))}`;
+      }
+      // Only apply the opt-in suffix to representations without built-in state.
+      const share = withShare && (!hasState || sinceVersion !== null) ? state : undefined;
       const etag = pageEtag(row, representation, format);
       const baseHeaders: Record<string, string> = {
         ETag: etag,
@@ -284,15 +266,17 @@ export function registerNoteReadRoute(app: App, prefix: ApiPrefix, ctx: AppConte
       const send = (wire: string | null) => wire === null ? invalidLimit() : c.body(wire, 200, {
         ...baseHeaders, "Content-Type": format === "toon" ? "text/plain; charset=utf-8" : "application/json",
       });
-      const jsonRead = (body: Record<string, unknown>) => send(readJson(row, body, maxBytes, share));
+      const jsonRead = (body: Record<string, unknown>, mode?: "status" | "meta") =>
+        send(readJson(row, body, maxBytes, mode ? undefined : share, mode));
       const shareHeader = share
         ? `|shared=${share.shared === null ? "null" : Number(share.shared)}|share_state=${share.share_state}|blog=${share.visibility?.blog ?? "unknown"}`
         : "";
       // Reserve the ASCII suffix before fitting the body, including truncated outlines.
       const toonLimit = maxBytes === undefined ? undefined : maxBytes - shareHeader.length;
       const sendToon = (wire: string | null) => send(wire && shareHeader ? wire.replace(/$/m, shareHeader) : wire);
-      const toonText = (body: string) => sendToon(readToon(row, body, toonLimit, diffFallback));
-      const cell = (value: unknown) => String(value ?? "").replace(/[\r\n|]+/g, " ").trim();
+      const toonText = (body: string, mode?: "status" | "meta") => mode
+        ? send(readToon(row, body, maxBytes, diffFallback, mode))
+        : sendToon(readToon(row, body, toonLimit, diffFallback));
 
       if (sinceVersion !== null) {
         const result = await computeIncrementalRead(deps.storage, row, { sinceVersion, fallback });
@@ -444,22 +428,19 @@ export function registerNoteReadRoute(app: App, prefix: ApiPrefix, ctx: AppConte
         return jsonRead(project({ id: row.id, title: row.title, headings, version: row.version, ...canonicalFields, ...ignoredFields }));
       }
 
+      if (view === "status" && state) {
+        const status = buildNoteStatus(row, await actorSet(), state, tags, contentBytes, work);
+        if (format === "toon") return toonText(status.toon() + ignoredToon, view);
+        return jsonRead(project({ ...status.body, ...ignoredFields }), view);
+      }
+
       // #9 Meta-only read: every organise field + counts, no body.
-      if (view === "meta") {
-        const parsedTodos = parseTodos(row.content);
-        const counts = {
-          blocks: markdownToBlocks(row.content).length,
-          lines: row.content.split("\n").length,
-          headings: extractHeadingsL1(row.content).length,
-          chars: row.content.length,
-          bytes: contentBytes,
-          todos_open: parsedTodos.open,
-          todos_done: parsedTodos.done,
-        };
+      if (view === "meta" && state) {
+        const counts = metaCounts(row.content, contentBytes);
         const actorKind = classifyActor(row.last_actor, await actorSet());
         if (format === "toon") {
           return toonText(
-            `OK|mode=page|view=meta|id=${row.id}|version=${row.version}|title=${cell(row.title)}|status=${row.status}|folder=${cell(row.folder ?? "")}|pinned=${row.pinned ? 1 : 0}|tags=${cell(tags.join(","))}|locked=${row.locked ? 1 : 0}|updated_at=${row.updated_at}|bytes=${contentBytes}|blocks=${counts.blocks}|todos_open=${counts.todos_open}|todos_done=${counts.todos_done}|superseded_by=${supersededBy ?? ""}|work=${workToonCell(work)}${ignoredToon}`,
+            `OK|mode=page|view=meta|id=${row.id}|version=${row.version}|title=${cell(row.title)}|status=${row.status}|folder=${cell(row.folder ?? "")}|pinned=${row.pinned ? 1 : 0}|tags=${cell(tags.join(","))}|locked=${row.locked ? 1 : 0}|updated_at=${row.updated_at}|bytes=${contentBytes}|blocks=${counts.blocks}|todos_open=${counts.todos_open}|todos_done=${counts.todos_done}|superseded_by=${supersededBy ?? ""}|work=${workToonCell(work)}${shareToon(state)}${ignoredToon}`, view,
           );
         }
         const metaBody: Record<string, unknown> = {
@@ -480,6 +461,7 @@ export function registerNoteReadRoute(app: App, prefix: ApiPrefix, ctx: AppConte
           locked_at: row.locked_at ?? null,
           content_bytes: contentBytes,
           counts,
+          ...state,
           ...canonicalFields,
           ...(include === "none" ? {} : {
             insight_version: row.insight_version ?? null,
@@ -487,7 +469,7 @@ export function registerNoteReadRoute(app: App, prefix: ApiPrefix, ctx: AppConte
           }),
           ...ignoredFields,
         };
-        return jsonRead(project(metaBody));
+        return jsonRead(project(metaBody), view);
       }
 
       // #2/#6: the read view now carries the note's tag list, so an agent can see what it is
