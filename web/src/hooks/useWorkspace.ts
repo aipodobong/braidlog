@@ -52,6 +52,7 @@ import {
 } from "../lib/motion";
 import { actorKind } from "../lib/actor";
 import { RUNNING_BUILD_SHA, fetchServerBuildSha, decideUpdate, clearAutoReloadGuard } from "../lib/app-update";
+import { clearAllEditRecoveries, clearEditRecovery, recoveryForNote } from "../lib/edit-recovery";
 import { beginDraftGroup, endDraftGroup, getDraftText, setDraftText, type DraftWriteMode } from "../lib/draft-store";
 import { getDraftSelectionGlobal, getEditSelectionGlobal, setDraftSelectionGlobal, setEditSelectionGlobal } from "../lib/edit-selection-bridge";
 import { clearAvatarMap, loadAvatars } from "../lib/avatars";
@@ -1311,6 +1312,7 @@ export function useWorkspace() {
     } catch {
       // offline: the local token is still dropped below
     }
+    clearAllEditRecoveries();
     localStorage.removeItem("sn2.token");
     resetSessionSurfaces();
     setToken("");
@@ -2142,16 +2144,20 @@ export function useWorkspace() {
   // Editing straight from the list: open the note, then flip the editor on with its content
   // already in the draft (the detail arrives after the click, so this runs on the loaded note).
   const editAfterLoadRef = useRef<string | null>(null);
+  const beginEdit = (note: MemoDetail) => {
+    const recovery = recoveryForNote(myActorId ?? myName ?? "local", note);
+    setEditDraft(recovery?.rec.content ?? note.content_md, "reset");
+    setEditFolder(recovery?.rec.folder ?? note.folder ?? "");
+    setEditFolderBase(note.folder ?? "");
+    setEditorTab("write");
+    setEditError(null);
+    setEditConflict(recovery?.conflict ?? null);
+    setEditing(true);
+  };
   const openDetailForEdit = (id: string) => {
     editAfterLoadRef.current = id;
     if (detail?.id === id && !detailBodyPending) {
-      setEditDraft(detail.content_md, "reset");
-      setEditFolder(detail.folder ?? "");
-      setEditFolderBase(detail.folder ?? "");
-      setEditorTab("write");
-      setEditError(null);
-      setEditConflict(null);
-      setEditing(true);
+      beginEdit(detail);
       editAfterLoadRef.current = null;
       return;
     }
@@ -2251,13 +2257,7 @@ export function useWorkspace() {
     if (cached && editAfterLoadRef.current === id) {
       // "Edit" on a note whose body is already cached: the editor opens in the same frame.
       editAfterLoadRef.current = null;
-      setEditDraft(cached.content_md, "reset");
-      setEditFolder(cached.folder ?? "");
-      setEditFolderBase(cached.folder ?? "");
-      setEditorTab("write");
-      setEditError(null);
-      setEditConflict(null);
-      setEditing(true);
+      beginEdit(cached);
     }
 
     // The body and the discussion are asked for at the same time and painted in one commit, so a
@@ -2291,13 +2291,7 @@ export function useWorkspace() {
       setDetailPreview(null);
       if (editAfterLoadRef.current === id) {
         editAfterLoadRef.current = null;
-        setEditDraft(loaded.content_md, "reset");
-        setEditFolder(loaded.folder ?? "");
-        setEditFolderBase(loaded.folder ?? "");
-        setEditorTab("write");
-        setEditError(null);
-        setEditConflict(null);
-        setEditing(true);
+        beginEdit(loaded);
       }
     } else if (result.status === "unchanged") {
       setDetailError(null);
@@ -2308,13 +2302,7 @@ export function useWorkspace() {
         const shown = cached ?? cache.detailOf(id);
         editAfterLoadRef.current = null;
         if (shown) {
-          setEditDraft(shown.content_md, "reset");
-          setEditFolder(shown.folder ?? "");
-          setEditFolderBase(shown.folder ?? "");
-          setEditorTab("write");
-          setEditError(null);
-          setEditConflict(null);
-          setEditing(true);
+          beginEdit(shown);
         }
       }
     } else if (result.status === "notfound" || result.status === "trashed") {
@@ -2401,7 +2389,7 @@ export function useWorkspace() {
     if (editSavingRef.current) return;
     // Read once, at the press: the textarea is no longer React state at this level.
     const body = getDraftText("edit");
-    if (!detail || !body.trim() || demoMode) return;
+    if (!detail || editConflict || !body.trim() || demoMode) return;
     editSavingRef.current = true;
     setEditSaving(true);
     setEditError(null);
@@ -2440,6 +2428,7 @@ export function useWorkspace() {
           status: saved.status ?? prev.status,
           updated_at: saved.updated_at ?? new Date().toISOString(),
         };
+        clearEditRecovery(window.location.origin, myActorId ?? myName ?? "local", detail.id);
         cache.setDetail(detail.id, savedDetail);
         // The press feels instant: the read view paints the text that was just accepted (and the
         // version the server answered), so nothing waits for a re-read of the note it already has.
@@ -3929,7 +3918,7 @@ export function useWorkspace() {
     setTagFilter, scope, setScope, visibilityFilter, setVisibilityFilter, folders, folderPaths, foldersLoaded, folderFilter, setFolderFilter, collapsedFolders,
     actorFilter, setActorFilter, activityRows, activityLoading, activityError, lightbox, setLightbox, docPreview,
     setDocPreview, viewerTestRoute, openViewerTest, historyDiff, setHistoryDiff, inviteExpiry, setInviteExpiry, keepOriginal,
-    setKeepOriginal, composerFolder, setComposerFolder, composerTab, setComposerTab, editFolder, setEditFolder,
+    setKeepOriginal, composerFolder, setComposerFolder, composerTab, setComposerTab, editFolder, editFolderBase, setEditFolder,
     setEditFolderBase, editorTab, setEditorTab, uploading, readUploadPreviews, handleReadImageInput, selectedId, detail, detailLoading, detailError,
     submitting, demoMode, blobEnabled, drawerOpen, setDrawerOpen, dragX, setDragX, dragging, setDragging,
     noteWarnings, dismissWarnings,

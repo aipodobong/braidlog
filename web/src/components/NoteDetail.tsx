@@ -15,14 +15,15 @@ import type {
   RefObject,
   SetStateAction,
 } from "react";
-import { startTransition, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { startTransition, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { Archive, Check, ChevronDown, Code2, Copy, Folder, History, MoreHorizontal, Pencil, Pin, Share2, Sparkles, Trash2 } from "lucide-react";
 import { createTranslator } from "../i18n";
 import type { Locale } from "../i18n";
 import { actorKind, actorName } from "../lib/actor";
 import { Avatar } from "./Avatar";
 import { MarkdownWarnings } from "./MarkdownWarnings";
-import { setDraftText, useDraftText } from "../lib/draft-store";
+import { clearEditRecovery, recoveryForNote, saveEditRecovery } from "../lib/edit-recovery";
+import { getDraftText, setDraftText, useDraftText } from "../lib/draft-store";
 import { useEditorHistoryKeys } from "../lib/use-editor-history";
 import { formatStamp, localeTag } from "../lib/note-utils";
 import { markdownToHtml } from "../lib/html-sandbox-core";
@@ -86,6 +87,8 @@ export interface NoteDetailProps {
   t: ReturnType<typeof createTranslator>;
   locale: Locale;
   detail: MemoDetail;
+  identityId?: string;
+  editFolderBase?: string;
   demoMode: boolean;
   readOnly: boolean;
   blobEnabled: boolean;
@@ -208,6 +211,8 @@ export interface NoteDetailProps {
  * height. Keystrokes are batched into one animation frame so a long note never pays a layout per key.
  */
 function EditBody({
+  cleanDraft,
+  persistEdit,
   t,
   editRef,
   editorTab,
@@ -218,6 +223,8 @@ function EditBody({
   setLightbox,
   replaceImage,
 }: {
+  cleanDraft: string | null;
+  persistEdit: (draft: string) => boolean;
   t: ReturnType<typeof createTranslator>;
   editRef: RefObject<HTMLTextAreaElement>;
   editorTab: "write" | "preview";
@@ -229,6 +236,27 @@ function EditBody({
   replaceImage?: (file: File) => Promise<string | null>;
 }) {
   const [draft, setDraft] = useDraftText("edit");
+  useLayoutEffect(() => {
+    if (draft === cleanDraft) {
+      persistEdit(draft);
+      return;
+    }
+    const timer = window.setTimeout(() => persistEdit(draft), 500);
+    const flush = () => {
+      window.clearTimeout(timer);
+      persistEdit(getDraftText("edit"));
+    };
+    const onVisibility = () => {
+      if (document.visibilityState === "hidden") flush();
+    };
+    document.addEventListener("visibilitychange", onVisibility);
+    window.addEventListener("pagehide", flush);
+    return () => {
+      window.clearTimeout(timer);
+      document.removeEventListener("visibilitychange", onVisibility);
+      window.removeEventListener("pagehide", flush);
+    };
+  }, [draft, cleanDraft, persistEdit]);
   const historyKeys = useEditorHistoryKeys("edit", editRef);
   const frameRef = useRef<number | null>(null);
   // A note with standalone `![alt](url)` lines gets the block editor so each picture shows in
@@ -385,6 +413,8 @@ export function NoteDetail({
   t,
   locale,
   detail,
+  identityId = "local",
+  editFolderBase = detail.folder ?? "",
   demoMode,
   readOnly,
   blobEnabled,
@@ -526,6 +556,85 @@ export function NoteDetail({
   const bodyReady = bodyKey !== "" && (paintedBodyKey === bodyKey || paintBodyImmediately);
   // A read-only account (the demo, or a read token) sees the note and no write affordances.
   const writeLocked = demoMode || readOnly;
+  const [confirmCancel, setConfirmCancel] = useState(false);
+  const [recoveryRevision, refreshRecovery] = useState(0);
+  const recovery = useMemo(
+    () => editing || detailBodyPending || writeLocked ? null : recoveryForNote(identityId, detail),
+    [editing, detailBodyPending, writeLocked, identityId, detail, recoveryRevision],
+  );
+  const baseVersion = useRef(detail.version);
+  useLayoutEffect(() => {
+    setConfirmCancel(false);
+    // Capture once per edit session, even when a cached body is revalidated later.
+    if (editing) {
+      baseVersion.current = editConflict
+        ? recoveryForNote(identityId, detail)?.rec.baseVersion ?? detail.version
+        : detail.version;
+    }
+  }, [editing, detail.id, identityId]);
+
+  // A cached comparison may still receive a newer body from background revalidation.
+  useLayoutEffect(() => {
+    if (!editing || !editConflict) return;
+    const folderTheirs = detail.folder ?? "";
+    if (editConflict.latest !== detail.content_md || editConflict.folderTheirs !== folderTheirs) {
+      setEditConflict({ ...editConflict, latest: detail.content_md, folderTheirs });
+      setEditFolderBase(folderTheirs);
+    }
+  }, [editing, editConflict, detail.content_md, detail.folder, setEditConflict, setEditFolderBase]);
+
+  const clearRecovery = () => clearEditRecovery(window.location.origin, identityId, detail.id);
+  const persistEdit = useCallback((draft: string) => {
+    // A 409 puts the latest text in the textarea while the comparison holds our draft.
+    const content = editConflict?.draft ?? draft;
+    const folder = editConflict?.folderMine ?? editFolder;
+    const workspaceId = window.location.origin;
+    if (content === detail.content_md && folder === (detail.folder ?? "")) {
+      clearEditRecovery(workspaceId, identityId, detail.id);
+      return true;
+    }
+    return saveEditRecovery({
+      workspaceId, identityId, memoId: detail.id, baseVersion: baseVersion.current,
+      content, folder, updatedAt: Date.now(),
+    });
+  }, [detail.id, detail.content_md, detail.folder, identityId, editFolder, editConflict]);
+
+  const startEdit = () => {
+    const saved = recoveryForNote(identityId, detail);
+    setDraftText("edit", saved?.rec.content ?? detail.content_md, "reset");
+    setEditFolder(saved?.rec.folder ?? detail.folder ?? "");
+    setEditFolderBase(detail.folder ?? "");
+    setEditorTab("write");
+    setEditError(null);
+    setEditConflict(saved?.conflict ?? null);
+    setEditing(true);
+  };
+  const closeEdit = () => {
+    setConfirmCancel(false);
+    setEditing(false);
+    setEditError(null);
+    setEditConflict(null);
+  };
+  const cancelEdit = () => {
+    if (editConflict || getDraftText("edit") !== detail.content_md || editFolder.trim() !== editFolderBase.trim()) {
+      setConfirmCancel(true);
+      return;
+    }
+    clearRecovery();
+    closeEdit();
+  };
+  const saveEdit = () => {
+    setConfirmCancel(false);
+    if (editConflict) return;
+    if (baseVersion.current !== detail.version) {
+      setEditConflict({
+        draft: getDraftText("edit"), latest: detail.content_md,
+        folderMine: editFolder, folderTheirs: detail.folder ?? "",
+      });
+      return;
+    }
+    handleSaveEdit();
+  };
   // Ctrl+V / drag-and-drop straight on the note body: only with a write credential, storage on,
   // and while the real body is on screen and not being edited (the editor has its own handlers).
   const canDirectImage =
@@ -781,13 +890,8 @@ export function NoteDetail({
                           editAfterLoadRef.current = detail.id;
                           return;
                         }
-                        setDraftText("edit", detail.content_md, "reset");
-                        setEditFolder(detail.folder ?? "");
-                        setEditFolderBase(detail.folder ?? "");
-                        setEditorTab("write");
-                        setEditError(null);
-                        setEditConflict(null);
-                        setEditing((v) => !v);
+                        if (editing) cancelEdit();
+                        else startEdit();
                       }}
                       disabled={writeLocked}
                       aria-pressed={editing}
@@ -990,6 +1094,20 @@ export function NoteDetail({
                   </div>
                 )}
 
+                {recovery && (
+                  <div role="status" aria-live="polite"
+                    className="mb-3 flex flex-wrap items-center gap-2 rounded-xl border p-3 text-sm"
+                    style={{ backgroundColor: "var(--surface-2)", borderColor: "var(--border)" }}>
+                    <span className="grow">{t(recovery.conflict ? "editRecovery.conflictPrompt" : "editRecovery.restorePrompt")}</span>
+                    <button type="button" className="stitch-btn min-h-11 px-3" style={{ color: "var(--accent)" }} onClick={startEdit}>
+                      {t(recovery.conflict ? "editRecovery.compare" : "editRecovery.restore")}
+                    </button>
+                    <button type="button" className="stitch-btn min-h-11 px-3" onClick={() => {
+                      clearRecovery();
+                      refreshRecovery((v) => v + 1);
+                    }}>{t("editRecovery.discard")}</button>
+                  </div>
+                )}
                 {editing ? (
                   <div
                     className={
@@ -1067,6 +1185,7 @@ export function NoteDetail({
                             onClick={() => {
                               // Put the user's own words back into the editor; the latest version is
                               // already the base, so the next save is a normal edit on top of it.
+                              baseVersion.current = detail.version;
                               setDraftText("edit", editConflict.draft);
                               if (editConflict.folderMine.trim() !== editConflict.folderTheirs.trim()) {
                                 setEditFolder(editConflict.folderMine);
@@ -1084,6 +1203,7 @@ export function NoteDetail({
                             type="button"
                             onClick={() => {
                               // Replace means replace: the editor now holds the winning text.
+                              baseVersion.current = detail.version;
                               setDraftText("edit", editConflict.latest);
                               if (editConflict.folderMine.trim() !== editConflict.folderTheirs.trim()) {
                                 setEditFolder(editConflict.folderTheirs);
@@ -1153,6 +1273,8 @@ export function NoteDetail({
                       </label>
                     </div>
                     <EditBody
+                      cleanDraft={!editConflict && editFolder === (detail.folder ?? "") ? detail.content_md : null}
+                      persistEdit={persistEdit}
                       t={t}
                       editRef={editRef}
                       editorTab={editorTab}
@@ -1163,6 +1285,26 @@ export function NoteDetail({
                       setLightbox={setLightbox}
                       replaceImage={replaceImage}
                     />
+                    {confirmCancel && (
+                      <div role="group" aria-label={t("editRecovery.unsavedTitle")}
+                        className="flex flex-wrap items-center gap-2 rounded-xl border p-3 text-sm"
+                        style={{ backgroundColor: "var(--surface-2)", borderColor: "var(--border)" }}>
+                        <strong className="grow">{t("editRecovery.unsavedTitle")}</strong>
+                        <button type="button" className="stitch-btn min-h-11 px-3" style={{ color: "var(--accent)" }}
+                          disabled={editSaving || !!editConflict} onClick={saveEdit}>{t("editRecovery.save")}</button>
+                        <button type="button" className="stitch-btn min-h-11 px-3" onClick={() => {
+                          if (persistEdit(getDraftText("edit"))) closeEdit();
+                          else showToast(t("editRecovery.keepFailed"));
+                        }}>{t("editRecovery.keepDraft")}</button>
+                        <button type="button" className="stitch-btn min-h-11 px-3" onClick={() => {
+                          clearRecovery();
+                          setDraftText("edit", detail.content_md, "reset");
+                          setEditFolder(detail.folder ?? "");
+                          setEditFolderBase(detail.folder ?? "");
+                          closeEdit();
+                        }}>{t("editRecovery.discard")}</button>
+                      </div>
+                    )}
                     <div className="flex flex-nowrap items-center justify-between gap-2">
                       <div className="min-w-0 flex-1">
                         <MarkdownToolbar
@@ -1179,11 +1321,7 @@ export function NoteDetail({
                       <div className="flex shrink-0 items-center gap-1.5">
                         <button
                           type="button"
-                          onClick={() => {
-                            setEditing(false);
-                            setEditError(null);
-                            setEditConflict(null);
-                          }}
+                          onClick={cancelEdit}
                           className="stitch-btn min-h-11 px-3 text-xs"
                           style={{ backgroundColor: "var(--surface-2)" }}
                         >
@@ -1193,7 +1331,7 @@ export function NoteDetail({
                           t={t}
                           editSaving={editSaving}
                           hasConflict={editConflict !== null}
-                          onSave={handleSaveEdit}
+                          onSave={saveEdit}
                         />
                       </div>
                     </div>

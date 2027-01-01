@@ -150,7 +150,7 @@ export function App() {
     setTagFilter, scope, setScope, visibilityFilter, setVisibilityFilter, folders, folderPaths, foldersLoaded, folderFilter, setFolderFilter, collapsedFolders,
     actorFilter, setActorFilter, activityRows, activityLoading, activityError, lightbox, setLightbox, docPreview,
     setDocPreview, viewerTestRoute, openViewerTest, historyDiff, setHistoryDiff, inviteExpiry, setInviteExpiry, keepOriginal,
-    setKeepOriginal, composerFolder, setComposerFolder, composerTab, setComposerTab, editFolder, setEditFolder,
+    setKeepOriginal, composerFolder, setComposerFolder, composerTab, setComposerTab, editFolder, editFolderBase, setEditFolder,
     setEditFolderBase, editorTab, setEditorTab, uploading, readUploadPreviews, handleReadImageInput, selectedId, detail, detailLoading, detailError,
     submitting, demoMode, blobEnabled, drawerOpen, setDrawerOpen, dragX, setDragX, dragging, setDragging,
     noteWarnings, dismissWarnings,
@@ -937,6 +937,8 @@ export function App() {
                 setDeleteOpen={setDeleteOpen}
                 editing={editing}
                 setEditing={setEditing}
+                identityId={myActorId ?? myName ?? "local"}
+                editFolderBase={editFolderBase}
                 editFolder={editFolder}
                 setEditFolder={setEditFolder}
                 setEditFolderBase={setEditFolderBase}
