@@ -16,7 +16,7 @@ import type {
   SetStateAction,
 } from "react";
 import { startTransition, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import { Archive, Check, ChevronDown, Code2, Copy, Folder, History, MoreHorizontal, Pencil, Pin, Share2, Sparkles, Trash2 } from "lucide-react";
+import { Archive, Check, ChevronDown, Code2, Copy, Folder, History, Pencil, Pin, Share2, Sparkles, Trash2 } from "lucide-react";
 import { createTranslator } from "../i18n";
 import type { Locale } from "../i18n";
 import { actorKind, actorName } from "../lib/actor";
@@ -703,108 +703,6 @@ export function NoteDetail({
     event.preventDefault();
     readInputRef.current?.({ files, html, uriList });
   };
-  const [moreOpen, setMoreOpen] = useState(false);
-  const moreButtonRef = useRef<HTMLButtonElement>(null);
-  const sheetRef = useRef<HTMLDialogElement>(null);
-  useEffect(() => setMoreOpen(false), [detail.id]);
-  useLayoutEffect(() => {
-    const sheet = sheetRef.current;
-    if (!moreOpen || !sheet) return;
-    const trigger = moreButtonRef.current;
-    const desktop = window.matchMedia?.("(min-width: 40rem)");
-    const close = () => setMoreOpen(false);
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key !== "Escape") return;
-      event.preventDefault();
-      event.stopPropagation();
-      close();
-    };
-    sheet.showModal?.();
-    sheet.querySelector<HTMLButtonElement>("button:enabled")?.focus();
-    window.addEventListener("keydown", onKeyDown, true);
-    desktop?.addEventListener("change", close);
-    return () => {
-      window.removeEventListener("keydown", onKeyDown, true);
-      desktop?.removeEventListener("change", close);
-      sheet.close?.();
-      trigger?.focus();
-    };
-  }, [moreOpen]);
-
-  const sheetItemClass = "flex min-h-11 shrink-0 items-center gap-3 rounded-lg px-3 text-sm hover:bg-[var(--surface-2)] disabled:opacity-45";
-  const secondaryActions = (
-    <>
-      <button
-        type="button"
-        onClick={async () => {
-          const ok = await copyText(markdownToHtml(detail.content_md));
-          showToast(ok ? t("note.copyHtmlDone") : t("note.copyFailed"));
-        }}
-        disabled={detailBodyPending}
-        aria-label={t("note.copyHtml")}
-        title={t("note.copyHtml")}
-        className={moreOpen ? sheetItemClass : "stitch-btn max-sm:hidden! sm:order-3 h-11 w-11 shrink-0 justify-center border border-transparent p-0 transition-colors hover:bg-[var(--surface-2)] disabled:cursor-progress disabled:opacity-45"}
-        style={{ color: "var(--muted)" }}
-      >
-        <Code2 className="size-4" />
-        {moreOpen && t("note.copyHtml")}
-      </button>
-      <span aria-hidden="true" className="mx-0.5 hidden h-4 w-px shrink-0 bg-[var(--border)] sm:order-6 sm:block" />
-      <button
-        type="button"
-        onClick={() => void setMemoFlag("status")}
-        disabled={writeLocked}
-        aria-pressed={detail.status === "archived"}
-        aria-label={detail.status === "archived" ? t("note.unarchive") : t("note.archive")}
-        title={detail.status === "archived" ? t("note.unarchive") : t("note.archive")}
-        className={moreOpen ? sheetItemClass : "stitch-btn max-sm:hidden! sm:order-7 h-11 w-11 shrink-0 justify-center border border-transparent p-0 transition-colors hover:bg-[var(--surface-2)] disabled:cursor-not-allowed disabled:opacity-45 disabled:hover:bg-transparent"}
-        style={
-          detail.status === "archived"
-            ? { backgroundColor: "var(--accent-soft)", color: "var(--accent-soft-text)", borderColor: "var(--accent)" }
-            : { color: "var(--muted)" }
-        }
-      >
-        <Archive className="size-4" fill={detail.status === "archived" ? "currentColor" : "none"} />
-        {moreOpen && (detail.status === "archived" ? t("note.unarchive") : t("note.archive"))}
-      </button>
-      <button
-        type="button"
-        onClick={() => void openHistory()}
-        aria-label={t("history.title")}
-        title={t("history.title")}
-        className={moreOpen ? sheetItemClass : "stitch-btn max-sm:hidden! sm:order-8 h-11 w-11 shrink-0 justify-center border border-transparent p-0 transition-colors hover:bg-[var(--surface-2)]"}
-        style={{ color: "var(--muted)" }}
-      >
-        <History className="size-4" />
-        {moreOpen && t("history.title")}
-      </button>
-      <button
-        type="button"
-        onClick={handleInsight}
-        disabled={writeLocked || insightLoading || detailBodyPending}
-        aria-label={t("note.insightRun")}
-        title={demoMode ? t("note.insightDemoNote") : t("note.insightRun")}
-        className={moreOpen ? sheetItemClass : "stitch-btn max-sm:hidden! sm:order-9 h-11 w-11 shrink-0 justify-center border border-transparent p-0 transition-colors hover:bg-[var(--accent-soft)] disabled:opacity-50 disabled:hover:bg-transparent"}
-        style={{ color: "var(--accent-soft-text)" }}
-      >
-        <Sparkles className="size-4" />
-        {moreOpen && t("note.insightRun")}
-      </button>
-      <span aria-hidden="true" className="mx-0.5 hidden h-4 w-px shrink-0 bg-[var(--border)] sm:order-10 sm:block" />
-      <button
-        type="button"
-        onClick={() => setDeleteOpen(true)}
-        disabled={writeLocked}
-        aria-label={t("note.delete")}
-        title={writeLocked ? t("note.deleteDemoNote") : t("note.delete")}
-        className={moreOpen ? `${sheetItemClass} text-[var(--error-text)]` : "stitch-btn max-sm:hidden! sm:order-11 ml-2 h-11 w-11 shrink-0 justify-center border border-transparent p-0 text-[var(--error-text)] transition-colors hover:bg-[var(--surface-2)] disabled:cursor-not-allowed disabled:text-[var(--muted)] disabled:opacity-45 disabled:hover:bg-transparent"}
-      >
-        <Trash2 className="size-4" />
-        {moreOpen && t("note.delete")}
-      </button>
-    </>
-  );
-
   return (
             <div className="mx-auto flex max-w-5xl gap-0" ref={detailPaneRef} data-sn2="detail-pane"
               onDragEnter={onPaneDragEnter}
@@ -835,7 +733,7 @@ export function NoteDetail({
                   </div>
                 )}
                 <div
-                  className="mb-4 flex flex-col gap-2 border-b pb-3 sm:flex-row sm:items-center sm:justify-between"
+                  className="mb-4 flex flex-col gap-2 border-b pb-3 sm:flex-row sm:flex-wrap sm:items-center sm:justify-between"
                   style={{ borderColor: "var(--border)" }}
                 >
                   <div className="flex min-w-0 flex-wrap items-center gap-1.5 text-xs" style={{ color: "var(--muted)" }}>
@@ -880,7 +778,55 @@ export function NoteDetail({
                       </span>
                     ) : null}
                   </div>
-                  <div className="flex min-w-0 items-center justify-between gap-1 pb-0.5 sm:flex-wrap sm:justify-start">
+                  <div className="flex min-w-0 items-center justify-between pb-0.5 sm:gap-1 sm:justify-start">
+                    <button
+                      type="button"
+                      data-toolbar-primary="pin"
+                      onClick={() => void setMemoFlag("pinned")}
+                      disabled={writeLocked}
+                      aria-pressed={detail.pinned}
+                      aria-label={detail.pinned ? t("note.unpin") : t("note.pin")}
+                      title={detail.pinned ? t("note.unpin") : t("note.pin")}
+                      className="stitch-btn h-9 w-9 sm:h-11 sm:w-11 justify-center border border-transparent p-0 transition-colors hover:bg-[var(--surface-2)] disabled:cursor-not-allowed disabled:opacity-45 disabled:hover:bg-transparent"
+                      style={
+                        detail.pinned
+                          ? { backgroundColor: "var(--accent-soft)", color: "var(--accent-soft-text)", borderColor: "var(--accent)" }
+                          : { color: "var(--muted)" }
+                      }
+                    >
+                      {detail.pinned ? <Pin className="size-4" fill="currentColor" /> : <Pin className="size-4" />}
+                    </button>
+                    <button
+                      type="button"
+                      data-toolbar-primary="copy"
+                      onClick={async () => {
+                        const ok = await copyText(detail.content_md);
+                        setCopied(ok);
+                        if (!ok) showToast(t("note.copyFailed"));
+                        else window.setTimeout(() => setCopied(false), 1500);
+                      }}
+                      disabled={detailBodyPending}
+                      aria-label={copied ? t("note.copied") : t("note.copy")}
+                      title={copied ? t("note.copied") : t("note.copy")}
+                      className="stitch-btn h-9 w-9 sm:h-11 sm:w-11 justify-center border border-transparent p-0 transition-colors hover:bg-[var(--surface-2)] disabled:cursor-progress disabled:opacity-45"
+                      style={{ color: "var(--muted)" }}
+                    >
+                      {copied ? <Check className="size-4 text-[var(--success-text)]" /> : <Copy className="size-4" />}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={async () => {
+                        const ok = await copyText(markdownToHtml(detail.content_md));
+                        showToast(ok ? t("note.copyHtmlDone") : t("note.copyFailed"));
+                      }}
+                      disabled={detailBodyPending}
+                      aria-label={t("note.copyHtml")}
+                      title={t("note.copyHtml")}
+                      className="stitch-btn h-9 w-9 sm:h-11 sm:w-11 justify-center border border-transparent p-0 transition-colors hover:bg-[var(--surface-2)] disabled:cursor-progress disabled:opacity-45"
+                      style={{ color: "var(--muted)" }}
+                    >
+                      <Code2 className="size-4" />
+                    </button>
                     <button
                       type="button"
                       data-toolbar-primary="edit"
@@ -897,27 +843,10 @@ export function NoteDetail({
                       aria-pressed={editing}
                       aria-label={t("note.edit")}
                       title={writeLocked ? t("note.editDemoNote") : t("note.edit")}
-                      className="stitch-btn h-11 w-11 sm:order-4 shrink-0 justify-center border border-transparent p-0 transition-colors hover:bg-[var(--surface-2)] disabled:cursor-not-allowed disabled:opacity-45 disabled:hover:bg-transparent"
+                      className="stitch-btn h-9 w-9 sm:h-11 sm:w-11 justify-center border border-transparent p-0 transition-colors hover:bg-[var(--surface-2)] disabled:cursor-not-allowed disabled:opacity-45 disabled:hover:bg-transparent"
                       style={editing ? { backgroundColor: "var(--accent-soft)", color: "var(--accent-soft-text)" } : { color: "var(--muted)" }}
                     >
                       <Pencil className="size-4" />
-                    </button>
-                    <button
-                      type="button"
-                      data-toolbar-primary="copy"
-                      onClick={async () => {
-                        const ok = await copyText(detail.content_md);
-                        setCopied(ok);
-                        if (!ok) showToast(t("note.copyFailed"));
-                        else window.setTimeout(() => setCopied(false), 1500);
-                      }}
-                      disabled={detailBodyPending}
-                      aria-label={copied ? t("note.copied") : t("note.copy")}
-                      title={copied ? t("note.copied") : t("note.copy")}
-                      className="stitch-btn h-11 w-11 sm:order-2 shrink-0 justify-center border border-transparent p-0 transition-colors hover:bg-[var(--surface-2)] disabled:cursor-progress disabled:opacity-45"
-                      style={{ color: "var(--muted)" }}
-                    >
-                      {copied ? <Check className="size-4 text-[var(--success-text)]" /> : <Copy className="size-4" />}
                     </button>
                     <button
                       type="button"
@@ -927,59 +856,60 @@ export function NoteDetail({
                       aria-label={t(detailShareState === "public" ? "share.toolbarOn" : detailShareState === "unknown" ? "share.toolbarUnknown" : "share.button")}
                       title={t(detailShareState === "public" ? "share.toolbarOnTitle" : detailShareState === "unknown" ? "share.toolbarUnknownTitle" : "share.button")}
                       data-share-state={detailShareState}
-                      className="stitch-btn h-11 w-11 sm:order-5 shrink-0 justify-center border border-transparent p-0 transition-colors hover:bg-[var(--surface-2)]"
+                      className="stitch-btn h-9 w-9 sm:h-11 sm:w-11 justify-center border border-transparent p-0 transition-colors hover:bg-[var(--surface-2)]"
                       style={{ color: detailShareState === "public" ? "var(--success-text)" : "var(--muted)" }}
                     >
                       <Share2 className="size-4" />
                     </button>
+                    <span aria-hidden="true" className="mx-0.5 hidden h-4 w-px shrink-0 bg-[var(--border)] sm:block" />
                     <button
                       type="button"
-                      data-toolbar-primary="pin"
-                      onClick={() => void setMemoFlag("pinned")}
+                      onClick={() => void setMemoFlag("status")}
                       disabled={writeLocked}
-                      aria-pressed={detail.pinned}
-                      aria-label={detail.pinned ? t("note.unpin") : t("note.pin")}
-                      title={detail.pinned ? t("note.unpin") : t("note.pin")}
-                      className="stitch-btn h-11 w-11 sm:order-1 shrink-0 justify-center border border-transparent p-0 transition-colors hover:bg-[var(--surface-2)] disabled:cursor-not-allowed disabled:opacity-45 disabled:hover:bg-transparent"
+                      aria-pressed={detail.status === "archived"}
+                      aria-label={detail.status === "archived" ? t("note.unarchive") : t("note.archive")}
+                      title={detail.status === "archived" ? t("note.unarchive") : t("note.archive")}
+                      className="stitch-btn h-9 w-9 sm:h-11 sm:w-11 justify-center border border-transparent p-0 transition-colors hover:bg-[var(--surface-2)] disabled:cursor-not-allowed disabled:opacity-45 disabled:hover:bg-transparent"
                       style={
-                        detail.pinned
+                        detail.status === "archived"
                           ? { backgroundColor: "var(--accent-soft)", color: "var(--accent-soft-text)", borderColor: "var(--accent)" }
                           : { color: "var(--muted)" }
                       }
                     >
-                      {detail.pinned ? <Pin className="size-4" fill="currentColor" /> : <Pin className="size-4" />}
+                      <Archive className="size-4" fill={detail.status === "archived" ? "currentColor" : "none"} />
                     </button>
                     <button
-                      ref={moreButtonRef}
                       type="button"
-                      className="stitch-btn h-11 w-11 shrink-0 border border-transparent p-0 text-[var(--muted)] hover:bg-[var(--surface-2)] sm:hidden!"
-                      aria-label={t("note.more")}
-                      title={t("note.more")}
-                      aria-haspopup="dialog"
-                      aria-expanded={moreOpen}
-                      onClick={() => setMoreOpen(true)}
+                      onClick={() => void openHistory()}
+                      aria-label={t("history.title")}
+                      title={t("history.title")}
+                      className="stitch-btn h-9 w-9 sm:h-11 sm:w-11 justify-center border border-transparent p-0 transition-colors hover:bg-[var(--surface-2)]"
+                      style={{ color: "var(--muted)" }}
                     >
-                      <MoreHorizontal className="size-5" />
+                      <History className="size-4" />
                     </button>
-                    {moreOpen ? (
-                      <dialog
-                        ref={sheetRef}
-                        role="dialog"
-                        aria-modal="true"
-                        aria-label={t("note.moreSheet")}
-                        className="fixed inset-0 m-0 h-dvh max-h-none w-full max-w-none bg-black/40 p-0 text-[var(--fg)] backdrop:bg-transparent"
-                        onCancel={() => setMoreOpen(false)}
-                        onClick={(event) => {
-                          if (event.target === event.currentTarget || (event.target as Element).closest("button")) {
-                            setMoreOpen(false);
-                          }
-                        }}
-                      >
-                        <div className="absolute inset-x-0 bottom-0 flex max-h-full flex-col overflow-y-auto rounded-t-2xl bg-[var(--surface)] p-3 pb-[max(0.75rem,env(safe-area-inset-bottom))]">
-                          {secondaryActions}
-                        </div>
-                      </dialog>
-                    ) : secondaryActions}
+                    <button
+                      type="button"
+                      onClick={handleInsight}
+                      disabled={writeLocked || insightLoading || detailBodyPending}
+                      aria-label={t("note.insightRun")}
+                      title={demoMode ? t("note.insightDemoNote") : t("note.insightRun")}
+                      className="stitch-btn h-9 w-9 sm:h-11 sm:w-11 justify-center border border-transparent p-0 transition-colors hover:bg-[var(--accent-soft)] disabled:opacity-50 disabled:hover:bg-transparent"
+                      style={{ color: "var(--accent-soft-text)" }}
+                    >
+                      <Sparkles className="size-4" />
+                    </button>
+                    <span aria-hidden="true" className="mx-0.5 hidden h-4 w-px shrink-0 bg-[var(--border)] sm:block" />
+                    <button
+                      type="button"
+                      onClick={() => setDeleteOpen(true)}
+                      disabled={writeLocked}
+                      aria-label={t("note.delete")}
+                      title={writeLocked ? t("note.deleteDemoNote") : t("note.delete")}
+                      className="stitch-btn h-9 w-9 sm:h-11 sm:w-11 justify-center border border-transparent p-0 text-[var(--error-text)] transition-colors hover:bg-[var(--surface-2)] disabled:cursor-not-allowed disabled:text-[var(--muted)] disabled:opacity-45 disabled:hover:bg-transparent"
+                    >
+                      <Trash2 className="size-4" />
+                    </button>
                   </div>
                 </div>
 
@@ -1096,16 +1026,18 @@ export function NoteDetail({
 
                 {recovery && (
                   <div role="status" aria-live="polite"
-                    className="mb-3 flex flex-wrap items-center gap-2 rounded-xl border p-3 text-sm"
+                    className="mb-3 flex flex-col gap-2 rounded-xl border p-3"
                     style={{ backgroundColor: "var(--surface-2)", borderColor: "var(--border)" }}>
-                    <span className="grow">{t(recovery.conflict ? "editRecovery.conflictPrompt" : "editRecovery.restorePrompt")}</span>
-                    <button type="button" className="stitch-btn min-h-11 px-3" style={{ color: "var(--accent)" }} onClick={startEdit}>
-                      {t(recovery.conflict ? "editRecovery.compare" : "editRecovery.restore")}
-                    </button>
-                    <button type="button" className="stitch-btn min-h-11 px-3" onClick={() => {
-                      clearRecovery();
-                      refreshRecovery((v) => v + 1);
-                    }}>{t("editRecovery.discard")}</button>
+                    <p className="text-[13px] leading-snug">{t(recovery.conflict ? "editRecovery.conflictPrompt" : "editRecovery.restorePrompt")}</p>
+                    <div className="flex flex-wrap items-center justify-end gap-2">
+                      <button type="button" className="stitch-btn relative h-9 border px-3 text-xs after:absolute after:inset-x-0 after:-inset-y-1 border-[var(--border)] text-[var(--text)]" onClick={() => {
+                        clearRecovery();
+                        refreshRecovery((v) => v + 1);
+                      }}>{t("editRecovery.discard")}</button>
+                      <button type="button" className="stitch-btn relative h-9 border px-3 text-xs after:absolute after:inset-x-0 after:-inset-y-1 border-transparent text-[var(--accent)]" onClick={startEdit}>
+                        {t(recovery.conflict ? "editRecovery.compare" : "editRecovery.restore")}
+                      </button>
+                    </div>
                   </div>
                 )}
                 {editing ? (

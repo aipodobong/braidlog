@@ -9,7 +9,7 @@
 
 import { lazy, Suspense, useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { ArrowLeft, Home, LayoutGrid, Menu, Palette, Search } from "lucide-react";
-import { roleLabel } from "./lib/note-utils";
+import { roleLabel, stripImageMarks } from "./lib/note-utils";
 import {
   loadedNoteDetail,
   preloadNoteDetail,
@@ -110,6 +110,20 @@ function GraphSkeleton({ label }: { label: string }) {
       />
       <span className="sr-only">{label}</span>
     </div>
+  );
+}
+
+export function DetailTitle({ title, photoMemo }: { title: string; photoMemo: string }) {
+  const displayTitle = stripImageMarks(title) || photoMemo;
+  useEffect(() => {
+    document.title = displayTitle;
+    return () => {
+      document.title = "Braidlog — Shared Living Memory for Humans & AI Agents";
+    };
+  }, [displayTitle]);
+
+  return (
+    <span data-detail-title="" className="min-w-0 truncate py-1 text-[14px] font-semibold leading-[1.45]">{displayTitle}</span>
   );
 }
 
@@ -640,7 +654,7 @@ export function App() {
                 >
                   <Home className="size-[18px]" />
                 </button>
-                <span className="min-w-0 truncate py-1 text-[14px] font-semibold leading-[1.45]">{detail.title}</span>
+                <DetailTitle title={detail.title} photoMemo={t("note.photoMemo")} />
               </>
             ) : (
               <>

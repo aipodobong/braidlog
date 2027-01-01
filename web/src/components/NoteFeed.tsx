@@ -772,7 +772,7 @@ export function NoteFeed({
               )}
 
               {scope === "shared" && (
-                <div className="flex flex-wrap gap-1.5" role="group" aria-label={t("nav.shared")}>
+                <div className="flex items-center gap-1 border-b border-[var(--border)]" role="group" aria-label={t("nav.shared")}>
                   {(["public", "link", "blog", "scheduled"] as const).map((value) => {
                     const active = value === visibilityFilter;
                     return (
@@ -781,14 +781,12 @@ export function NoteFeed({
                         type="button"
                         aria-pressed={active}
                         onClick={() => setVisibilityFilter(value)}
-                        className="min-h-[44px] min-w-[44px] rounded-full border px-3 text-sm font-medium"
-                        style={{
-                          borderColor: active ? "var(--accent)" : "var(--border)",
-                          backgroundColor: active ? "var(--accent-soft)" : "var(--surface)",
-                          color: active ? "var(--accent-soft-text)" : "var(--text)",
-                        }}
+                        className={`relative inline-flex h-8 min-w-0 items-center px-2.5 text-[12.5px] after:absolute after:inset-x-0 after:-inset-y-1.5 ${
+                          active ? "font-semibold text-[var(--text)]" : "text-[var(--muted)]"
+                        }`}
                       >
-                        {t(`visibility.${value}`)}
+                        <span className="truncate">{t(`visibility.${value}`)}</span>
+                        {active && <span aria-hidden="true" className="absolute inset-x-1 -bottom-px h-0.5 rounded-full bg-[var(--accent)]" />}
                       </button>
                     );
                   })}
