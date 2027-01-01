@@ -107,11 +107,11 @@ export function NoteComposer({
             : "stitch-card mx-3 p-3.5 sm:mx-0"
         }
       >
-        <div className="mb-2 flex items-center justify-between gap-2">
+        <div className="mb-2 flex min-w-0 items-center justify-between gap-1.5">
           <div
             role="group"
             aria-label={t("editor.mode")}
-            className="flex h-9 shrink-0 items-center gap-0.5 rounded-lg p-0.5"
+            className="flex shrink-0 items-center gap-0.5 rounded-lg p-0.5"
             style={{ backgroundColor: "var(--surface-2)" }}
           >
             {(["write", "preview"] as const).map((tab) => (
@@ -122,7 +122,7 @@ export function NoteComposer({
                 onClick={() => setComposerTab(tab)}
                 // A filled pill, not `stitch-accent-soft`: that class brings its own
                 // border, which drew a box inside a box on the segmented control.
-                className="h-8 rounded-md px-3 text-[12px] font-medium transition-colors"
+                className="min-h-11 rounded-md px-2 text-[12px] sm:px-3 font-medium transition-colors"
                 style={
                   composerTab === tab
                     ? { backgroundColor: "var(--surface)", color: "var(--accent-soft-text)", boxShadow: "0 1px 2px rgba(0,0,0,0.18)" }
@@ -140,7 +140,7 @@ export function NoteComposer({
             aria-label={t("note.folderPlaceholder")}
             list={folderPaths.length > 0 ? "sn2-folder-suggestions" : undefined}
             autoComplete="off"
-            className="h-9 min-w-0 flex-1 rounded-lg border px-2.5 text-[12px] outline-none focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)] focus-visible:ring-offset-2 focus-visible:ring-offset-[var(--bg)]"
+            className="h-11 min-w-0 flex-1 rounded-lg border px-2.5 text-[12px] outline-none focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)] focus-visible:ring-offset-2 focus-visible:ring-offset-[var(--bg)]"
             style={{ borderColor: "var(--border)", backgroundColor: "var(--bg)" }}
           />
           {folderPaths.length > 0 && (
@@ -294,7 +294,7 @@ export function NoteComposer({
             onClick={handleCreate}
             aria-label={t("composer.submit")}
             title={t("composer.submit")}
-            className="ml-0.5 grid h-9 w-9 shrink-0 cursor-pointer place-items-center rounded-full text-white transition-opacity hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-40"
+            className="ml-0.5 grid h-11 w-11 shrink-0 cursor-pointer place-items-center rounded-full text-white transition-opacity hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-40"
             style={{ backgroundColor: "var(--accent)" }}
           >
             {uploading ? (
