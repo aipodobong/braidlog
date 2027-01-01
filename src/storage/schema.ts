@@ -234,9 +234,10 @@ export const COMMENT_COLUMNS: Array<{ table: string; column: string; ddl: string
 /**
  * Columns added on notes after 0012: `memos.superseded_by` (migration `0016`, canonical pointer)
  * and the per-note agent work marker (migration `0017`: work_state / work_actor / work_until /
- * work_at / work_note). All NULL on an existing row.
+ * work_at / work_note), and the last write ID (0020). All NULL on an existing row.
  */
 export const NOTE_COLUMNS: Array<{ table: string; column: string; ddl: string }> = [
+  { table: "memos", column: "mutation_id", ddl: "ALTER TABLE memos ADD COLUMN mutation_id TEXT NULL" },
   { table: "memos", column: "superseded_by", ddl: "ALTER TABLE memos ADD COLUMN superseded_by TEXT NULL" },
   { table: "memos", column: "work_state", ddl: "ALTER TABLE memos ADD COLUMN work_state TEXT NULL" },
   { table: "memos", column: "work_actor", ddl: "ALTER TABLE memos ADD COLUMN work_actor TEXT NULL" },

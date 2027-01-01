@@ -9,6 +9,7 @@ import { noteWebUrl } from "../http/note-url.js";
 import { parseExplicitTags, parseMemoMeta } from "../notes/meta.js";
 import { checkNoteWrite } from "../notes/guardrails.js";
 import { createWriteTimer, logWriteTiming, nowMs } from "../notes/after-write.js";
+import { validMutationId } from "../notes/write.js";
 import { commitNoteContent, parseEditReason, raceConflictResponse, versionConflictResponse } from "../notes/commit.js";
 import { applyDocumentEdge } from "../../lib/note-section.js";
 import { toggleTodoInContent } from "../../lib/note-todos.js";
@@ -116,6 +117,7 @@ export function registerNoteEditRoutes(app: App, prefix: ApiPrefix, ctx: AppCont
       expected_version?: unknown;
       heading?: unknown;
       position?: unknown;
+      mutation_id?: unknown;
       edit_reason?: unknown;
       folder?: unknown;
       pinned?: unknown;
@@ -140,7 +142,7 @@ export function registerNoteEditRoutes(app: App, prefix: ApiPrefix, ctx: AppCont
           {
             missing,
             received_fields: receivedFields(body),
-            allowed_fields: ["content_md", "expected_version", "heading", "position", "occurrence", "create_if_missing", "level", "edit_reason", "folder", "pinned", "status", "tags"],
+            allowed_fields: ["content_md", "expected_version", "heading", "position", "occurrence", "create_if_missing", "level", "edit_reason", "folder", "pinned", "status", "tags", "mutation_id"],
           },
         );
       }
@@ -151,6 +153,7 @@ export function registerNoteEditRoutes(app: App, prefix: ApiPrefix, ctx: AppCont
     }
     const meta = parseMemoMeta(body);
     if (!meta.ok) return c.text(errText(meta.code, 400).body, 400);
+    if (!validMutationId(body.mutation_id)) return c.text(errText("invalid_mutation_id", 400).body, 400);
     const reason = parseEditReason(body.edit_reason);
     if (!reason.ok) return c.text(errText("invalid_edit_reason", 400).body, 400);
     const guarded = checkNoteWrite(auth, row, { targetFolder: meta.folder ?? null });
@@ -192,6 +195,7 @@ export function registerNoteEditRoutes(app: App, prefix: ApiPrefix, ctx: AppCont
       row,
       auth,
       nextContent: composed.content,
+      mutationId: body.mutation_id,
       expectedVersion: Number(body.expected_version),
       reason: direction,
       route: `${direction}.page`,
@@ -214,6 +218,7 @@ export function registerNoteEditRoutes(app: App, prefix: ApiPrefix, ctx: AppCont
       ok: true,
       id,
       version: committed.version,
+      mutation_id: committed.mutation_id,
       title: committed.title,
       folder: committed.folder,
       pinned: committed.pinned,
@@ -248,13 +253,13 @@ export function registerNoteEditRoutes(app: App, prefix: ApiPrefix, ctx: AppCont
     if (!row) return c.text(errText("page_not_found", 404).body, 404);
     const read = await readJsonBody(c, MAX_INGEST_BYTES);
     if (read.tooLarge) return c.text("ERR|payload_too_large", 413);
-    const body = read.value as { expected_version?: unknown; index?: unknown; edit_reason?: unknown } | null;
+    const body = read.value as { expected_version?: unknown; index?: unknown; mutation_id?: unknown; edit_reason?: unknown } | null;
     if (!body || typeof body.expected_version !== "number") {
       if (hintsWanted(c)) {
         return errWithHint(c, "invalid_patch_payload", 400, "POST /pages/:id/todos/:block/toggle requires { expected_version: <number>, index?: <0-based checkbox index in the block> }.", {
           missing: "expected_version",
           received_fields: receivedFields(body),
-          allowed_fields: ["expected_version", "index", "edit_reason"],
+          allowed_fields: ["expected_version", "index", "edit_reason", "mutation_id"],
         });
       }
       return c.text(errText("invalid_patch_payload", 400).body, 400);
@@ -262,6 +267,7 @@ export function registerNoteEditRoutes(app: App, prefix: ApiPrefix, ctx: AppCont
     if (body.index !== undefined && (typeof body.index !== "number" || !Number.isInteger(body.index) || body.index < 0)) {
       return c.text(errText("invalid_patch_payload", 400).body, 400);
     }
+    if (!validMutationId(body.mutation_id)) return c.text(errText("invalid_mutation_id", 400).body, 400);
     const reason = parseEditReason(body.edit_reason);
     if (!reason.ok) return c.text(errText("invalid_edit_reason", 400).body, 400);
     const guarded = checkNoteWrite(auth, row);
@@ -293,6 +299,7 @@ export function registerNoteEditRoutes(app: App, prefix: ApiPrefix, ctx: AppCont
       row,
       auth,
       nextContent: out.content,
+      mutationId: body.mutation_id,
       expectedVersion: Number(body.expected_version),
       reason: "patch",
       route: "toggle.todo",
@@ -311,6 +318,7 @@ export function registerNoteEditRoutes(app: App, prefix: ApiPrefix, ctx: AppCont
       ok: true,
       id,
       version: committed.version,
+      mutation_id: committed.mutation_id,
       title: committed.title,
       url: noteWebUrl(id),
       block_id: out.todo.block_id,

@@ -153,6 +153,7 @@ export interface CommitNoteInput {
   via: string;
   editReason: string | null;
   timer: WriteTimer;
+  mutationId?: string;
   meta?: CommitMeta;
   /** Explicit tag list when the caller sent one; otherwise tags follow the body. */
   explicitTags?: string[];
@@ -169,6 +170,7 @@ export type CommitNoteResult =
       pinned: boolean;
       status: string;
       tags: string[];
+      mutation_id: string;
       updated_at: string;
     }
   | { ok: false; code: "empty_content" | "too_many_tags" | "tag_too_long" | "conflict" };
@@ -196,10 +198,12 @@ export async function commitNoteContent(input: CommitNoteInput): Promise<CommitN
   const nextPinned = input.meta?.pinned === undefined ? Number(row.pinned ?? 0) : input.meta.pinned ? 1 : 0;
   const nextStatus = input.meta?.status ?? (row.status === "archived" ? "archived" : "normal");
 
+  const mutationId = input.mutationId ?? crypto.randomUUID();
+  const snapshotId = crypto.randomUUID();
   const res = await timer.step("batch", () =>
     deps.storage.batch([
       {
-        sql: `UPDATE memos SET content = ?, title = ?, summary_l0 = ?, headings_json = ?, tags_json = ?, version = ?, last_actor = ?, updated_at = ?, ingest_hash = CASE WHEN EXISTS (SELECT 1 FROM memos WHERE ingest_hash = ? AND id != ?) THEN NULL ELSE ? END, folder = ?, pinned = ?, status = ?
+        sql: `UPDATE memos SET content = ?, title = ?, summary_l0 = ?, headings_json = ?, tags_json = ?, version = ?, last_actor = ?, updated_at = ?, ingest_hash = CASE WHEN EXISTS (SELECT 1 FROM memos WHERE ingest_hash = ? AND id != ?) THEN NULL ELSE ? END, folder = ?, pinned = ?, status = ?, mutation_id = ?
               WHERE id = ? AND version = ? AND status != 'trashed'`,
         params: [
           nextContent,
@@ -216,6 +220,7 @@ export async function commitNoteContent(input: CommitNoteInput): Promise<CommitN
           nextFolder,
           nextPinned,
           nextStatus,
+          mutationId,
           id,
           row.version,
         ],
@@ -223,10 +228,10 @@ export async function commitNoteContent(input: CommitNoteInput): Promise<CommitN
       {
         sql: `INSERT INTO memo_snapshots (id, memo_id, version, content, reason, actor, created_at, edit_reason)
               SELECT ?, ?, ?, ?, ?, ?, ?, ?
-              WHERE EXISTS (SELECT 1 FROM memos WHERE id = ? AND version = ? AND content = ? AND status != 'trashed')
+              WHERE EXISTS (SELECT 1 FROM memos WHERE id = ? AND version = ? AND content = ? AND mutation_id = ? AND status != 'trashed')
                 AND NOT EXISTS (SELECT 1 FROM memo_snapshots WHERE memo_id = ? AND version = ?)`,
         params: [
-          crypto.randomUUID(),
+          snapshotId,
           id,
           row.version,
           row.content,
@@ -237,13 +242,14 @@ export async function commitNoteContent(input: CommitNoteInput): Promise<CommitN
           id,
           nextVersion,
           nextContent,
+          mutationId,
           id,
           row.version,
         ],
       },
     ]),
   );
-  if (batchChanges(res[0]) !== 1 && !(await ctx.memoWriteApplied(id, nextVersion, nextContent))) {
+  if (batchChanges(res[0]) !== 1 && !(await ctx.memoWriteApplied(id, nextVersion, nextContent, mutationId, snapshotId))) {
     return { ok: false, code: "conflict" };
   }
   await scheduleWriteTail(c, route, id, timer, [
@@ -271,6 +277,7 @@ export async function commitNoteContent(input: CommitNoteInput): Promise<CommitN
     pinned: Boolean(nextPinned),
     status: nextStatus,
     tags: nextTags,
+    mutation_id: mutationId,
     updated_at: now,
   };
 }

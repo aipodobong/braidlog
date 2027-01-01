@@ -42,7 +42,7 @@ export function registerDiscoveryRoutes(app: App): void {
       "- Trash: GET /api/v1/trash?limit=20&cursor=off|<n>&fields=id,title (paged: default 20, clamp 1..200) · restore POST /api/v1/pages/<id>/restore · purge DELETE /api/v1/pages/<id>?hard=true (a trashed note reads `404 ERR|page_trashed`, an unknown id `ERR|page_not_found`; its comments `200 {trashed:true, items:[]}`)",
       "- History: GET /api/v1/pages/<id>/history — default `fields=meta` is lightweight (version, reason, actor, created_at, edit_reason, title, content_bytes — no bodies); `?fields=full` adds content, `?version=N` reads one snapshot with its body, `?diff=42..43` (or `since=42&to=43`, `current` allowed) diffs any two versions; short id prefixes work",
       "- Comments: GET/POST /api/v1/pages/<id>/comments (optional parent_id → one-level reply: must be a comment on the same note; a reply to a reply is flattened to its root with the targeted author @mentioned; bad parent → 400 ERR|invalid_parent) · edit or delete your own (or admin): PATCH/DELETE /api/v1/comments/<comment_id> ({ content })",
-      "- Update: PUT /api/v1/pages/<id> ({ content_md, expected_version }) full replace — stale writes answer 409 ERR|version_conflict (add ?format=json for the changed_blocks to merge) · organise-only PATCH /api/v1/pages/<id> ({ folder, pinned, status, tags }) · block patch PATCH /api/v1/pages/<id>/blocks · one-call POST /pages/<id>/append · /prepend ({content_md, expected_version, heading?, position?, edit_reason?, folder?, tags?}) · PATCH /blocks ops replace_text {find,replace,match:'unique'|'first'|'all'} (0 hits → 400 ERR|text_not_found; >1 unique → 400 ERR|text_ambiguous + candidates), replace_list_item, replace_table_cell, toggle_todo, target_type:'heading' append/prepend/replace (+occurrence, create_if_missing) · POST /pages/<id>/todos/<block>/toggle {expected_version, index?} · POST /api/v1/ingest?mode=upsert (same folder+title → append) · POST /api/v1/batch (≤20 reads/writes, per-item results, caller token) · GET /pages/<id>/meta/<key> (or /frontmatter/<key>: tags, folder, pinned, status, locked, updated_at, superseded_by, …)",
+      "- Update: PUT /api/v1/pages/<id> ({ content_md, expected_version }) full replace — stale writes answer 409 ERR|version_conflict (add ?format=json for the changed_blocks to merge) · organise-only PATCH /api/v1/pages/<id> ({ folder?, pinned?, status?, tags?, superseded_by?, expected_version?, mutation_id? }) · block patch PATCH /api/v1/pages/<id>/blocks · one-call POST /pages/<id>/append · /prepend ({content_md, expected_version, heading?, position?, edit_reason?, folder?, tags?}) · PATCH /blocks ops replace_text {find,replace,match:'unique'|'first'|'all'} (0 hits → 400 ERR|text_not_found; >1 unique → 400 ERR|text_ambiguous + candidates), replace_list_item, replace_table_cell, toggle_todo, target_type:'heading' append/prepend/replace (+occurrence, create_if_missing) · POST /pages/<id>/todos/<block>/toggle {expected_version, index?} · POST /api/v1/ingest?mode=upsert (same folder+title → append) · POST /api/v1/batch (≤20 reads/writes, per-item results, caller token) · GET /pages/<id>/meta/<key> (or /frontmatter/<key>: tags, folder, pinned, status, locked, updated_at, superseded_by, …)",
       "- Folders & tags: `folder` on ingest/PUT/PATCH · GET /api/v1/folders · GET /api/v1/tags (counts) · `?tag=` is an exact label match (`json_each`), any length up to 200 characters",
       "- Pin & archive: POST /api/v1/pages/<id>/pin|/unpin|/archive|/unarchive · PATCH /pages/<id>",
       "- Realtime: GET /api/v1/events/stream (SSE) · admin webhooks GET/POST /api/v1/webhooks, DELETE /webhooks/<id>, POST /webhooks/<id>/test",
@@ -265,7 +265,7 @@ export function registerDiscoveryRoutes(app: App): void {
           responses: { "200": { description: "Updated" }, "409": { description: "Version conflict — `X-Current-Version` header always; JSON mode adds `current_version`/`last_actor`/`changed_block_ids`" }, "413": { description: "Payload too large" } },
         },
         patch: {
-          summary: "Organise a note without editing its body: `{ folder?, pinned?, status?, tags? }` (optional `expected_version` guard). Bumps `version`, so a concurrent editor gets 409 ERR|version_conflict (with `X-Current-Version`)",
+          summary: "Organise a note without editing its body: `{ folder?, pinned?, status?, tags?, superseded_by?, mutation_id? }`. Optional `expected_version` defaults to the version read by the server. Bumps `version`, so a concurrent editor gets 409 ERR|version_conflict (with `X-Current-Version`)",
           requestBody: { required: true, content: { "application/json": { schema: { $ref: "#/components/schemas/NoteOrganize" } } } },
           responses: { "200": { description: "Updated" }, "400": { description: "Invalid folder/pin/status" }, "409": { description: "Version conflict" } },
         },
@@ -585,6 +585,7 @@ export function registerDiscoveryRoutes(app: App): void {
           type: "object",
           required: ["expected_version", "content_md"],
           properties: {
+            mutation_id: { type: "string", minLength: 1, maxLength: 128, description: "Nonblank write ID without control characters. Defaults to a server UUID." },
             expected_version: { type: "integer", minimum: 1 },
             content_md: { type: "string" },
             folder: { type: "string" },
@@ -597,10 +598,12 @@ export function registerDiscoveryRoutes(app: App): void {
         NoteOrganize: {
           type: "object",
           properties: {
+            superseded_by: { type: "string", nullable: true },
             folder: { type: "string" },
             pinned: { type: "boolean" },
             status: { type: "string", enum: ["normal", "archived"] },
             tags: { type: "array", items: { type: "string" }, maxItems: 40 },
+            mutation_id: { type: "string", minLength: 1, maxLength: 128, description: "Nonblank write ID without control characters. Defaults to a server UUID." },
             expected_version: { type: "integer", minimum: 1 },
           },
         },

@@ -2,6 +2,12 @@
 import { extractTags, isJunkTag, sha256Hex } from "../../lib/note-utils.js";
 import type { AppDeps } from "../types.js";
 
+export function validMutationId(value: unknown): value is string | undefined {
+  return value === undefined || (
+    typeof value === "string" && value.trim() !== "" && Array.from(value).length <= 128 && !/\p{Cc}/u.test(value)
+  );
+}
+
 export function createNoteWriteHelpers(deps: AppDeps) {
   /**
    * K1: hashtags are derived from the body, so deleting `#old` must drop it. Tags that were
@@ -23,21 +29,15 @@ export function createNoteWriteHelpers(deps: AppDeps) {
     return [...new Set([...explicit, ...extractTags(nextContent)])];
   }
 
-  /**
-   * Did this request's guarded write actually land?
-   *
-   * D1 answers a batched statement with `meta.changes`, but in a batch that count can come back 0
-   * (or absent) for an UPDATE that applied — verified on the live demo, where a successful PUT
-   * reported a conflict. Rather than trust that number alone, a write is confirmed by reading the
-   * row back: only the request that won the lock can leave the note at `version` with exactly
-   * `content`.
-   */
-  async function memoWriteApplied(id: string, version: number, content: string): Promise<boolean> {
-    const row = await deps.storage.first<{ version: number; content: string }>(
-      "SELECT version, content FROM memos WHERE id = ? AND status != 'trashed'",
-      [id],
+  // D1 can report zero changes for an applied UPDATE. The server-generated snapshot ID
+  // distinguishes two requests even if a client reuses its mutation ID and content.
+  async function memoWriteApplied(id: string, version: number, content: string, mutationId: string, snapshotId: string): Promise<boolean> {
+    const row = await deps.storage.first<{ version: number; content: string; mutation_id: string | null }>(
+      `SELECT version, content, mutation_id FROM memos WHERE id = ? AND status != 'trashed'
+       AND EXISTS (SELECT 1 FROM memo_snapshots WHERE id = ?)`,
+      [id, snapshotId],
     );
-    return Boolean(row) && Number(row!.version) === version && row!.content === content;
+    return !!row && Number(row.version) === version && row.content === content && row.mutation_id === mutationId;
   }
 
   /**

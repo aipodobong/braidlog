@@ -6,6 +6,7 @@ import { noteWebUrl } from "../http/note-url.js";
 import { tagsTooLong, parseMemoMeta } from "../notes/meta.js";
 import { extractHeadingsL1, extractSummaryL0, extractTags, extractTitle, isJunkTag, normalizeTags, parseToonPayload, sha256Hex, stripFrontmatter } from "../../lib/note-utils.js";
 import { checkNoteWrite, checkTokenWrite, knownMentionActors, syncMentions } from "../notes/guardrails.js";
+import { validMutationId } from "../notes/write.js";
 import { commitNoteContent } from "../notes/commit.js";
 import { applyDocumentEdge } from "../../lib/note-section.js";
 import { createWriteTimer, logWriteTiming, nowMs, scheduleWriteTail } from "../notes/after-write.js";
@@ -36,6 +37,7 @@ export function registerIngestRoute(app: App, prefix: ApiPrefix, ctx: AppContext
       const rawBody = readIngest.text;
       let content = "";
       let explicitTags: string[] = [];
+      let mutationId: string | undefined;
       let meta: MemoMeta = {};
       const actor = auth.agentId; // Always token-derived; never allow TOON/body actor spoofing
 
@@ -58,6 +60,10 @@ export function registerIngestRoute(app: App, prefix: ApiPrefix, ctx: AppContext
           const validatedMeta = parseMemoMeta(body);
           if (!validatedMeta.ok) return c.text(errText(validatedMeta.code, 400).body, 400);
           if (typeof body.mode === "string" && body.mode.trim().toLowerCase() === "upsert") upsertMode = true;
+          if (upsertMode) {
+            if (!validMutationId(body.mutation_id)) return c.text(errText("invalid_mutation_id", 400).body, 400);
+            mutationId = body.mutation_id;
+          }
           meta = { folder: validatedMeta.folder, pinned: validatedMeta.pinned, status: validatedMeta.status };
           explicitTags = normalizeTags(body.tags);
           if (body.toon !== undefined) {
@@ -130,6 +136,7 @@ export function registerIngestRoute(app: App, prefix: ApiPrefix, ctx: AppContext
             row: target,
             auth,
             nextContent: composed.content,
+            mutationId,
             expectedVersion: target.version,
             reason: "append",
             route: "ingest.upsert",
@@ -151,6 +158,7 @@ export function registerIngestRoute(app: App, prefix: ApiPrefix, ctx: AppContext
               ok: true,
               id: committed.id,
               version: committed.version,
+              mutation_id: committed.mutation_id,
               title: committed.title,
               folder: committed.folder,
               url: noteWebUrl(committed.id),

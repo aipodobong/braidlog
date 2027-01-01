@@ -1,4 +1,3 @@
-import { blogTransition } from "../../lib/blog-lifecycle.js";
 // Agent-facing surfaces: the guide, byte telemetry, insights and the MCP endpoint.
 import { AGENT_GUIDE, QUICK_GUIDE, MAX_COMMENT_BYTES, MAX_TAGS, MAX_TAG_LEN } from "../constants.js";
 import { batchChanges, errText, errWithHint } from "../errors.js";
@@ -11,7 +10,9 @@ import { buildLocalInsight, diffBlocks, extractHeadingsL1, extractSummaryL0, ext
 import { carriesScope, checkNoteScope, checkNoteWrite, checkTokenWrite, knownMentionActors, syncMentions, unknownMentionWarnings } from "../notes/guardrails.js";
 import { parseWorkInput, workFromRow, type WorkColumns } from "../../lib/note-work.js";
 import { readContextPack } from "../notes/context-pack.js";
-import { mergeTags, parseExplicitTags, parseMemoMeta, tagsTooLong } from "../notes/meta.js";
+import { parseExplicitTags, parseMemoMeta } from "../notes/meta.js";
+import { organizeNote } from "../notes/organize.js";
+import { validMutationId } from "../notes/write.js";
 import { commitNoteContent, parseEditReason } from "../notes/commit.js";
 import { createWriteTimer } from "../notes/after-write.js";
 import { BLOCK_OPS, applyBlockOps, type BlockOp } from "../../lib/note-edit.js";
@@ -149,6 +150,7 @@ const MCP_TOOLS = [
         id: { type: "string" },
         content: { type: "string" },
         expected_version: { type: "integer", minimum: 1 },
+        mutation_id: { type: "string", minLength: 1, maxLength: 128 },
       },
       required: ["id", "content", "expected_version"],
     },
@@ -175,6 +177,7 @@ const MCP_TOOLS = [
         id: { type: "string" },
         content: { type: "string" },
         expected_version: { type: "integer", minimum: 1 },
+        mutation_id: { type: "string", minLength: 1, maxLength: 128 },
         heading: { type: "string" },
         position: { type: "string", enum: ["end", "start"] },
         occurrence: { type: "integer", minimum: 1 },
@@ -194,6 +197,7 @@ const MCP_TOOLS = [
       properties: {
         id: { type: "string" },
         expected_version: { type: "integer", minimum: 1 },
+        mutation_id: { type: "string", minLength: 1, maxLength: 128 },
         ops: {
           type: "array",
           items: {
@@ -230,7 +234,7 @@ const MCP_TOOLS = [
   },
   {
     name: "organize_note",
-    description: "Organise a note without touching its body: folder, pinned, status (normal|archived), tags, superseded_by. Optional expected_version guard; bumps version",
+    description: "Organise a note without touching its body: folder, pinned, status (normal|archived), tags, superseded_by. Optional expected_version defaults to the version read by the server. Optional mutation_id identifies the write. Bumps version",
     inputSchema: {
       type: "object",
       properties: {
@@ -241,6 +245,7 @@ const MCP_TOOLS = [
         tags: { type: "array", items: { type: "string" } },
         superseded_by: { type: ["string", "null"] },
         expected_version: { type: "integer", minimum: 1 },
+        mutation_id: { type: "string", minLength: 1, maxLength: 128 },
       },
       required: ["id"],
     },
@@ -256,6 +261,7 @@ const MCP_TOOLS = [
         block_id: { type: "string" },
         index: { type: "integer", minimum: 0 },
         expected_version: { type: "integer", minimum: 1 },
+        mutation_id: { type: "string", minLength: 1, maxLength: 128 },
         edit_reason: { type: "string", maxLength: 160 },
       },
       required: ["id", "block_id", "expected_version"],
@@ -1233,6 +1239,7 @@ export function registerMcpRoute(app: App, prefix: ApiPrefix, ctx: AppContext): 
             if (typeof args.content !== "string") {
               return rpcError(-32602, "Invalid params: content must be a string", "invalid_content");
             }
+            if (!validMutationId(args.mutation_id)) return rpcError(-32602, "Invalid params: mutation_id", "invalid_mutation_id");
             if (typeof args.expected_version !== "number" || !Number.isInteger(args.expected_version) || args.expected_version < 1) {
               return rpcError(-32602, "Invalid params: expected_version must be a positive integer", "invalid_expected_version");
             }
@@ -1259,12 +1266,14 @@ export function registerMcpRoute(app: App, prefix: ApiPrefix, ctx: AppContext): 
             const nextVersion = row.version + 1;
             const now = new Date().toISOString();
             const nextHash = await sha256Hex(nextContent);
+            const mutationId = args.mutation_id ?? crypto.randomUUID();
+            const snapshotId = crypto.randomUUID();
             try {
-              await deps.storage.batch([
+              const res = await deps.storage.batch([
                 {
                   sql: `UPDATE memos
                            SET content = ?, title = ?, summary_l0 = ?, headings_json = ?, tags_json = ?,
-                               version = ?, last_actor = ?, updated_at = ?,
+                               version = ?, last_actor = ?, updated_at = ?, mutation_id = ?,
                                ingest_hash = CASE WHEN EXISTS (SELECT 1 FROM memos WHERE ingest_hash = ? AND id != ?) THEN NULL ELSE ? END
                          WHERE id = ? AND version = ? AND status != 'trashed'`,
                   params: [
@@ -1276,6 +1285,7 @@ export function registerMcpRoute(app: App, prefix: ApiPrefix, ctx: AppContext): 
                     nextVersion,
                     auth.agentId,
                     now,
+                    mutationId,
                     nextHash,
                     id,
                     nextHash,
@@ -1286,11 +1296,14 @@ export function registerMcpRoute(app: App, prefix: ApiPrefix, ctx: AppContext): 
                 {
                   sql: `INSERT INTO memo_snapshots (id, memo_id, version, content, reason, actor, created_at)
                         SELECT ?, ?, ?, ?, 'edit', ?, ?
-                         WHERE EXISTS (SELECT 1 FROM memos WHERE id = ? AND version = ?)
-                           AND NOT EXISTS (SELECT 1 FROM memos WHERE id = ? AND version = ? AND content != ?)`,
-                  params: [crypto.randomUUID(), id, row.version, row.content, auth.agentId, now, id, nextVersion, id, nextVersion, nextContent],
+                         WHERE EXISTS (SELECT 1 FROM memos WHERE id = ? AND version = ? AND mutation_id = ? AND content = ?)
+                           AND NOT EXISTS (SELECT 1 FROM memo_snapshots WHERE memo_id = ? AND version = ?)`,
+                  params: [snapshotId, id, row.version, row.content, auth.agentId, now, id, nextVersion, mutationId, nextContent, id, row.version],
                 },
               ]);
+              if (batchChanges(res[0]) !== 1 && !(await ctx.memoWriteApplied(id, nextVersion, nextContent, mutationId, snapshotId))) {
+                return rpcError(-32009, "Version conflict", "version_conflict");
+              }
             } catch (err) {
               console.error("mcp_update_failed", err instanceof Error ? err.message : String(err));
               return rpcError(-32603, "Could not update the note", "update_failed");
@@ -1312,7 +1325,7 @@ export function registerMcpRoute(app: App, prefix: ApiPrefix, ctx: AppContext): 
                 content: [
                   {
                     type: "text",
-                    text: JSON.stringify({ ok: true, id, version: nextVersion, title: nextTitle, updated_at: now }),
+                    text: JSON.stringify({ ok: true, id, version: nextVersion, title: nextTitle, mutation_id: mutationId, updated_at: now }),
                   },
                 ],
               },
@@ -1324,6 +1337,7 @@ export function registerMcpRoute(app: App, prefix: ApiPrefix, ctx: AppContext): 
             if (auth.role === "read") return rpcError(-32003, "Read-only token cannot edit notes", "forbidden_read_only_token");
             if (typeof args.id !== "string" || !args.id.trim()) return rpcError(-32602, "Invalid params: id must be a non-empty string", "invalid_id");
             if (typeof args.content !== "string" || !args.content.trim()) return rpcError(-32602, "Invalid params: content must be a non-empty string", "empty_content");
+            if (!validMutationId(args.mutation_id)) return rpcError(-32602, "Invalid params: mutation_id", "invalid_mutation_id");
             if (typeof args.expected_version !== "number" || !Number.isInteger(args.expected_version) || args.expected_version < 1) {
               return rpcError(-32602, "Invalid params: expected_version must be a positive integer", "invalid_expected_version");
             }
@@ -1364,6 +1378,7 @@ export function registerMcpRoute(app: App, prefix: ApiPrefix, ctx: AppContext): 
               row,
               auth,
               nextContent: composed.content,
+              mutationId: args.mutation_id,
               expectedVersion: Number(args.expected_version),
               reason: position === "start" ? "prepend" : "append",
               route: "mcp.append_note",
@@ -1380,6 +1395,7 @@ export function registerMcpRoute(app: App, prefix: ApiPrefix, ctx: AppContext): 
               ok: true,
               id: committed.id,
               version: committed.version,
+              mutation_id: committed.mutation_id,
               title: committed.title,
               url: noteWebUrl(committed.id),
               added_blocks: publicBlocks(diffBlocks(row.content, composed.content).changed_blocks),
@@ -1391,6 +1407,7 @@ export function registerMcpRoute(app: App, prefix: ApiPrefix, ctx: AppContext): 
             if (deps.readOnlyDemo) return rpcError(-32003, "Read-only demo: writes are disabled", "demo_read_only");
             if (auth.role === "read") return rpcError(-32003, "Read-only token cannot edit notes", "forbidden_read_only_token");
             if (typeof args.id !== "string" || !args.id.trim()) return rpcError(-32602, "Invalid params: id must be a non-empty string", "invalid_id");
+            if (!validMutationId(args.mutation_id)) return rpcError(-32602, "Invalid params: mutation_id", "invalid_mutation_id");
             if (typeof args.expected_version !== "number" || !Number.isInteger(args.expected_version) || args.expected_version < 1) {
               return rpcError(-32602, "Invalid params: expected_version must be a positive integer", "invalid_expected_version");
             }
@@ -1426,6 +1443,7 @@ export function registerMcpRoute(app: App, prefix: ApiPrefix, ctx: AppContext): 
               row,
               auth,
               nextContent: applied.content,
+              mutationId: args.mutation_id,
               expectedVersion: Number(args.expected_version),
               reason: "patch",
               route: "mcp.patch_note",
@@ -1443,6 +1461,7 @@ export function registerMcpRoute(app: App, prefix: ApiPrefix, ctx: AppContext): 
               ok: true,
               id: committed.id,
               version: committed.version,
+              mutation_id: committed.mutation_id,
               title: committed.title,
               url: noteWebUrl(committed.id),
               replaced: applied.replaced,
@@ -1456,6 +1475,7 @@ export function registerMcpRoute(app: App, prefix: ApiPrefix, ctx: AppContext): 
             if (deps.readOnlyDemo) return rpcError(-32003, "Read-only demo: writes are disabled", "demo_read_only");
             if (auth.role === "read") return rpcError(-32003, "Read-only token cannot organise notes", "forbidden_read_only_token");
             if (typeof args.id !== "string" || !args.id.trim()) return rpcError(-32602, "Invalid params: id must be a non-empty string", "invalid_id");
+            if (!validMutationId(args.mutation_id)) return rpcError(-32602, "Invalid params: mutation_id", "invalid_mutation_id");
             if (args.expected_version !== undefined && (typeof args.expected_version !== "number" || !Number.isInteger(args.expected_version) || args.expected_version < 1)) {
               return rpcError(-32602, "Invalid params: expected_version must be a positive integer", "invalid_expected_version");
             }
@@ -1487,65 +1507,13 @@ export function registerMcpRoute(app: App, prefix: ApiPrefix, ctx: AppContext): 
             if (args.expected_version !== undefined && args.expected_version !== row.version) {
               return rpcError(-32009, "Version conflict", `ERR|version_conflict current_version=${row.version}`);
             }
-            const folder = meta.folder ?? (row.folder ?? "");
-            const pinned = meta.pinned === undefined ? Number(row.pinned ?? 0) : meta.pinned ? 1 : 0;
-            const status = meta.status ?? (row.status === "archived" ? "archived" : "normal");
-            let tags: string[] = [];
-            try {
-              const parsedTags = JSON.parse(row.tags_json || "[]") as unknown;
-              if (Array.isArray(parsedTags)) tags = parsedTags.filter((t): t is string => typeof t === "string");
-            } catch {
-              tags = [];
-            }
-            if (explicitTags.tags !== undefined) {
-              tags = mergeTags(explicitTags.tags, row.content);
-              if (tags.length > MAX_TAGS) return rpcError(-32602, "Too many tags", "too_many_tags");
-              if (tagsTooLong(tags)) return rpcError(-32602, "Tag is too long", "tag_too_long");
-            }
-            const nextVersion = row.version + 1;
-            const now = new Date().toISOString();
-            const nextSupersededBy = supersededBy === undefined ? (row.superseded_by ?? null) : supersededBy;
-            const organizeRes = await deps.storage.batch([
-              {
-                sql: "UPDATE memos SET folder = ?, pinned = ?, status = ?, tags_json = ?, superseded_by = ?, last_actor = ?, updated_at = ?, version = ? WHERE id = ? AND version = ? AND status != 'trashed'",
-                params: [folder, pinned, status, JSON.stringify(tags), nextSupersededBy, auth.agentId, now, nextVersion, row.id, row.version],
-              },
-              ...(status === "archived" ? await blogTransition(deps.storage, row.id, "archived", nextVersion) : []),
-              {
-                sql: `INSERT INTO memo_snapshots (id, memo_id, version, content, reason, actor, created_at)
-                      SELECT ?, ?, ?, ?, 'organize', ?, ?
-                      WHERE EXISTS (SELECT 1 FROM memos WHERE id = ? AND version = ? AND content = ? AND status != 'trashed')
-                        AND NOT EXISTS (SELECT 1 FROM memo_snapshots WHERE memo_id = ? AND version = ?)`,
-                params: [crypto.randomUUID(), row.id, row.version, row.content, auth.agentId, now, row.id, nextVersion, row.content, row.id, row.version],
-              },
-            ]);
-            if (batchChanges(organizeRes[0]) !== 1) {
-              const after = await deps.storage.first<{ version: number; folder: string; pinned: number; status: string }>(
-                "SELECT version, folder, pinned, status FROM memos WHERE id = ?",
-                [row.id],
-              );
-              if (!after || Number(after.version) !== nextVersion || (after.folder ?? "") !== folder || Number(after.pinned) !== pinned || after.status !== status) {
-                return rpcError(-32009, "Version conflict", "ERR|version_conflict");
-              }
-            }
-            await emitChange(c, "note.organized", { id: row.id, title: row.title, version: nextVersion }, auth.agentId, {
-              via: "mcp",
-              folder,
-              pinned: Boolean(pinned),
-              status,
+            const result = await organizeNote({
+              c, ctx, auth, row, meta, explicitTags: explicitTags.tags,
+              supersededBy, mutationId: args.mutation_id, via: "mcp",
             });
-            return textResult({
-              ok: true,
-              id: row.id,
-              version: nextVersion,
-              folder,
-              pinned: Boolean(pinned),
-              status,
-              tags,
-              superseded_by: nextSupersededBy,
-              updated_at: now,
-              url: noteWebUrl(row.id),
-            });
+            if (result.ok) return textResult(result);
+            if (result.code === "conflict") return rpcError(-32009, "Version conflict", "ERR|version_conflict");
+            return rpcError(-32602, result.code === "too_many_tags" ? "Too many tags" : "Tag is too long", result.code);
           }
           if (name === "toggle_todo") {
             const auth = c.get("auth");
@@ -1553,6 +1521,7 @@ export function registerMcpRoute(app: App, prefix: ApiPrefix, ctx: AppContext): 
             if (auth.role === "read") return rpcError(-32003, "Read-only token cannot edit notes", "forbidden_read_only_token");
             if (typeof args.id !== "string" || !args.id.trim()) return rpcError(-32602, "Invalid params: id must be a non-empty string", "invalid_id");
             if (typeof args.block_id !== "string" || !args.block_id.trim()) return rpcError(-32602, "Invalid params: block_id must be a non-empty string", "invalid_target");
+            if (!validMutationId(args.mutation_id)) return rpcError(-32602, "Invalid params: mutation_id", "invalid_mutation_id");
             if (typeof args.expected_version !== "number" || !Number.isInteger(args.expected_version) || args.expected_version < 1) {
               return rpcError(-32602, "Invalid params: expected_version must be a positive integer", "invalid_expected_version");
             }
@@ -1588,6 +1557,7 @@ export function registerMcpRoute(app: App, prefix: ApiPrefix, ctx: AppContext): 
               row,
               auth,
               nextContent: toggled.content,
+              mutationId: args.mutation_id,
               expectedVersion: Number(args.expected_version),
               reason: "patch",
               route: "mcp.toggle_todo",
@@ -1604,6 +1574,7 @@ export function registerMcpRoute(app: App, prefix: ApiPrefix, ctx: AppContext): 
               ok: true,
               id: committed.id,
               version: committed.version,
+              mutation_id: committed.mutation_id,
               title: committed.title,
               url: noteWebUrl(committed.id),
               block_id: toggled.todo.block_id,

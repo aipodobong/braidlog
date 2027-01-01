@@ -1,0 +1,1 @@
+ALTER TABLE memos ADD COLUMN mutation_id TEXT NULL;

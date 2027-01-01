@@ -17,6 +17,8 @@ import { workFromRow, workToonCell } from "../../lib/note-work.js";
 import { BLOCK_OPS, applyBlockOps, type BlockOp } from "../../lib/note-edit.js";
 import { checkNoteWrite, knownMentionActors, syncMentions, clearMentions, type GuardFailure } from "../notes/guardrails.js";
 import { createWriteTimer, logWriteTiming, nowMs, scheduleWriteTail } from "../notes/after-write.js";
+import { organizeNote } from "../notes/organize.js";
+import { validMutationId } from "../notes/write.js";
 import { commitNoteContent, parseEditReason, raceConflictResponse, syncNoteMentions, versionConflictResponse } from "../notes/commit.js";
 import type { AppContext } from "../context.js";
 import type { ApiPrefix, App, AuthIdentity, MemoRow } from "../types.js";
@@ -586,6 +588,7 @@ export function registerNoteBlockRoutes(app: App, prefix: ApiPrefix, ctx: AppCon
         folder?: unknown;
         pinned?: unknown;
         status?: unknown;
+        mutation_id?: unknown;
         edit_reason?: unknown;
       } | null;
       if (!body || typeof body.expected_version !== "number" || !Array.isArray(body.ops)) {
@@ -593,6 +596,7 @@ export function registerNoteBlockRoutes(app: App, prefix: ApiPrefix, ctx: AppCon
       }
       const meta = parseMemoMeta(body);
       if (!meta.ok) return c.text(errText(meta.code, 400).body, 400);
+      if (!validMutationId(body.mutation_id)) return c.text(errText("invalid_mutation_id", 400).body, 400);
       const reason = parseEditReason(body.edit_reason);
       if (!reason.ok) return c.text(errText("invalid_edit_reason", 400).body, 400);
       // A lock, a comment-only token and the folder allow-list are checked before any work is
@@ -649,6 +653,7 @@ export function registerNoteBlockRoutes(app: App, prefix: ApiPrefix, ctx: AppCon
         row,
         auth,
         nextContent: applied.content,
+        mutationId: body.mutation_id,
         expectedVersion: Number(body.expected_version),
         reason: "patch",
         route: "patch.blocks",
@@ -669,6 +674,7 @@ export function registerNoteBlockRoutes(app: App, prefix: ApiPrefix, ctx: AppCon
         ok: true,
         id,
         version: committed.version,
+        mutation_id: committed.mutation_id,
         title: committed.title,
         url: noteWebUrl(id),
         replaced: applied.replaced,
@@ -714,6 +720,7 @@ export function registerNoteWriteRoutes(app: App, prefix: ApiPrefix, ctx: AppCon
         folder?: unknown;
         pinned?: unknown;
         status?: unknown;
+        mutation_id?: unknown;
         edit_reason?: unknown;
       } | null;
       const raw = parsedBody?.content_md ?? parsedBody?.content;
@@ -730,12 +737,13 @@ export function registerNoteWriteRoutes(app: App, prefix: ApiPrefix, ctx: AppCon
           {
             missing,
             received_fields: receivedFields(parsedBody),
-            allowed_fields: ["content_md", "expected_version", "tags", "folder", "pinned", "status", "edit_reason"],
+            allowed_fields: ["content_md", "expected_version", "tags", "folder", "pinned", "status", "edit_reason", "mutation_id"],
           },
         );
       }
       const meta = parseMemoMeta(parsedBody);
       if (!meta.ok) return c.text(errText(meta.code, 400).body, 400);
+      if (!validMutationId(parsedBody.mutation_id)) return c.text(errText("invalid_mutation_id", 400).body, 400);
       const reason = parseEditReason(parsedBody.edit_reason);
       if (!reason.ok) return c.text(errText("invalid_edit_reason", 400).body, 400);
       const explicitTags = parseExplicitTags(parsedBody.tags);
@@ -767,9 +775,11 @@ export function registerNoteWriteRoutes(app: App, prefix: ApiPrefix, ctx: AppCon
 
       // See PATCH above: the optimistic lock and its history snapshot commit together, and the
       // ingest-hash clash is decided inside the same statement instead of a second round trip.
+      const mutationId = parsedBody.mutation_id ?? crypto.randomUUID();
+      const snapshotId = crypto.randomUUID();
       const putRes = await timer.step("batch", () => deps.storage.batch([
         {
-          sql: `UPDATE memos SET content = ?, title = ?, summary_l0 = ?, headings_json = ?, tags_json = ?, version = ?, last_actor = ?, updated_at = ?, ingest_hash = CASE WHEN EXISTS (SELECT 1 FROM memos WHERE ingest_hash = ? AND id != ?) THEN NULL ELSE ? END, folder = ?, pinned = ?, status = ?
+          sql: `UPDATE memos SET content = ?, title = ?, summary_l0 = ?, headings_json = ?, tags_json = ?, version = ?, last_actor = ?, updated_at = ?, ingest_hash = CASE WHEN EXISTS (SELECT 1 FROM memos WHERE ingest_hash = ? AND id != ?) THEN NULL ELSE ? END, folder = ?, pinned = ?, status = ?, mutation_id = ?
                 WHERE id = ? AND version = ? AND status != 'trashed'`,
           params: [
             nextContent,
@@ -786,6 +796,7 @@ export function registerNoteWriteRoutes(app: App, prefix: ApiPrefix, ctx: AppCon
             nextFolder,
             nextPinned,
             nextStatus,
+            mutationId,
             id,
             Number(parsedBody.expected_version),
           ],
@@ -793,10 +804,10 @@ export function registerNoteWriteRoutes(app: App, prefix: ApiPrefix, ctx: AppCon
         {
           sql: `INSERT INTO memo_snapshots (id, memo_id, version, content, reason, actor, created_at, edit_reason)
                 SELECT ?, ?, ?, ?, 'edit', ?, ?, ?
-                WHERE EXISTS (SELECT 1 FROM memos WHERE id = ? AND version = ? AND content = ? AND status != 'trashed')
+                WHERE EXISTS (SELECT 1 FROM memos WHERE id = ? AND version = ? AND content = ? AND mutation_id = ? AND status != 'trashed')
                   AND NOT EXISTS (SELECT 1 FROM memo_snapshots WHERE memo_id = ? AND version = ?)`,
           params: [
-            crypto.randomUUID(),
+            snapshotId,
             id,
             row.version,
             row.content,
@@ -806,6 +817,7 @@ export function registerNoteWriteRoutes(app: App, prefix: ApiPrefix, ctx: AppCon
             id,
             nextVersion,
             nextContent,
+            mutationId,
             id,
             row.version,
           ],
@@ -814,7 +826,7 @@ export function registerNoteWriteRoutes(app: App, prefix: ApiPrefix, ctx: AppCon
       // D-2: the snapshot above is inserted only when this transaction's own UPDATE landed (the
       // row is at `nextVersion` with exactly `nextContent`), so a lost lock never leaves a second,
       // duplicate history entry behind.
-      if (batchChanges(putRes[0]) !== 1 && !(await memoWriteApplied(id, nextVersion, nextContent))) {
+      if (batchChanges(putRes[0]) !== 1 && !(await memoWriteApplied(id, nextVersion, nextContent, mutationId, snapshotId))) {
         return raceConflictResponse(c, deps, actorSet, id, Number(parsedBody.expected_version));
       }
       // Derived state after the commit — see PATCH above. On Workers the response leaves at
@@ -851,6 +863,7 @@ export function registerNoteWriteRoutes(app: App, prefix: ApiPrefix, ctx: AppCon
         pinned: Boolean(nextPinned),
         status: nextStatus,
         tags: nextTags,
+        mutation_id: mutationId,
         updated_at: now,
         url: noteWebUrl(id),
         ...(usedContentAlias ? { deprecated_fields: ["content"] } : {}),
@@ -875,10 +888,11 @@ export function registerNoteWriteRoutes(app: App, prefix: ApiPrefix, ctx: AppCon
       // `PATCH /pages/:id`. A `?since_version=` reader and the history list now see them instead
       // of a note that moved in the list while its version stood still.
       const nextVersion = Number(current.version) + 1;
+      const mutationId = crypto.randomUUID();
       const res = await deps.storage.batch([
         {
-          sql: "UPDATE memos SET pinned = ?, status = ?, last_actor = ?, updated_at = ?, version = ? WHERE id = ? AND version = ? AND status != 'trashed'",
-          params: [pinned, status, auth.agentId, now, nextVersion, id, current.version],
+          sql: "UPDATE memos SET pinned = ?, status = ?, last_actor = ?, updated_at = ?, version = ?, mutation_id = ? WHERE id = ? AND version = ? AND status != 'trashed'",
+          params: [pinned, status, auth.agentId, now, nextVersion, mutationId, id, current.version],
         },
         ...(status === "archived" ? await blogTransition(deps.storage, id, "archived", nextVersion) : []),
         {
@@ -886,7 +900,7 @@ export function registerNoteWriteRoutes(app: App, prefix: ApiPrefix, ctx: AppCon
           // version moved. Inserted only when this request's own guarded UPDATE landed.
           sql: `INSERT INTO memo_snapshots (id, memo_id, version, content, reason, actor, created_at)
                 SELECT ?, ?, ?, ?, 'organize', ?, ?
-                WHERE EXISTS (SELECT 1 FROM memos WHERE id = ? AND version = ? AND content = ? AND status != 'trashed')
+                WHERE EXISTS (SELECT 1 FROM memos WHERE id = ? AND version = ? AND content = ? AND mutation_id = ? AND status != 'trashed')
                   AND NOT EXISTS (SELECT 1 FROM memo_snapshots WHERE memo_id = ? AND version = ?)`,
           params: [
             crypto.randomUUID(),
@@ -898,6 +912,7 @@ export function registerNoteWriteRoutes(app: App, prefix: ApiPrefix, ctx: AppCon
             id,
             nextVersion,
             current.content,
+            mutationId,
             id,
             current.version,
           ],
@@ -905,14 +920,15 @@ export function registerNoteWriteRoutes(app: App, prefix: ApiPrefix, ctx: AppCon
       ]);
       if (batchChanges(res[0]) !== 1) {
         // D1 has answered an applied write with `changes: 0`; confirm by reading the row back.
-        const after = await deps.storage.first<{ pinned: number; status: string; version: number }>(
-          "SELECT pinned, status, version FROM memos WHERE id = ?",
+        const after = await deps.storage.first<{ pinned: number; status: string; version: number; mutation_id: string | null }>(
+          "SELECT pinned, status, version, mutation_id FROM memos WHERE id = ?",
           [id],
         );
         if (
           !after ||
           Number(after.version) !== nextVersion ||
           Number(after.pinned) !== pinned ||
+          after.mutation_id !== mutationId ||
           after.status !== status
         ) {
           return { ok: false };
@@ -935,8 +951,10 @@ export function registerNoteWriteRoutes(app: App, prefix: ApiPrefix, ctx: AppCon
         status?: unknown;
         tags?: unknown;
         expected_version?: unknown;
+        mutation_id?: unknown;
         superseded_by?: unknown;
       };
+      if (!validMutationId(body.mutation_id)) return c.text(errText("invalid_mutation_id", 400).body, 400);
       const meta = parseMemoMeta(body);
       if (!meta.ok) return c.text(errText(meta.code, 400).body, 400);
       const explicitTags = parseExplicitTags(body.tags);
@@ -982,9 +1000,9 @@ export function registerNoteWriteRoutes(app: App, prefix: ApiPrefix, ctx: AppCon
             c,
             "invalid_patch_payload",
             400,
-            "PATCH /pages/:id organises a note: send at least one of folder, pinned, status, tags, superseded_by (plus optional expected_version).",
+            "PATCH /pages/:id organises a note: send at least one of folder, pinned, status, tags, superseded_by (plus optional expected_version and mutation_id).",
             {
-              allowed_fields: ["folder", "pinned", "status", "tags", "superseded_by", "expected_version"],
+              allowed_fields: ["folder", "pinned", "status", "tags", "superseded_by", "expected_version", "mutation_id"],
               received_fields: receivedFields(body),
             },
           );
@@ -999,87 +1017,13 @@ export function registerNoteWriteRoutes(app: App, prefix: ApiPrefix, ctx: AppCon
           return versionConflictResponse(c, deps, row, body.expected_version, await actorSet());
         }
       }
-      const now = new Date().toISOString();
-      const folder = meta.folder ?? (row.folder ?? "");
-      const pinned = meta.pinned === undefined ? Number(row.pinned ?? 0) : meta.pinned ? 1 : 0;
-      const status = meta.status ?? (row.status === "archived" ? "archived" : "normal");
-      let tags: string[] = [];
-      try {
-        const parsedTags = JSON.parse(row.tags_json || "[]") as unknown;
-        if (Array.isArray(parsedTags)) tags = parsedTags.filter((t): t is string => typeof t === "string");
-      } catch {
-        tags = [];
-      }
-      if (explicitTags.tags !== undefined) {
-        // An explicit list replaces the caller-chosen tags while the body's hashtags always count.
-        tags = mergeTags(explicitTags.tags, row.content);
-        if (tags.length > MAX_TAGS) return c.text(errText("too_many_tags", 400).body, 400);
-        if (tagsTooLong(tags)) return c.text(errText("tag_too_long", 400).body, 400);
-      }
-      // R1 + #14 + #15: organising a note is a real change, so it bumps the version. An editor
-      // holding the old version then gets a clean 409 (folder/pin/status conflict) instead of
-      // silently overwriting a move that happened after they opened the note.
-      const nextVersion = row.version + 1;
-      const nextSupersededBy = supersededBy === undefined ? (row.superseded_by ?? null) : supersededBy;
-      const organizeRes = await deps.storage.batch([
-        {
-          sql: "UPDATE memos SET folder = ?, pinned = ?, status = ?, tags_json = ?, superseded_by = ?, last_actor = ?, updated_at = ?, version = ? WHERE id = ? AND version = ? AND status != 'trashed'",
-          params: [folder, pinned, status, JSON.stringify(tags), nextSupersededBy, c.get("auth").agentId, now, nextVersion, id, row.version],
-        },
-        ...(status === "archived" ? await blogTransition(deps.storage, id, "archived", nextVersion) : []),
-        {
-          sql: `INSERT INTO memo_snapshots (id, memo_id, version, content, reason, actor, created_at)
-                SELECT ?, ?, ?, ?, 'organize', ?, ?
-                WHERE EXISTS (SELECT 1 FROM memos WHERE id = ? AND version = ? AND content = ? AND status != 'trashed')
-                  AND NOT EXISTS (SELECT 1 FROM memo_snapshots WHERE memo_id = ? AND version = ?)`,
-          params: [
-            crypto.randomUUID(),
-            id,
-            row.version,
-            row.content,
-            c.get("auth").agentId,
-            now,
-            id,
-            nextVersion,
-            row.content,
-            id,
-            row.version,
-          ],
-        },
-      ]);
-      if (batchChanges(organizeRes[0]) !== 1) {
-        // Same D1 caveat: verify the row really is at `nextVersion` with these flags.
-        const after = await deps.storage.first<{ version: number; folder: string; pinned: number; status: string }>(
-          "SELECT version, folder, pinned, status FROM memos WHERE id = ?",
-          [id],
-        );
-        if (
-          !after ||
-          Number(after.version) !== nextVersion ||
-          (after.folder ?? "") !== (folder ?? "") ||
-          Number(after.pinned) !== pinned ||
-          after.status !== status
-        ) {
-          return raceConflictResponse(c, deps, actorSet, id, typeof body.expected_version === "number" ? body.expected_version : row.version);
-        }
-      }
-      await emitChange(c, "note.organized", { id, title: row.title, version: nextVersion }, c.get("auth").agentId, {
-        folder,
-        pinned: Boolean(pinned),
-        status,
+      const result = await organizeNote({
+        c, ctx, auth: c.get("auth"), row, meta, explicitTags: explicitTags.tags,
+        supersededBy, mutationId: body.mutation_id, via: "rest",
       });
-      return c.json({
-        ok: true,
-        id,
-        version: nextVersion,
-        folder: meta.folder === undefined ? undefined : folder,
-        pinned: Boolean(pinned),
-        status,
-        tags,
-        superseded_by: nextSupersededBy,
-        updated_at: now,
-        url: noteWebUrl(id),
-      });
+      if (result.ok) return c.json(result);
+      if (result.code === "conflict") return raceConflictResponse(c, deps, actorSet, id, row.version);
+      return c.text(errText(result.code, 400).body, 400);
     });
 
     // Pin / archive shortcuts: POST with no body (the note id decides the target state).
