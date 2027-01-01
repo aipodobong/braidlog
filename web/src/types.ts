@@ -7,7 +7,16 @@
 
 export type ShareState = "public" | "private" | "unknown";
 
+export type VisibilityFilter = "public" | "link" | "blog" | "scheduled";
+
 export interface MemoSummary {
+  visibility?: {
+    link: "live" | "none";
+    blog: "published" | "scheduled" | "none" | "unknown";
+    published_version: number | null;
+    current_version: number;
+    modified: boolean;
+  };
   cover_image_url?: string | null;
   id: string;
   title: string;

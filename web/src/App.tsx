@@ -147,7 +147,7 @@ export function App() {
     commentDropHot, setCommentDropHot, shareCopied, setShareCopied, shareState, sharePanelRef, toastAction, dismissToast, sessionKey, readOnly, statsError, pwPanelRef, detailPaneRef,
     drawerOverlayRef, toastRef, viewMode, setViewMode, items, workspaceTotal, listLoading, listError, totalNotes,
     nextCursor, loadingMore, search, setSearch, searchText, setSearchText, searchOpen, setSearchOpen, tagFilter,
-    setTagFilter, scope, setScope, folders, folderPaths, foldersLoaded, folderFilter, setFolderFilter, collapsedFolders,
+    setTagFilter, scope, setScope, visibilityFilter, setVisibilityFilter, folders, folderPaths, foldersLoaded, folderFilter, setFolderFilter, collapsedFolders,
     actorFilter, setActorFilter, activityRows, activityLoading, activityError, lightbox, setLightbox, docPreview,
     setDocPreview, viewerTestRoute, openViewerTest, historyDiff, setHistoryDiff, inviteExpiry, setInviteExpiry, keepOriginal,
     setKeepOriginal, composerFolder, setComposerFolder, composerTab, setComposerTab, editFolder, setEditFolder,
@@ -763,6 +763,8 @@ export function App() {
                 actorFilter={actorFilter}
                 selectActor={selectActor}
                 scope={scope}
+                visibilityFilter={visibilityFilter}
+                setVisibilityFilter={setVisibilityFilter}
                 applyScope={applyScope}
                 visibleItems={visibleItems}
                 totalNotes={totalNotes}

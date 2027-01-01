@@ -1,3 +1,4 @@
+import { LINK_SQL, noteVisibility, visibilityFilter, visibilityPosts } from "../notes/visibility.js";
 // Search or list notes (`GET /{prefix}/query`), and the one implementation MCP `query_notes`
 // calls too so both surfaces rank, page and clamp the same way.
 import { errText } from "../errors.js";
@@ -24,6 +25,7 @@ export interface QueryInput {
   actor?: string | null;
   tag?: string | null;
   pinned?: string | number | boolean | null;
+  visibility?: string | null;
   shared?: string | null;
   sort_by?: string | null;
   sort?: string | null;
@@ -117,7 +119,14 @@ export async function executeNoteQuery(ctx: AppContext, input: QueryInput): Prom
   if (pinnedQuery === "1" || pinnedQuery === "true") filters.push("m.pinned = 1");
   const sharedQuery = String(input.shared ?? "").trim().toLowerCase();
   if (sharedQuery === "1" || sharedQuery === "true" || sharedQuery === "yes") {
-    filters.push("EXISTS (SELECT 1 FROM public_shares s WHERE s.memo_id = m.id)");
+    filters.push(LINK_SQL);
+  }
+  const now = Date.now();
+  if (input.visibility != null) {
+    const filter = visibilityFilter(input.visibility, new Date(now).toISOString());
+    if (!filter) return { ok: false, status: 400, error: "invalid_visibility" };
+    filters.push(filter.sql);
+    filterParams.push(...filter.params);
   }
   const tagQuery = String(input.tag ?? "").trim();
   if (tagQuery) {
@@ -199,18 +208,19 @@ export async function executeNoteQuery(ctx: AppContext, input: QueryInput): Prom
     if (rows.length === 0) return rows;
     const ids = rows.map((r) => String(r.id));
     const ph = ids.map(() => "?").join(",");
-    let sharedIds: Set<string>;
-    try {
-      const found = await deps.storage.query<{ memo_id: string }>(
+    const [shares, posts] = await Promise.all([
+      deps.storage.query<{ memo_id: string }>(
         `SELECT memo_id FROM public_shares WHERE memo_id IN (${ph})`, ids,
-      );
-      sharedIds = new Set(found.map((r) => String(r.memo_id)));
-    } catch {
-      return rows.map((r) => ({ ...r, shared: null, share_state: "unknown" }));
-    }
+      ).catch(() => null),
+      visibilityPosts(deps.storage, ids),
+    ]);
+    const sharedIds = shares && new Set(shares.map((row) => row.memo_id));
     return rows.map((r) => {
-      const shared = sharedIds.has(String(r.id));
-      return { ...r, shared, share_state: shared ? "public" : "private" };
+      const shared = sharedIds?.has(String(r.id)) ?? null;
+      return {
+        ...r, shared, share_state: shared === null ? "unknown" : shared ? "public" : "private",
+        visibility: noteVisibility(r, shared, posts, now),
+      };
     });
   };
   const toToon = (mode: string, total: number, echoOffset: number, rows: Array<Record<string, unknown>>) => {
@@ -569,6 +579,7 @@ export function registerQueryRoute(app: App, prefix: ApiPrefix, ctx: AppContext)
         actor: c.req.query("actor"),
         tag: c.req.query("tag"),
         pinned: c.req.query("pinned"),
+        visibility: c.req.query("visibility"),
         shared: c.req.query("shared"),
         sort_by: c.req.query("sort_by"),
         sort: c.req.query("sort"),

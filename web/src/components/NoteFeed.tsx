@@ -24,7 +24,7 @@ import type { ClipboardEvent as ReactClipboardEvent, DragEvent as ReactDragEvent
 import type { ToolbarAction } from "../lib/markdown-toolbar";
 import { formatStamp, stripImageMarks, stripWikiMarks, tagsOf } from "../lib/note-utils";
 import { SORT_OPTIONS, type SortOrder } from "../hooks/workspace/list-types";
-import type { ActivityRow, MemoSummary, ViewScope } from "../types";
+import type { ActivityRow, MemoSummary, ViewScope, VisibilityFilter } from "../types";
 
 export interface ActivityFeedProps {
   t: ReturnType<typeof createTranslator>;
@@ -168,6 +168,19 @@ const NoteCard = memo(function NoteCard({
   const displayTitle = stripImageMarks(item.title) || t("note.photoMemo");
   const cover = item.cover_image_url;
   const itemTags = tagsOf(item).slice(0, 2);
+  const badges: string[] = [];
+  const visibility = item.visibility;
+  if (visibility) {
+    if (visibility.link === "live") badges.push(`🔗 ${t("visibility.link")}`);
+    if (visibility.blog === "published") {
+      badges.push(`🌐 ${t("visibility.blog")}`);
+      if (visibility.modified) badges.push(`🟠 ${t("visibility.modified")}`);
+    } else if (visibility.blog === "scheduled") {
+      badges.push(`🕒 ${t("visibility.scheduled")}`);
+    }
+  } else if (item.shared) {
+    badges.push(`🌐 ${t("note.publicBadge")}`);
+  }
   const actions = useMemo<NoteCardActions>(
     () => ({
       openDetail: (id) => actionsRef.current?.openDetail(id),
@@ -306,7 +319,7 @@ const NoteCard = memo(function NoteCard({
     >
       {stripImageMarks(stripWikiMarks(item.summary_l0))}
     </p>
-    {(item.shared || itemTags.length > 0) && (
+    {(badges.length > 0 || itemTags.length > 0) && (
       <div
         className={
           viewMode === "gallery"
@@ -315,12 +328,12 @@ const NoteCard = memo(function NoteCard({
         }
       >
         <div className="flex min-w-0 flex-wrap gap-1">
-          {item.shared && (
-            <span className="inline-flex shrink-0 items-center gap-0.5 rounded-full px-1.5 py-0.5 text-xs font-medium"
+          {badges.map((badge) => (
+            <span key={badge} className="inline-flex shrink-0 items-center gap-0.5 rounded-full px-1.5 py-0.5 text-xs font-medium"
               style={{ backgroundColor: "var(--surface-2)", color: "var(--success-text)" }}>
-              🌐 {t("note.publicBadge")}
+              {badge}
             </span>
-          )}
+          ))}
           {itemTags.map((tag) => (
             // `--muted` on `--surface-2` was 4.09:1 in the default light theme;
             // the soft accent text token clears AA in every theme.
@@ -365,6 +378,8 @@ export interface NoteFeedProps {
   actorFilter: string | null;
   selectActor: (actor: string | null) => void;
   scope: ViewScope;
+  visibilityFilter: VisibilityFilter;
+  setVisibilityFilter: (next: VisibilityFilter) => void;
   applyScope: (next: ViewScope) => void;
 
   visibleItems: MemoSummary[];
@@ -442,6 +457,8 @@ export function NoteFeed({
   actorFilter,
   selectActor,
   scope,
+  visibilityFilter,
+  setVisibilityFilter,
   applyScope,
   visibleItems,
   totalNotes,
@@ -751,6 +768,30 @@ export function NoteFeed({
                   <span>
                     {visibleItems.length} {t("search.results")}
                   </span>
+                </div>
+              )}
+
+              {scope === "shared" && (
+                <div className="flex flex-wrap gap-1.5" role="group" aria-label={t("nav.shared")}>
+                  {(["public", "link", "blog", "scheduled"] as const).map((value) => {
+                    const active = value === visibilityFilter;
+                    return (
+                      <button
+                        key={value}
+                        type="button"
+                        aria-pressed={active}
+                        onClick={() => setVisibilityFilter(value)}
+                        className="min-h-[44px] min-w-[44px] rounded-full border px-3 text-sm font-medium"
+                        style={{
+                          borderColor: active ? "var(--accent)" : "var(--border)",
+                          backgroundColor: active ? "var(--accent-soft)" : "var(--surface)",
+                          color: active ? "var(--accent-soft-text)" : "var(--text)",
+                        }}
+                      >
+                        {t(`visibility.${value}`)}
+                      </button>
+                    );
+                  })}
                 </div>
               )}
 

@@ -94,6 +94,7 @@ import type {
   TokenRow,
   TrashRow,
   ViewScope,
+  VisibilityFilter,
 } from "../types";
 
 // Unique ids for images that are still uploading (`pending://<id>` placeholders and previews).
@@ -234,6 +235,7 @@ export function useWorkspace() {
   // a dash, never a cached number that may be a day old.
   const [summaryLoaded, setSummaryLoaded] = useState(false);
   // Organisation: folder tree, pinned/archived/activity views, actor filter.
+  const [visibilityFilter, setVisibilityFilterState] = useState<VisibilityFilter>("public");
   const [scope, setScope] = useState<ViewScope>("all");
   const [folders, setFolders] = useState<FolderRow[]>([]);
   // True once the first `/folders` answer (or a 304 for a cached one) has landed: the sidebar
@@ -313,7 +315,7 @@ export function useWorkspace() {
   // When a background revalidation of this same view fails, the rows stay instead of being
   // replaced by the error card (`— / N` + `다시 시도`): only a view with nothing to show errors.
   const listShownKeyRef = useRef<string | null>(
-    boot.feed ? JSON.stringify(["", "all", null, null, null, boot.sort]) : null,
+    boot.feed ? JSON.stringify(["", "all", null, null, null, boot.sort, null]) : null,
   );
   // The search box's timer and the list's own request. Typing schedules one request; pressing
   // Enter used to fire a second one for the same words (the debounce kept running after the
@@ -334,6 +336,7 @@ export function useWorkspace() {
   const listQueryRef = useRef<{
     q: string;
     scope: ViewScope;
+    visibility?: VisibilityFilter;
     folder: string | null;
     actor: string | null;
     tag: string | null;
@@ -744,11 +747,12 @@ export function useWorkspace() {
 
   const loadList = async (
     q = searchTermRef.current,
-    opts?: { scope?: ViewScope; folder?: string | null; actor?: string | null; tag?: string | null; sort?: SortOrder },
+    opts?: { scope?: ViewScope; visibility?: VisibilityFilter; folder?: string | null; actor?: string | null; tag?: string | null; sort?: SortOrder },
   ) => {
     // Any list the reader navigates to replaces the viewer-test page.
     leaveViewerTest();
     const wantedScope = opts?.scope ?? scope;
+    const visibility = wantedScope === "shared" ? opts?.visibility ?? visibilityFilter : undefined;
     const wantedFolder = opts?.folder !== undefined ? opts.folder : folderFilter;
     const wantedActor = opts?.actor !== undefined ? opts.actor : actorFilter;
     if (wantedScope === "activity") {
@@ -762,18 +766,18 @@ export function useWorkspace() {
     const wantedSort = opts?.sort ?? sortOrder;
     // What the reader is asking to see: a failure may keep the rows already shown only when
     // this is the same view they belong to (a filter change has nothing to show yet).
-    const viewKey = JSON.stringify([q.trim(), wantedScope, wantedFolder, wantedActor, wantedTag, wantedSort]);
+    const viewKey = JSON.stringify([q.trim(), wantedScope, wantedFolder, wantedActor, wantedTag, wantedSort, visibility]);
     const sameViewShown = listShownKeyRef.current === viewKey;
     // Which `/query` answer owns the list. A filter, a search or a scope change issues a new
     // request; the older one may still be on the wire, and its rows must not overwrite the newer
     // answer (the classic "click All notes, see the tag's page arrive last" bug).
     const reqId = ++listReqRef.current;
-    listQueryRef.current = { q, scope: wantedScope, folder: wantedFolder, actor: wantedActor, tag: wantedTag, sort: wantedSort };
-    // One snapshot per (search, scope, folder, actor, tag, sort). A search answer is per-keystroke and
+    listQueryRef.current = { q, visibility, scope: wantedScope, folder: wantedFolder, actor: wantedActor, tag: wantedTag, sort: wantedSort };
+    // One snapshot per (search, scope, visibility, folder, actor, tag, sort). A search answer is per-keystroke and
     // stays on the network; every scope the reader lands on is cached.
     const snapshotKey = q.trim()
       ? null
-      : listCacheKey({ surface: "query", scope: wantedScope, folder: wantedFolder, actor: wantedActor, tag: wantedTag, sort: wantedSort });
+      : listCacheKey({ surface: "query", visibility, scope: wantedScope, folder: wantedFolder, actor: wantedActor, tag: wantedTag, sort: wantedSort });
     // 0ms paint: the list this reader last saw in this scope, drawn before the network answers.
     const snapshot = snapshotKey ? listCache.peek<ListPageBody>(snapshotKey) : null;
     // Only the whole live workspace teaches the chrome its totals: a cached archive/folder/tag
@@ -806,7 +810,7 @@ export function useWorkspace() {
       // "고정된 메모" is a server scope too, so the list holds exactly the pinned notes (and the
       // tag counts, asked for with the same filter, describe exactly that list).
       if (wantedScope === "pinned") params.set("pinned", "1");
-      if (wantedScope === "shared") params.set("shared", "1");
+      if (visibility) params.set("visibility", visibility);
       if (wantedFolder !== null) params.set("folder", wantedFolder);
       if (wantedActor) params.set("actor", wantedActor);
       // #12: the tag filter is a server-side scope, so it reaches notes past the first page.
@@ -1121,7 +1125,7 @@ export function useWorkspace() {
       if (q.trim()) params.set("q", q.trim());
       if (query.scope === "archived") params.set("status", "archived");
       if (query.scope === "pinned") params.set("pinned", "1");
-      if (query.scope === "shared") params.set("shared", "1");
+      if (query.visibility) params.set("visibility", query.visibility);
       if (query.folder !== null) params.set("folder", query.folder);
       if (query.actor) params.set("actor", query.actor);
       if (query.tag) params.set("tag", query.tag);
@@ -1924,7 +1928,7 @@ export function useWorkspace() {
       window.removeEventListener("pageshow", onPageShow);
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [token, publicShareRoute, scope, folderFilter, actorFilter, tagFilter, sortOrder]);
+  }, [token, publicShareRoute, scope, folderFilter, actorFilter, tagFilter, sortOrder, visibilityFilter]);
 
   // Motion. Each appearance animates once; the end state is committed so nothing snaps or
   // flickers when the animation is torn down. What plays is the reader's setting (`motion.ts`):
@@ -2012,7 +2016,7 @@ export function useWorkspace() {
     }, 300);
     return cancelSearchTimer;
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [searchText, searchOpen]);
+  }, [searchText, searchOpen, scope, visibilityFilter]);
 
   useLayoutEffect(() => {
     const el = mainRef.current;
@@ -2612,6 +2616,12 @@ export function useWorkspace() {
   };
 
   // --- Organisation views: every switch reloads the list with its own scope -------------
+  const setVisibilityFilter = (next: VisibilityFilter) => {
+    if (next === visibilityFilter) return;
+    setVisibilityFilterState(next);
+    void loadList(searchTermRef.current, { scope: "shared", visibility: next });
+  };
+
   const applyScope = (next: ViewScope) => {
     leaveOpenNote();
     setStatsOpen(false);
@@ -2619,6 +2629,7 @@ export function useWorkspace() {
     // while the sidebar answers nothing ("먹통").
     leaveViewerTest();
     setScope(next);
+    if (next === "shared") setVisibilityFilterState("public");
     setTagFilter(null);
     if (next === "activity") {
       void loadActivity();
@@ -2628,7 +2639,7 @@ export function useWorkspace() {
       // The graph screen fetches the whole workspace itself; the note list stays as it was.
       return;
     }
-    void loadList(searchTermRef.current, { scope: next, tag: null });
+    void loadList(searchTermRef.current, { scope: next, tag: null, visibility: "public" });
   };
 
   const selectFolder = (folder: string | null) => {
@@ -3847,7 +3858,7 @@ export function useWorkspace() {
     let rows: MemoSummary[];
     if (searchOpen && pendingQuery !== search) {
       const needle = pendingQuery.toLowerCase();
-      rows = allItems.filter((item) => matchesListText(item, needle));
+      rows = (scope === "shared" ? items : allItems).filter((item) => matchesListText(item, needle));
     } else {
       rows = scope === "pinned" ? items.filter((item) => Boolean(item.pinned)) : items;
     }
@@ -3905,7 +3916,7 @@ export function useWorkspace() {
   // What the shell reads: the screen's state, its handlers, and the derived values it draws.
   const readOnly = demoMode || myRole === "read";
   // Same tuple `loadList` settles under: a search/filter change is pending until its own answer lands.
-  const currentViewKey = JSON.stringify([search.trim(), scope, folderFilter, actorFilter, tagFilter, sortOrder]);
+  const currentViewKey = JSON.stringify([search.trim(), scope, folderFilter, actorFilter, tagFilter, sortOrder, scope === "shared" ? visibilityFilter : null]);
   const listPending = listSettledKey !== currentViewKey;
   return { listPending, locale, setLocale, t, theme, setTheme, motion, setMotion, themeMenuOpen, setThemeMenuOpen, accountMenuOpen,
     setAccountMenuOpen, accountSub, setAccountSub, token, pwOpen, setPwOpen, pwCurrent, setPwCurrent, pwNext,
@@ -3915,7 +3926,7 @@ export function useWorkspace() {
     drawerOverlayRef, toastRef, viewMode, setViewMode, items, workspaceTotal, listLoading, listError, totalNotes,
     summary, summaryLoaded, tagsLoaded, loadSummary,
     nextCursor, loadingMore, search, setSearch, searchText, setSearchText, searchOpen, setSearchOpen, tagFilter,
-    setTagFilter, scope, setScope, folders, folderPaths, foldersLoaded, folderFilter, setFolderFilter, collapsedFolders,
+    setTagFilter, scope, setScope, visibilityFilter, setVisibilityFilter, folders, folderPaths, foldersLoaded, folderFilter, setFolderFilter, collapsedFolders,
     actorFilter, setActorFilter, activityRows, activityLoading, activityError, lightbox, setLightbox, docPreview,
     setDocPreview, viewerTestRoute, openViewerTest, historyDiff, setHistoryDiff, inviteExpiry, setInviteExpiry, keepOriginal,
     setKeepOriginal, composerFolder, setComposerFolder, composerTab, setComposerTab, editFolder, setEditFolder,

@@ -70,6 +70,7 @@ const MCP_TOOLS = [
         offset: { type: "integer", minimum: 0 },
         cursor: { type: "string", description: "next_cursor from the previous page (off|<n> or keyset)" },
         status: { type: "string", enum: ["normal", "archived", "all"] },
+        visibility: { type: "string", enum: ["public", "link", "blog", "scheduled"] },
         folder: { type: "string" },
         actor: { type: "string" },
         tag: { type: "string" },
@@ -871,6 +872,8 @@ export function registerMcpRoute(app: App, prefix: ApiPrefix, ctx: AppContext): 
             };
             const cursor = textArg("cursor");
             const status = textArg("status");
+            const visibility = textArg("visibility");
+            if (!visibility.ok) return rpcError(-32602, "Invalid visibility", "invalid_visibility");
             const folder = textArg("folder");
             const actor = textArg("actor");
             const tag = textArg("tag");
@@ -905,6 +908,7 @@ export function registerMcpRoute(app: App, prefix: ApiPrefix, ctx: AppContext): 
               limit: args.limit === undefined ? undefined : String(args.limit),
               offset: args.offset === undefined ? undefined : String(args.offset),
               cursor: (cursor as { value: string | undefined }).value,
+              visibility: visibility.value,
               status: (status as { value: string | undefined }).value,
               folder: (folder as { value: string | undefined }).value,
               actor: (actor as { value: string | undefined }).value,

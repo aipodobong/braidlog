@@ -99,7 +99,10 @@ it("목록의 공유 조회만 실패하면 모든 행을 미확인으로 표시
 
 it("정상 응답은 boolean을 유지하고 반복 해제도 성공한다", async () => {
   const { id, share } = await setup();
-  expect(await (await share()).json()).toEqual({ ok: true, id, shared: false, share_state: "private" });
+  expect(await (await share()).json()).toEqual({
+    ok: true, id, shared: false, share_state: "private",
+    visibility: { link: "none", blog: "none", published_version: null, current_version: 1, modified: false },
+  });
   for (const method of ["POST", "POST", "GET"]) {
     expect(await (await share(method)).json()).toMatchObject({ ok: true, id, shared: true, share_state: "public" });
   }

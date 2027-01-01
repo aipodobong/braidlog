@@ -135,6 +135,7 @@ export const BLOG_DDL: string[] = [
      published_at TEXT NOT NULL,
      published_by TEXT NOT NULL,
      last_synced_at TEXT NOT NULL,
+     published_version INTEGER,
      canonical_url TEXT,
      hreflang_en_url TEXT
    )`,
@@ -402,6 +403,7 @@ export function ensurePublicBlogSchema(db: DatabaseSync): void {
       published_at TEXT NOT NULL,
       published_by TEXT NOT NULL,
       last_synced_at TEXT NOT NULL,
+      published_version INTEGER,
       canonical_url TEXT,
       hreflang_en_url TEXT
     )`);
@@ -487,6 +489,7 @@ export function ensurePublicBlogSchema(db: DatabaseSync): void {
  * reason — that file must pass over the live database, whose 140 notes are not re-creatable.
  */
 export const BLOG_EXTRA_COLUMNS: Array<{ table: string; column: string; ddl: string }> = [
+  { table: "public_posts", column: "published_version", ddl: "ALTER TABLE public_posts ADD COLUMN published_version INTEGER" },
   { table: "public_posts", column: "draft_html", ddl: "ALTER TABLE public_posts ADD COLUMN draft_html TEXT" },
   { table: "public_posts", column: "draft_html_at", ddl: "ALTER TABLE public_posts ADD COLUMN draft_html_at TEXT" },
   { table: "public_posts", column: "draft_html_by", ddl: "ALTER TABLE public_posts ADD COLUMN draft_html_by TEXT" },

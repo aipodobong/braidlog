@@ -1,3 +1,4 @@
+import { LIVE_POST_SQL } from "../notes/visibility.js";
 import { readPublicShare } from "../../lib/public-share.js";
 import { scanPublicHtml } from "../../lib/public-html.js";
 // Public Blog Mode — route handlers.
@@ -47,9 +48,7 @@ import type { ApiPrefix, App, AuthIdentity } from "../types.js";
  * scheduled post cannot leak through a sitemap, an RSS feed or a cached index one tick early.
  */
 const LIVE_SQL =
-  `status = 'normal' AND published_at <= ?
-   AND (scheduled_at IS NULL OR (scheduled_at <= ? AND schedule_status = 'done'))
-   AND COALESCE(schedule_status, '') <> 'canceled'
+  `${LIVE_POST_SQL}
    AND EXISTS (SELECT 1 FROM memos m WHERE m.id = public_posts.memo_id AND m.status = 'normal')`;
 
 const SLUG_RE = /^[\p{L}\p{N}]+(?:-[\p{L}\p{N}]+)*$/u;
@@ -303,7 +302,8 @@ export function registerPublicBlogRoutes(app: App, prefix: ApiPrefix, ctx: AppCo
       content: string;
       updated_at: string;
       created_at: string;
-    }>("SELECT id, title, content, updated_at, created_at FROM memos WHERE id = ? AND status = 'normal'", [body.memo_id]);
+      version: number;
+    }>("SELECT id, title, content, updated_at, created_at, version FROM memos WHERE id = ? AND status = 'normal'", [body.memo_id]);
 
     if (!memo) {
       return c.text(errText("page_not_found", 404).body, 404);
@@ -408,7 +408,7 @@ export function registerPublicBlogRoutes(app: App, prefix: ApiPrefix, ctx: AppCo
                       series_id = ?, series_part = ?, series_total = ?, status = 'normal',
                       schedule_status = NULL, scheduled_at = NULL,
                       draft_html = ?, draft_html_at = ?, draft_html_by = ?, published_html = ?, html_baked_at = ?,
-                      published_by = ?, last_synced_at = ?, canonical_url = ?, hreflang_en_url = ?
+                      published_by = ?, last_synced_at = ?, published_version = ?, canonical_url = ?, hreflang_en_url = ?
                 WHERE id = ? AND status = 'deleted'`,
               [
                 slug,
@@ -423,14 +423,15 @@ export function registerPublicBlogRoutes(app: App, prefix: ApiPrefix, ctx: AppCo
                 ...bakeParams,
                 auth.agentId,
                 now,
+                memo.version,
                 canonicalUrl,
                 hreflangEnUrl,
                 existing.id,
               ],
             )
           : await deps.storage.execute(
-              `INSERT INTO public_posts (id, memo_id, slug, title, content_md, excerpt_md, og_video_url, og_image_url, series_id, series_part, series_total, status, published_at, published_by, last_synced_at, canonical_url, hreflang_en_url, draft_html, draft_html_at, draft_html_by, published_html, html_baked_at)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'normal', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+              `INSERT INTO public_posts (id, memo_id, slug, title, content_md, excerpt_md, og_video_url, og_image_url, series_id, series_part, series_total, status, published_at, published_by, last_synced_at, published_version, canonical_url, hreflang_en_url, draft_html, draft_html_at, draft_html_by, published_html, html_baked_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'normal', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
            ON CONFLICT(memo_id) DO NOTHING`,
               [
                 postId,
@@ -447,6 +448,7 @@ export function registerPublicBlogRoutes(app: App, prefix: ApiPrefix, ctx: AppCo
                 now,
                 auth.agentId,
                 now,
+                memo.version,
                 canonicalUrl,
                 hreflangEnUrl,
                 ...bakeParams,

@@ -1,3 +1,4 @@
+import { noteVisibility, visibilityPosts } from "../notes/visibility.js";
 import { readPublicShare, sharePiiCount, type ShareMemo } from "../../lib/public-share.js";
 // Comments and public sharing of a single note.
 import { MAX_COMMENT_BYTES } from "../constants.js";
@@ -364,10 +365,15 @@ export function registerCommentShareRoutes(app: App, prefix: ApiPrefix, ctx: App
         const id = (await resolveMemoId(deps.storage, c.req.param("id"))).id;
         const row = await deps.storage
           .first<{ token: string; created_at: string }>("SELECT token, created_at FROM public_shares WHERE memo_id = ?", [id]);
+        const memo = await deps.storage.first<{ id: string; version: number; status: string; updated_at: string }>(
+          "SELECT id, version, status, updated_at FROM memos WHERE id = ?", [id],
+        );
+        const posts = await visibilityPosts(deps.storage, [id]);
         return c.json({
           ok: true,
           id,
           shared: Boolean(row),
+          ...(memo && { visibility: noteVisibility(memo, Boolean(row), posts, Date.now()) }),
           share_state: row ? "public" : "private",
           ...(row && mayReadToken ? { token: row.token, path: `/p/${row.token}`, created_at: row.created_at } : {}),
         });
