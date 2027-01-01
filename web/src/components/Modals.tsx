@@ -11,6 +11,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import type { Dispatch, RefObject, SetStateAction } from "react";
 import { Copy, Globe, Lock, RotateCcw, Share2, Sparkles, Trash2, UserPlus, X } from "lucide-react";
 import type { createTranslator, Locale } from "../i18n";
+import type { ShareInfo, ShareExpiry } from "../hooks/useWorkspace";
 import { lineDiff } from "../lib/diff";
 import { MarkdownView } from "../lib/markdown";
 import { proxiedImageSrc } from "../lib/image-src";
@@ -42,10 +43,11 @@ export interface ModalsProps {
   shareOpen: boolean;
   setShareOpen: Dispatch<SetStateAction<boolean>>;
   shareBusy: boolean;
-  shareInfo: { shared: boolean; token?: string; path?: string } | null;
+  shareInfo: ShareInfo | null;
   shareState: "loading" | "ready" | "error";
   retryShare: () => void;
   shareUrl: string;
+  setShareExpiry: (expiry: ShareExpiry) => void;
   setShareEnabled: (enabled: boolean) => void;
   copyText: (text: string) => Promise<boolean>;
   shareCopied: boolean;
@@ -146,6 +148,7 @@ export function Modals({
   retryShare,
   shareUrl,
   setShareEnabled,
+  setShareExpiry,
   copyText,
   shareCopied,
   setShareCopied,
@@ -339,6 +342,14 @@ export function Modals({
     setImportDropHot(false);
   }, [importOpen]);
 
+  const expiresAt = shareInfo?.expires_at;
+  const remainingDays = expiresAt ? (Date.parse(expiresAt) - Date.now()) / 86_400_000 : Infinity;
+  const expired = shareInfo?.expired || remainingDays <= 0;
+  const presets = [
+    [null, "share.expiryNone"], [1, "share.expiry1d"], [7, "share.expiry7d"], [30, "share.expiry30d"],
+  ] as const;
+  const activeDays = expired ? undefined : !expiresAt ? null
+    : presets.find(([days]) => days !== null && Math.abs(remainingDays - days) <= 0.5)?.[0];
   const numberFormat = new Intl.NumberFormat(locale);
   const formatTransfer = (bytes: number): string => {
     const value = Number(bytes) || 0;
@@ -553,7 +564,7 @@ export function Modals({
                   </button>
                 </div>
 
-                {shareInfo?.shared && shareUrl ? (
+                {shareInfo?.shared && !expired && shareUrl ? (
                   <div>
                     <label className="mb-1 block text-[12px] font-semibold" style={{ color: "var(--muted)" }}>
                       {t("share.linkLabel")}
@@ -592,8 +603,32 @@ export function Modals({
                   </div>
                 ) : (
                   <p className="text-[12px] leading-relaxed" style={{ color: "var(--muted)" }}>
-                    {t("share.offHint")}
+                    {expired ? t("share.expiredHint") : t("share.offHint")}
                   </p>
+                )}
+
+                {(shareInfo?.shared || expired) && (
+                  <div role="group" aria-label={t("share.expiryLabel")}
+                    className="mt-2 flex flex-wrap items-center text-[12px]" style={{ color: "var(--muted)" }}>
+                    <span className="mr-2 font-semibold">{t("share.expiryLabel")}</span>
+                    {presets.map(([days, label]) => (
+                      <button key={label} type="button" disabled={shareBusy}
+                        aria-pressed={activeDays === days}
+                        className="h-8 px-2.5 text-[12px] hover:bg-white/5 disabled:opacity-50"
+                        style={activeDays === days ? { color: "var(--accent)", boxShadow: "inset 0 -2px var(--accent)" } : undefined}
+                        onClick={() => setShareExpiry(days === null ? { expires_at: null } : { expires_in_days: days })}
+                      >
+                        {t(label)}
+                      </button>
+                    ))}
+                    {!expired && expiresAt && activeDays === undefined && (
+                      <time className="w-full" dateTime={expiresAt}>
+                        {t("share.expiryAt").replace("{at}", new Date(expiresAt).toLocaleString(locale, {
+                          year: "numeric", month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit", hourCycle: "h23",
+                        }))}
+                      </time>
+                    )}
+                  </div>
                 )}
 
                 {detail?.id && !demoMode && (

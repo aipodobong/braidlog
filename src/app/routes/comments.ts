@@ -13,8 +13,44 @@ import { resolveMemoId } from "./notes.js";
 import type { AppContext } from "../context.js";
 import type { ApiPrefix, App } from "../types.js";
 
+type ShareLink = { token: string; created_at: string; expires_at: string | null };
+const DAY_MS = 86_400_000;
+
+// Omitted preserves the existing deadline, explicit null removes it.
+function parseExpiry(body: unknown, now: number): string | null | undefined | false {
+  if (!body || typeof body !== "object") return undefined;
+  if ("expires_in_days" in body) {
+    const days = body.expires_in_days;
+    if ("expires_at" in body || typeof days !== "number" || !Number.isInteger(days) || days < 1 || days > 365) return false;
+    return new Date(now + days * DAY_MS).toISOString();
+  }
+  if (!("expires_at" in body)) return undefined;
+  const at = body.expires_at;
+  if (at === null) return null;
+  if (typeof at !== "string" || !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(:\d{2}(\.\d+)?)?(Z|[+-]\d{2}:?\d{2})$/i.test(at)) return false;
+  const time = Date.parse(at);
+  if (!Number.isFinite(time) || time <= now || time > now + 366 * DAY_MS) return false;
+  // Date.parse normalizes some impossible dates (e.g. February 30).
+  const date = at.slice(0, 10);
+  if (new Date(date).toISOString().slice(0, 10) !== date) return false;
+  return new Date(time).toISOString();
+}
+
+function linkState(row: ShareLink | null, mayReadToken: boolean, now = Date.now()) {
+  const expires_at = row?.expires_at ?? null;
+  const expired = expires_at !== null && expires_at <= new Date(now).toISOString();
+  const shared = !!row && !expired;
+  return {
+    shared, share_state: shared ? "public" : "private", expires_at, expired,
+    ...(row && shared && mayReadToken ? { token: row.token, path: `/p/${row.token}`, created_at: row.created_at } : {}),
+  };
+}
+
 export function registerCommentShareRoutes(app: App, prefix: ApiPrefix, ctx: AppContext): void {
   const { deps, actorSet, ensureExtraTables, authenticate, emitChange } = ctx;
+  const lookupShare = (id: string) => deps.storage.first<ShareLink>(
+    "SELECT token, created_at, expires_at FROM public_shares WHERE memo_id = ?", [id],
+  );
 
     // 2e. Comments — read+ to list, write+ to post (the author is always the token identity).
     app.get(`${prefix}/pages/:id/comments`, async (c) => {
@@ -363,19 +399,16 @@ export function registerCommentShareRoutes(app: App, prefix: ApiPrefix, ctx: App
       if (readyErr) return readyErr;
       try {
         const id = (await resolveMemoId(deps.storage, c.req.param("id"))).id;
-        const row = await deps.storage
-          .first<{ token: string; created_at: string }>("SELECT token, created_at FROM public_shares WHERE memo_id = ?", [id]);
+        const row = await lookupShare(id);
         const memo = await deps.storage.first<{ id: string; version: number; status: string; updated_at: string }>(
           "SELECT id, version, status, updated_at FROM memos WHERE id = ?", [id],
         );
         const posts = await visibilityPosts(deps.storage, [id]);
+        const now = Date.now();
+        const state = linkState(row, mayReadToken, now);
         return c.json({
-          ok: true,
-          id,
-          shared: Boolean(row),
-          ...(memo && { visibility: noteVisibility(memo, Boolean(row), posts, Date.now()) }),
-          share_state: row ? "public" : "private",
-          ...(row && mayReadToken ? { token: row.token, path: `/p/${row.token}`, created_at: row.created_at } : {}),
+          ok: true, id, ...state,
+          ...(memo && { visibility: noteVisibility(memo, state.shared, posts, now) }),
         });
       } catch {
         return c.json({ ok: false, error: "ERR|share_state_unavailable", share_state: "unknown" }, 503);
@@ -403,37 +436,39 @@ export function registerCommentShareRoutes(app: App, prefix: ApiPrefix, ctx: App
         const count = sharePiiCount(memo);
         if (count) return c.json({ ok: false, error: "ERR|pii_detected", count }, 400);
 
-        const lookup = () => deps.storage.first<{ token: string; created_at: string }>(
-          "SELECT token, created_at FROM public_shares WHERE memo_id = ?",
-          [id],
-        );
-        let share = await lookup();
-        const now = new Date().toISOString();
+        const body = await c.req.json<unknown>().catch(() => undefined);
+        const timestamp = Date.now();
+        const expiry = parseExpiry(body, timestamp);
+        if (expiry === false) return c.json({ ok: false, error: "ERR|invalid_expires_at" }, 400);
+        let share = await lookupShare(id);
+        const now = new Date(timestamp).toISOString();
         const snapshot = [memo.title, memo.content, memo.tags_json, memo.version];
         if (!share) {
           const token = shareToken();
           const created = await deps.storage.execute(
             `INSERT INTO public_shares
-               (memo_id, token, created_at, updated_at, share_title, share_content, share_tags_json, approved_version)
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(memo_id) DO NOTHING`,
-            [id, token, now, now, ...snapshot],
+               (memo_id, token, created_at, updated_at, share_title, share_content, share_tags_json, approved_version, expires_at)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(memo_id) DO NOTHING`,
+            [id, token, now, now, ...snapshot, expiry ?? null],
           );
           if (created.changes) {
-            return c.json({ ok: true, id, shared: true, share_state: "public", token, path: `/p/${token}`, created_at: now }, 201);
+            const state = linkState({ token, created_at: now, expires_at: expiry ?? null }, true);
+            return c.json({ ok: true, id, ...state }, 201);
           }
           // A concurrent creator won. Approve on its link, just like a repeat POST.
-          share = await lookup();
+          share = await lookupShare(id);
           if (!share) return c.json({ ok: false, error: "ERR|share_create_failed" }, 503);
         }
-        const { token, created_at } = share;
         // A delayed approval must not overwrite a newer snapshot or recreate a revoked link.
-        await deps.storage.execute(
+        const updated = await deps.storage.execute(
           `UPDATE public_shares SET share_title = ?, share_content = ?, share_tags_json = ?,
-             approved_version = ?, updated_at = ?
+             approved_version = ?, updated_at = ?${expiry === undefined ? "" : ", expires_at = ?"}
            WHERE memo_id = ? AND token = ? AND (approved_version IS NULL OR approved_version <= ?)`,
-          [...snapshot, now, id, token, memo.version],
+          [...snapshot, now, ...(expiry === undefined ? [] : [expiry]), id, share.token, memo.version],
         );
-        return c.json({ ok: true, id, shared: true, share_state: "public", token, path: `/p/${token}`, created_at });
+        const current = updated.changes ? await lookupShare(id) : null;
+        if (!current || current.token !== share.token) return c.json({ ok: false, error: "ERR|share_create_failed" }, 503);
+        return c.json({ ok: true, id, ...linkState(current, true) });
       } catch {
         return c.json({ ok: false, error: "ERR|share_create_failed" }, 503);
       }

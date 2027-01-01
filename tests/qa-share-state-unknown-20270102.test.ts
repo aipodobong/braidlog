@@ -55,7 +55,7 @@ async function setup() {
 
 it("공유 조회 실패는 비공개가 아닌 미확인으로 응답한다", async () => {
   const { share } = await setup();
-  storage.fail = "SELECT token, created_at FROM public_shares";
+  storage.fail = "SELECT token, created_at, expires_at FROM public_shares";
   const res = await share();
   expect(res.status).toBe(503);
   expect(await res.json()).toEqual({ ok: false, error: "ERR|share_state_unavailable", share_state: "unknown" });
@@ -72,7 +72,7 @@ it("해제 실패 후에도 실제 공유 행이 남아 있다", async () => {
   expect(await (await share()).json()).toMatchObject({ shared: true, share_state: "public" });
 });
 
-it.each(["INSERT INTO public_shares", "SELECT token, created_at FROM public_shares"])(
+it.each(["INSERT INTO public_shares", "SELECT token, created_at, expires_at FROM public_shares"])(
   "공유 생성 중 저장소 오류를 503으로 반환한다 (%s)", async (sql) => {
     const { share } = await setup();
     storage.fail = sql;
@@ -100,7 +100,7 @@ it("목록의 공유 조회만 실패하면 모든 행을 미확인으로 표시
 it("정상 응답은 boolean을 유지하고 반복 해제도 성공한다", async () => {
   const { id, share } = await setup();
   expect(await (await share()).json()).toEqual({
-    ok: true, id, shared: false, share_state: "private",
+    ok: true, id, shared: false, share_state: "private", expires_at: null, expired: false,
     visibility: { link: "none", blog: "none", published_version: null, current_version: 1, modified: false },
   });
   for (const method of ["POST", "POST", "GET"]) {

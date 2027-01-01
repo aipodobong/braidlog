@@ -31,15 +31,17 @@ type ShareRow = ShareMemo & {
   share_content: string | null;
   share_tags_json: string | null;
   approved_version: number | null;
+  expires_at: string | null;
 };
 
-export async function readPublicShare(storage: StorageAdapter, token: string) {
+export async function readPublicShare(storage: StorageAdapter, token: string, now = Date.now()) {
   const row = await storage.first<ShareRow>(
     `SELECT m.id, m.title, m.content, m.tags_json, m.version, m.status, m.created_at, m.updated_at,
-            s.share_title, s.share_content, s.share_tags_json, s.approved_version
+            s.share_title, s.share_content, s.share_tags_json, s.approved_version, s.expires_at
        FROM public_shares s JOIN memos m ON m.id = s.memo_id
-      WHERE s.token = ? AND m.status != 'trashed'`,
-    [token],
+      WHERE s.token = ? AND m.status != 'trashed'
+        AND (s.expires_at IS NULL OR s.expires_at > ?)`,
+    [token, new Date(now).toISOString()],
   ).catch(() => null);
   if (!row) return null;
 

@@ -19,7 +19,10 @@ export async function noteShareState(
   const id = typeof memo === "string" ? memo : memo.id;
   try {
     const [link, posts, row] = await Promise.all([
-      storage.first("SELECT 1 AS present FROM public_shares WHERE memo_id = ?", [id]),
+      storage.first(
+        "SELECT 1 AS present FROM public_shares WHERE memo_id = ? AND (expires_at IS NULL OR expires_at > ?)",
+        [id, new Date(now).toISOString()],
+      ),
       visibilityPosts(storage, [id]),
       typeof memo === "string"
         ? storage.first<VisibilityMemo>("SELECT id, status, version, updated_at FROM memos WHERE id = ?", [id]).catch(() => null)

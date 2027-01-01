@@ -117,13 +117,15 @@ export async function executeNoteQuery(ctx: AppContext, input: QueryInput): Prom
   // JSON-quoted, so `%"tag"%` matches the whole tag and not a prefix of a longer one.
   const pinnedQuery = String(input.pinned ?? "").trim().toLowerCase();
   if (pinnedQuery === "1" || pinnedQuery === "true") filters.push("m.pinned = 1");
+  const now = Date.now();
+  const nowIso = new Date(now).toISOString();
   const sharedQuery = String(input.shared ?? "").trim().toLowerCase();
   if (sharedQuery === "1" || sharedQuery === "true" || sharedQuery === "yes") {
     filters.push(LINK_SQL);
+    filterParams.push(nowIso);
   }
-  const now = Date.now();
   if (input.visibility != null) {
-    const filter = visibilityFilter(input.visibility, new Date(now).toISOString());
+    const filter = visibilityFilter(input.visibility, nowIso);
     if (!filter) return { ok: false, status: 400, error: "invalid_visibility" };
     filters.push(filter.sql);
     filterParams.push(...filter.params);
@@ -210,7 +212,7 @@ export async function executeNoteQuery(ctx: AppContext, input: QueryInput): Prom
     const ph = ids.map(() => "?").join(",");
     const [shares, posts] = await Promise.all([
       deps.storage.query<{ memo_id: string }>(
-        `SELECT memo_id FROM public_shares WHERE memo_id IN (${ph})`, ids,
+        `SELECT memo_id FROM public_shares WHERE memo_id IN (${ph}) AND (expires_at IS NULL OR expires_at > ?)`, [...ids, nowIso],
       ).catch(() => null),
       visibilityPosts(deps.storage, ids),
     ]);

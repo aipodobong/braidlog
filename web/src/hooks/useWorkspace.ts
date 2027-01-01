@@ -106,7 +106,8 @@ function nextImageJobId(prefix: string): string {
   return `${prefix}-${Date.now().toString(36)}-${imageJobSeq.toString(36)}`;
 }
 
-type ShareInfo = { shared: boolean; token?: string; path?: string };
+export type ShareInfo = { shared: boolean; token?: string; path?: string; expires_at?: string | null; expired?: boolean };
+export type ShareExpiry = { expires_in_days: number } | { expires_at: null };
 
 async function readShareInfo(res: Response): Promise<ShareInfo | null> {
   if (!res.ok) return null;
@@ -114,7 +115,7 @@ async function readShareInfo(res: Response): Promise<ShareInfo | null> {
   if (!data || data.ok === false) return null;
   const shared = data.share_state === undefined ? data.shared
     : data.share_state === "public" ? true : data.share_state === "private" ? false : null;
-  return typeof shared === "boolean" ? { shared, token: data.token, path: data.path } : null;
+  return typeof shared === "boolean" ? { shared, token: data.token, path: data.path, expires_at: data.expires_at, expired: data.expired } : null;
 }
 
 function shareStateOf(shared?: boolean | null): ShareState {
@@ -1611,19 +1612,20 @@ export function useWorkspace() {
     setShareState(info ? "ready" : "error");
   };
 
-  const setShareEnabled = async (enabled: boolean) => {
+  const updateShare = async (enabled: boolean, expiry?: ShareExpiry) => {
     if (!detail || shareBusy) return;
     setShareBusy(true);
     const reqId = ++shareReqRef.current;
     try {
       const res = await fetch(`/api/v1/pages/${encodeURIComponent(detail.id)}/share`, {
         method: enabled ? "POST" : "DELETE",
+        body: expiry && JSON.stringify(expiry),
         headers: authHeaders(),
       });
       const info = await readShareInfo(res);
       if (shareReqRef.current !== reqId) return;
       if (!info) {
-        showToast(res.ok ? t("share.failed") : statusMessage(res.status));
+        showToast(expiry || res.ok ? t("share.failed") : statusMessage(res.status));
         return;
       }
       setShareInfo(info);
@@ -1635,6 +1637,10 @@ export function useWorkspace() {
       if (shareReqRef.current === reqId) setShareBusy(false);
     }
   };
+
+  const setShareExpiry = (expiry: ShareExpiry) => updateShare(true, expiry);
+  const setShareEnabled = (enabled: boolean) =>
+    updateShare(enabled, enabled && !shareInfo?.shared ? { expires_at: null } : undefined);
 
   const shareUrl = shareInfo?.path ? `${window.location.origin}${shareInfo.path}` : "";
 
@@ -3945,7 +3951,7 @@ export function useWorkspace() {
     updateReady, reloadForUpdate,
     commentBusy, commentFileRef, commentImages, setCommentImages, toast, draftRef, editRef, toolbarFileRef, composerFull, setComposerFull,
     editorFull, setEditorFull, showToast, loadList, loadActivity, loadMore, signIn, signOut, changePassword,
-    dropTargetProps, trashDropProps, folderActions: { create: createFolder, rename: renameFolder, remove: deleteFolder, moveUncategorized: moveUncategorizedToFolder }, hideEmptyUncategorized, toggleHideEmptyUncategorized, moveMemoToFolder, trashMemoById, openShare, setShareEnabled, shareUrl, attachCommentFiles, detailId,
+    dropTargetProps, trashDropProps, folderActions: { create: createFolder, rename: renameFolder, remove: deleteFolder, moveUncategorized: moveUncategorizedToFolder }, hideEmptyUncategorized, toggleHideEmptyUncategorized, moveMemoToFolder, trashMemoById, openShare, setShareEnabled, setShareExpiry, shareUrl, attachCommentFiles, detailId,
     loadComments, drawerPanelRef, editAfterLoadRef, openDetailForEdit, openDetail, goHome, closeDetail,
     handleSaveEdit, reloadLatestEdit, applySearch, clearSearch, toggleSearch, toggleTag, applyScope, selectFolder,
     sortOrder, changeSort,

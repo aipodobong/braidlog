@@ -45,7 +45,7 @@ export const FILES_DDL: string[] = [
 export const SHARE_DDL: string[] = [
   `CREATE TABLE IF NOT EXISTS public_shares (
      memo_id TEXT PRIMARY KEY, token TEXT NOT NULL UNIQUE,
-     share_title TEXT, share_content TEXT, share_tags_json TEXT, approved_version INTEGER,
+     share_title TEXT, share_content TEXT, share_tags_json TEXT, approved_version INTEGER, expires_at TEXT,
      created_at TEXT NOT NULL, updated_at TEXT NOT NULL)`,
   "CREATE INDEX IF NOT EXISTS idx_public_shares_token ON public_shares(token)",
 ];
@@ -55,6 +55,7 @@ export const SHARE_COLUMNS = [
   { column: "share_content", ddl: "ALTER TABLE public_shares ADD COLUMN share_content TEXT" },
   { column: "share_tags_json", ddl: "ALTER TABLE public_shares ADD COLUMN share_tags_json TEXT" },
   { column: "approved_version", ddl: "ALTER TABLE public_shares ADD COLUMN approved_version INTEGER" },
+  { column: "expires_at", ddl: "ALTER TABLE public_shares ADD COLUMN expires_at TEXT" },
 ];
 
 export async function ensureShareColumns(storage: StorageAdapter): Promise<void> {

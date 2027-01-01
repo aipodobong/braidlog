@@ -21,11 +21,11 @@ export async function fileAccess(storage: StorageAdapter, key: string): Promise<
   // Safe edits can add files as well as remove them. Only the served copy grants access.
   const shares = await storage.query<{ token: string }>(
     `SELECT s.token FROM public_shares s JOIN memos m ON m.id = s.memo_id
-      WHERE m.status != 'trashed' AND (
+      WHERE m.status != 'trashed' AND (s.expires_at IS NULL OR s.expires_at > ?) AND (
         instr(s.share_content, ?) OR instr(s.share_title, ?) OR
         ((s.share_content IS NULL OR m.version > s.approved_version)
           AND (instr(m.content, ?) OR instr(m.title, ?))))`,
-    [key, key, key, key],
+    [new Date().toISOString(), key, key, key, key],
   );
   for (const { token } of shares) {
     const page = await readPublicShare(storage, token);

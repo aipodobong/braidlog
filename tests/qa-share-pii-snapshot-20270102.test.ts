@@ -119,7 +119,7 @@ it("upgrades old tables idempotently on Node and the Worker adapter path", async
   onTestFinished(() => storage.db.close());
   const columns = async () => (await storage.query<{ name: string }>("PRAGMA table_info(public_shares)")).map(c => c.name);
   const expected = await columns();
-  expect(expected.length).toBe(8);
+  expect(expected.length).toBe(9);
   for (const manual of [false, true]) {
     storage.execRaw("DROP TABLE public_shares;" + migration("0006_public_share"));
     if (manual) storage.execRaw(migration("0019_public_share_snapshot"));

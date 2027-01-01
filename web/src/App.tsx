@@ -180,7 +180,7 @@ export function App() {
     updateReady, reloadForUpdate,
     commentBusy, commentFileRef, toast, draftRef, editRef, toolbarFileRef, composerFull, setComposerFull,
     editorFull, setEditorFull, showToast, loadList, loadActivity, loadMore, signIn, signOut, changePassword,
-    dropTargetProps, trashDropProps, folderActions, hideEmptyUncategorized, toggleHideEmptyUncategorized, moveMemoToFolder, trashMemoById, openShare, setShareEnabled, shareUrl, attachCommentFiles, detailId,
+    dropTargetProps, trashDropProps, folderActions, hideEmptyUncategorized, toggleHideEmptyUncategorized, moveMemoToFolder, trashMemoById, openShare, setShareEnabled, setShareExpiry, shareUrl, attachCommentFiles, detailId,
     loadComments, drawerPanelRef, editAfterLoadRef, openDetailForEdit, openDetail, goHome, closeDetail,
     handleSaveEdit, reloadLatestEdit, applySearch, clearSearch, toggleSearch, toggleTag, applyScope, selectFolder,
     sortOrder, changeSort,
@@ -1121,6 +1121,7 @@ export function App() {
           retryShare={openShare}
           shareUrl={shareUrl}
           setShareEnabled={setShareEnabled}
+          setShareExpiry={setShareExpiry}
           copyText={copyText}
           shareCopied={shareCopied}
           setShareCopied={setShareCopied}

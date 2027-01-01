@@ -7,10 +7,10 @@ export const LIVE_POST_SQL =
    AND (scheduled_at IS NULL OR (scheduled_at <= ? AND schedule_status = 'done'))
    AND COALESCE(schedule_status, '') <> 'canceled'`;
 
-export const LINK_SQL = "EXISTS (SELECT 1 FROM public_shares s WHERE s.memo_id = m.id)";
+export const LINK_SQL = "EXISTS (SELECT 1 FROM public_shares s WHERE s.memo_id = m.id AND (s.expires_at IS NULL OR s.expires_at > ?))";
 
 export function visibilityFilter(value: string, now: string) {
-  if (value === "link") return { sql: LINK_SQL, params: [] };
+  if (value === "link") return { sql: LINK_SQL, params: [now] };
   const postExists = (condition: string) =>
     `EXISTS (SELECT 1 FROM public_posts WHERE memo_id = m.id AND m.status = 'normal' AND ${condition})`;
   if (value === "scheduled") {
@@ -23,7 +23,9 @@ export function visibilityFilter(value: string, now: string) {
   }
   if (value !== "public" && value !== "blog") return null;
   const live = postExists(LIVE_POST_SQL);
-  return { sql: value === "public" ? `(${LINK_SQL} OR ${live})` : live, params: [now, now] };
+  return value === "public"
+    ? { sql: `(${LINK_SQL} OR ${live})`, params: [now, now, now] }
+    : { sql: live, params: [now, now] };
 }
 
 type Post = {
