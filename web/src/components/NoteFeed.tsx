@@ -9,7 +9,7 @@
 
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { Dispatch, RefObject, SetStateAction } from "react";
-import { Activity, ArrowUpDown, Folder, LayoutGrid, List, Pencil, Pin, Search, X } from "lucide-react";
+import { Activity, ArrowUpDown, Folder, LayoutGrid, List, Pin, Search, X } from "lucide-react";
 import { canAutoPrefetch } from "../hooks/useNoteCache";
 import { createTranslator } from "../i18n";
 import type { Locale } from "../i18n";
@@ -293,61 +293,35 @@ const NoteCard = memo(function NoteCard({
     >
       {stripWikiMarks(item.summary_l0)}
     </p>
+    {(item.shared || itemTags.length > 0) && (
       <div
         className={
           viewMode === "gallery"
-            ? // Two columns on a phone leave ~140px for this footer: the tag
-              // chips and the link share the width better stacked than side by
-              // side, where the chips collapsed to “#…” and the metadata was cut.
-              "mt-auto flex flex-col gap-1.5 pt-2.5"
-            : "mt-auto flex items-end justify-between gap-2 pt-2.5"
+            ? "mt-auto flex flex-col gap-1.5 pt-2.5"
+            : "mt-auto pt-2.5"
         }
       >
-      <div className="flex min-w-0 flex-wrap gap-1">
-        {item.shared && (
-          <span className="inline-flex shrink-0 items-center gap-0.5 rounded-full px-1.5 py-0.5 text-xs font-medium"
-            style={{ backgroundColor: "var(--surface-2)", color: "var(--success-text)" }}>
-            🌐 {t("note.publicBadge")}
-          </span>
-        )}
-        {itemTags.map((tag) => (
-          // `--muted` on `--surface-2` was 4.09:1 in the default light theme;
-          // the soft accent text token clears AA in every theme.
-          <span
-            key={tag}
-            className="min-w-14 max-w-full truncate rounded-full px-1.5 py-0.5 text-xs"
-            style={{ backgroundColor: "var(--surface-2)", color: "var(--accent-soft-text)" }}
-          >
-            #{tag}
-          </span>
-        ))}
+        <div className="flex min-w-0 flex-wrap gap-1">
+          {item.shared && (
+            <span className="inline-flex shrink-0 items-center gap-0.5 rounded-full px-1.5 py-0.5 text-xs font-medium"
+              style={{ backgroundColor: "var(--surface-2)", color: "var(--success-text)" }}>
+              🌐 {t("note.publicBadge")}
+            </span>
+          )}
+          {itemTags.map((tag) => (
+            // `--muted` on `--surface-2` was 4.09:1 in the default light theme;
+            // the soft accent text token clears AA in every theme.
+            <span
+              key={tag}
+              className="min-w-14 max-w-full truncate rounded-full px-1.5 py-0.5 text-xs"
+              style={{ backgroundColor: "var(--surface-2)", color: "var(--accent-soft-text)" }}
+            >
+              #{tag}
+            </span>
+          ))}
+        </div>
       </div>
-      <span
-        className={
-          viewMode === "gallery"
-            ? "flex shrink-0 items-center justify-end gap-1 self-end"
-            : "flex shrink-0 items-center gap-1"
-        }
-      >
-        {/* 수정은 카드에서도 한 번에: 목록에서 바로 편집기로 들어간다. */}
-        <button
-          type="button"
-          onClick={(e) => {
-            e.stopPropagation();
-            void actions.openDetailForEdit(item.id);
-          }}
-          aria-label={t("note.edit")}
-          title={t("note.edit")}
-          className="stitch-btn h-7 w-7 justify-center p-0 hover:bg-[var(--surface-2)]"
-          style={{ color: "var(--muted)" }}
-        >
-          <Pencil className="size-3.5" />
-        </button>
-        <span className="text-xs font-medium" style={{ color: "var(--accent-soft-text)" }}>
-          {t("note.expand")} →
-        </span>
-      </span>
-    </div>
+    )}
   </article>
   );
 });
