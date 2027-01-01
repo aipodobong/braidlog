@@ -3,13 +3,15 @@ import { MAX_UPLOAD_BYTES, SAFE_KEY, INLINE_MIME, MULTIPART_OVERHEAD_BYTES } fro
 import { readFormDataCapped } from "../http/body.js";
 import { embedsFileKey, safeFilename, mimeFromKey } from "../http/keys.js";
 import { BlobLimitError } from "../../storage/blob-adapter.js";
+import { fileAccess, fileCookieToken } from "../files/access.js";
+import { folderAllowed } from "../notes/guardrails.js";
 import type { AppContext } from "../context.js";
 import type { ApiPrefix, App } from "../types.js";
 
 export function registerFileRoutes(app: App, prefix: ApiPrefix, ctx: AppContext): void {
   const { deps, authenticate } = ctx;
 
-    // 3b. Attachments: upload (write token) & serve (public, immutable keys)
+    // 3b. Attachments: upload (write token) & serve according to note visibility.
     app.post(`${prefix}/files`, async (c) => {
       const authErr = await authenticate(c, true);
       if (authErr) return authErr;
@@ -82,12 +84,30 @@ export function registerFileRoutes(app: App, prefix: ApiPrefix, ctx: AppContext)
       if (!deps.blob) return c.text("ERR|blob_not_configured", 501);
       const obj = await deps.blob.get(key);
       if (!obj) return c.text("ERR|file_not_found", 404);
+      const access = await fileAccess(deps.storage, key);
+      if (access.kind === "private") {
+        const cookie = c.req.header("authorization") === undefined
+          ? fileCookieToken(c.req.header("cookie")) : undefined;
+        const authErr = await authenticate(cookie ? {
+          req: {
+            method: c.req.method, path: c.req.path,
+            header: k => k.toLowerCase() === "authorization" ? `Bearer ${cookie}` : c.req.header(k),
+          },
+          set: (k, v) => c.set(k, v),
+        } : c, false);
+        if (authErr) return authErr;
+        const { allowedFolders } = c.get("auth");
+        if (allowedFolders != null && !access.folders.some(folder => folderAllowed(allowedFolders, folder))) {
+          return c.text("ERR|folder_scope_denied", 403);
+        }
+        c.header("Vary", "Authorization, Cookie", { append: true });
+      }
       const inline = INLINE_MIME.has(obj.contentType);
       const nameOnly = key.length > 37 ? key.slice(37) : key;
       return c.body(obj.data, 200, {
         "Content-Type": inline ? obj.contentType : "application/octet-stream",
         "Content-Length": String(obj.data.byteLength),
-        "Cache-Control": "public, max-age=31536000, immutable",
+        "Cache-Control": access.kind === "private" ? "private, no-store" : "public, max-age=31536000, immutable",
         "X-Content-Type-Options": "nosniff",
         "Content-Disposition": `${inline ? "inline" : "attachment"}; filename="${nameOnly.replace(/"/g, "")}"`,
       });

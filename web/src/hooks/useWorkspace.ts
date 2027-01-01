@@ -13,6 +13,7 @@ import type { ClipboardEvent as ReactClipboardEvent, DragEvent as ReactDragEvent
 import { createTranslator, isLocaleLoaded, loadLocale, type Locale } from "../i18n";
 import { insertBlockText, insertText, isImageOnlyMarkdown, type EditorKind } from "../lib/editor";
 import { wrapHtmlAsSandboxBlock } from "../lib/html-sandbox-core";
+import { syncFileAuthCookie } from "../lib/file-auth-cookie";
 import { ImageUploadRejected, guardInlineImageBytes, guardInlineImageFile, imageRejectMessageKey, inlineImageMime, type InlineImageReject } from "../lib/image-upload-guard";
 import { compressImage, formatBytes } from "../lib/image-compress";
 import { convertHtmlToMarkdown } from "../lib/clip/html-to-markdown";
@@ -152,6 +153,9 @@ export function useWorkspace() {
   const [accountSub, setAccountSub] = useState<"none" | "lang" | "theme" | "motion">("none");
 
   const [token, setToken] = useState<string>(() => localStorage.getItem("sn2.token") || "");
+  useEffect(() => {
+    syncFileAuthCookie(token);
+  }, [token]);
   // Batch 8-D: the snapshot this reader's last visit wrote, read here — synchronously, inside the
   // first render — so the feed's first card does not wait for an effect and, through it, for
   // `/api/v1/query`. `token` is empty on the sign-in screen, and that read returns nothing.
@@ -1305,6 +1309,7 @@ export function useWorkspace() {
   };
 
   const signOut = async () => {
+    syncFileAuthCookie(null);
     // Tell the server first so the session row goes away with the token; a failed call must not
     // trap the user in a workspace they asked to leave.
     try {
