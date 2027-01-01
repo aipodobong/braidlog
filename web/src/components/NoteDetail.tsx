@@ -102,6 +102,8 @@ export interface NoteDetailProps {
   setMemoFlag: (field: "pinned" | "status") => void;
   openDetail: (id: string) => void;
   openShare: () => void;
+  /** True while the open note has a public share link; the toolbar's share button reads it. */
+  detailShared?: boolean;
   openHistory: () => void;
   handleInsight: () => void;
   onDeleteInsight?: () => void;
@@ -398,6 +400,7 @@ export function NoteDetail({
   setMemoFlag,
   openDetail,
   openShare,
+  detailShared = false,
   openHistory,
   handleInsight,
   onDeleteInsight,
@@ -744,12 +747,26 @@ export function NoteDetail({
                     <button
                       type="button"
                       onClick={() => void openShare()}
-                      aria-label={t("share.button")}
-                      title={t("share.button")}
-                      className="stitch-btn h-11 w-11 shrink-0 justify-center border border-transparent p-0 transition-colors hover:bg-[var(--surface-2)]"
-                      style={{ color: "var(--muted)" }}
+                      aria-pressed={detailShared}
+                      aria-label={detailShared ? t("share.toolbarOn") : t("share.button")}
+                      title={detailShared ? t("share.toolbarOnTitle") : t("share.button")}
+                      data-share-state={detailShared ? "public" : "private"}
+                      className="stitch-btn relative h-11 w-11 shrink-0 justify-center border p-0 transition-colors hover:bg-[var(--surface-2)]"
+                      style={
+                        detailShared
+                          ? { backgroundColor: "var(--success-text)", color: "var(--bg)", borderColor: "var(--success-text)" }
+                          : { color: "var(--muted)", borderColor: "transparent" }
+                      }
                     >
                       <Share2 className="size-4" />
+                      {detailShared ? (
+                        <span
+                          aria-hidden="true"
+                          data-share-dot="public"
+                          className="absolute right-1.5 top-1.5 size-1.5 rounded-full"
+                          style={{ backgroundColor: "var(--bg)" }}
+                        />
+                      ) : null}
                     </button>
                     <span aria-hidden="true" className="mx-0.5 h-4 w-px shrink-0 bg-[var(--border)]" />
                     {/* 관리용 보조 도구: 보관 · 기록 · AI 인사이트 */}

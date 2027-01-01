@@ -231,6 +231,8 @@ export const ZH: LocaleTable = {
   "update.action": "更新",
   "share.on": "知道链接的任何人",
   "share.onTitle": "当前已通过链接公开 — 任何人都可以阅读",
+  "share.toolbarOn": "公开中 · 共享设置",
+  "share.toolbarOnTitle": "当前已公开 — 知道链接的任何人都可以阅读。点击打开共享设置",
   "share.offHint": "当前为私密，链接已关闭，只有你能查看。",
   "share.linkLabel": "共享链接",
   "share.copy": "复制链接",

@@ -153,6 +153,9 @@ export function useWorkspace() {
   const [shareOpen, setShareOpen] = useState(false);
   const [shareBusy, setShareBusy] = useState(false);
   const [shareInfo, setShareInfo] = useState<{ shared: boolean; token?: string; path?: string } | null>(null);
+  // Whether the note on screen has a public link — the toolbar's share button reads this so a
+  // public note is marked before anyone opens the share dialog. `null` = not known yet.
+  const [detailShared, setDetailShared] = useState<boolean | null>(null);
   // A failed share-status read is its own state: treating it as `shared: false` told the reader
   // their note was private when the server had simply not answered.
   const [shareState, setShareState] = useState<"loading" | "ready" | "error">("loading");
@@ -1214,6 +1217,7 @@ export function useWorkspace() {
     setDeleteOpen(false);
     setShareOpen(false);
     setShareInfo(null);
+    setDetailShared(null);
     setShareState("loading");
     setShareBusy(false);
     setShareCopied(false);
@@ -1556,6 +1560,18 @@ export function useWorkspace() {
   };
 
   // --- Share link ------------------------------------------------------------------------
+  /** The note's public share state, or null when the server will not say (scoped token, offline). */
+  const readShareState = async (id: string): Promise<boolean | null> => {
+    try {
+      const res = await fetch(`/api/v1/pages/${encodeURIComponent(id)}/share`, { headers: authHeaders() });
+      if (!res.ok) return null;
+      const data = (await res.json()) as { shared?: boolean };
+      return typeof data.shared === "boolean" ? data.shared : null;
+    } catch {
+      return null;
+    }
+  };
+
   const openShare = async () => {
     if (!detail) return;
     setShareOpen(true);
@@ -1571,6 +1587,7 @@ export function useWorkspace() {
       }
       const data = (await res.json()) as { shared?: boolean; token?: string; path?: string };
       setShareInfo({ shared: Boolean(data.shared), token: data.token, path: data.path });
+      setDetailShared(Boolean(data.shared));
       setShareState("ready");
     } catch {
       setShareState("error");
@@ -1594,6 +1611,7 @@ export function useWorkspace() {
       }
       const data = (await res.json()) as { shared?: boolean; token?: string; path?: string };
       setShareInfo({ shared: Boolean(data.shared), token: data.token, path: data.path });
+      setDetailShared(Boolean(data.shared));
       setShareState("ready");
     } catch {
       showToast(t("share.failed"));
@@ -2168,6 +2186,9 @@ export function useWorkspace() {
     }
     openNoteIdRef.current = id;
     setSelectedId(id);
+    // The list row already knows the public state (0ms); the fresh read below confirms it.
+    const rowShared = (items.find((i) => i.id === id) ?? allItems.find((i) => i.id === id))?.shared;
+    setDetailShared(typeof rowShared === "boolean" ? rowShared : null);
     setEditing(false);
     setEditConflict(null);
     setEditFolderBase("");
@@ -2193,6 +2214,12 @@ export function useWorkspace() {
     setCommentsError(false);
     setCommentsLoading(!cachedComments);
     const commentsRequest = cachedComments ? null : readComments(id);
+    // The public-share marker rides beside the body, never in front of it.
+    const shareRequest = readShareState(id);
+    void shareRequest.then((shared) => {
+      if (detailReqRef.current !== reqId || shared === null) return;
+      setDetailShared(shared);
+    });
     const applyComments = (fetched: CommentsFetch) => {
       if (fetched.status === "ok") {
         setComments(fetched.rows ?? []);
@@ -2337,6 +2364,7 @@ export function useWorkspace() {
     setEditing(false);
     setSelectedId(null);
     setDetail(null);
+    setDetailShared(null);
     setDetailBodyPending(false);
     setDetailPreview(null);
     setDetailError(null);
@@ -3877,7 +3905,7 @@ export function useWorkspace() {
   return { listPending, locale, setLocale, t, theme, setTheme, motion, setMotion, themeMenuOpen, setThemeMenuOpen, accountMenuOpen,
     setAccountMenuOpen, accountSub, setAccountSub, token, pwOpen, setPwOpen, pwCurrent, setPwCurrent, pwNext,
     setPwNext, pwConfirm, setPwConfirm, pwBusy, pwMsg, setPwMsg, dragMemoId, setDragMemoId, dropFolder,
-    setDropFolder, dropTrash, setDropTrash, shareOpen, setShareOpen, shareBusy, shareInfo, commentAttachBusy,
+    setDropFolder, dropTrash, setDropTrash, shareOpen, setShareOpen, shareBusy, shareInfo, detailShared, commentAttachBusy,
     commentDropHot, setCommentDropHot, shareCopied, setShareCopied, shareState, sharePanelRef, toastAction, dismissToast, sessionKey, readOnly, statsError, pwPanelRef, detailPaneRef,
     drawerOverlayRef, toastRef, viewMode, setViewMode, items, workspaceTotal, listLoading, listError, totalNotes,
     summary, summaryLoaded, tagsLoaded, loadSummary,

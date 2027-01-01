@@ -56,6 +56,10 @@ function mockApi() {
         items: [{ id: "c1", content: "댓글입니다", author: "podobong", created_at: "2026-12-19T00:01:00.000Z" }],
       });
     }
+    // The toolbar's public-share marker reads this beside the body (2027-01-02).
+    if (url.includes(`/api/v1/pages/${NOTE_ID}/share`)) {
+      return json(200, { ok: true, id: NOTE_ID, shared: false });
+    }
     if (url.includes(`/api/v1/pages/${NOTE_ID}`)) {
       return json(200, NOTE);
     }
@@ -126,7 +130,7 @@ async function mountAndSettle() {
 function detailFetches(): number {
   return fetchMock.mock.calls.filter(([input]) => {
     const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : (input as Request).url;
-    return url.includes(`/api/v1/pages/${NOTE_ID}`) && !url.includes("/comments");
+    return url.includes(`/api/v1/pages/${NOTE_ID}`) && !url.includes("/comments") && !url.includes("/share");
   }).length;
 }
 

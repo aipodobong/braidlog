@@ -231,6 +231,8 @@ export const JA: LocaleTable = {
   "update.action": "更新",
   "share.on": "リンクを知っている人全員",
   "share.onTitle": "現在リンクで公開中です — 誰でも読めます",
+  "share.toolbarOn": "公開中 · 共有設定",
+  "share.toolbarOnTitle": "現在公開中です — リンクを知っている人全員が読めます。押すと共有設定",
   "share.offHint": "非公開です。リンクはオフで、自分だけが読めます。",
   "share.linkLabel": "共有リンク",
   "share.copy": "リンクをコピー",
