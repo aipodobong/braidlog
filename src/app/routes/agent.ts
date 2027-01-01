@@ -6,7 +6,7 @@ import { noteWebUrl } from "../http/note-url.js";
 import { etagMatches, respondJsonWithEtag, respondTextWithEtag, weakEtagOf } from "../http/respond.js";
 import { intParamClamped, isoSinceParam } from "../../lib/params.js";
 import { parseFieldsParam } from "../../lib/search.js";
-import { buildLocalInsight, diffBlocks, extractHeadingsL1, extractSummaryL0, extractTags, extractTitle, markdownToBlocks, normalizeFolder, normalizeTags, publicBlocks, sha256Hex, stripFrontmatter } from "../../lib/note-utils.js";
+import { buildLocalInsight, diffBlocks, extractHeadingsL1, extractSummaryL0, extractTags, extractTitle, normalizeFolder, normalizeTags, publicBlocks, sha256Hex, stripFrontmatter } from "../../lib/note-utils.js";
 import { carriesScope, checkNoteScope, checkNoteWrite, checkTokenWrite, knownMentionActors, syncMentions, unknownMentionWarnings } from "../notes/guardrails.js";
 import { parseWorkInput, workFromRow, type WorkColumns } from "../../lib/note-work.js";
 import { readContextPack } from "../notes/context-pack.js";
@@ -20,7 +20,8 @@ import { applyDocumentEdge, extractSection } from "../../lib/note-section.js";
 import { filterTodos, normalizeTodoFilter, parseTodos, toggleTodoInContent } from "../../lib/note-todos.js";
 import { resolveCommentParent, withReplyMention } from "../notes/comment-thread.js";
 import { ackAgentInbox, readAgentInbox } from "./inbox.js";
-import { outlineHeadings, resolveMemoId } from "./notes.js";
+import { byteLimits, computeIncrementalRead, outlineHeadings, readJson, validMaxBytes } from "../notes/incremental.js";
+import { resolveMemoId } from "./notes.js";
 import { executeNoteQuery } from "./query.js";
 import { readWorkspaceSummary } from "./summary.js";
 import { formatSyncCursor } from "./sync.js";
@@ -90,13 +91,15 @@ const MCP_TOOLS = [
   {
     name: "read_note",
     description:
-      "Read a note by id (a full UUID or a unique 4-36 character prefix). view=summary|outline|full; since_version returns only changed blocks; section=<heading text> returns only that heading's subtree (h1–h6, optional depth 1..6, occurrence for duplicate headings); todos=open|done|all returns the checkbox list",
+      "Read a note by id (a full UUID or a unique 4-36 character prefix). view=summary|outline|full; since_version returns changed blocks (fallback=full|outline for missing snapshots); max_bytes limits UTF-8 output to 128..200000 bytes; section=<heading text> returns only that heading's subtree (h1–h6, optional depth 1..6, occurrence for duplicate headings); todos=open|done|all returns the checkbox list",
     inputSchema: {
       type: "object",
       properties: {
         id: { type: "string" },
         view: { type: "string", enum: ["summary", "outline", "full"] },
         since_version: { type: "integer", minimum: 1 },
+        fallback: { type: "string", enum: ["full", "outline"] },
+        max_bytes: { type: "integer", ...byteLimits },
         section: { type: "string", description: "heading text (without '#') of the section to read" },
         depth: { type: "integer", minimum: 1, maximum: 6 },
         occurrence: { type: "integer", minimum: 1 },
@@ -957,6 +960,16 @@ export function registerMcpRoute(app: App, prefix: ApiPrefix, ctx: AppContext): 
             if (args.since_version !== undefined && (typeof args.since_version !== "number" || !Number.isInteger(args.since_version) || args.since_version < 1)) {
               return rpcError(-32602, "Invalid params: since_version must be a positive integer", "invalid_since_version");
             }
+            const { fallback, max_bytes: maxBytes } = args;
+            if (fallback !== undefined && fallback !== "full" && fallback !== "outline") {
+              return rpcError(-32602, "Invalid params: fallback must be full or outline", "invalid_fallback");
+            }
+            const invalidLimit = () => rpcError(-32602, "Invalid params: max_bytes must be 128..200000 and fit the required metadata", "invalid_max_bytes");
+            if (maxBytes !== undefined && !validMaxBytes(maxBytes)) return invalidLimit();
+            const readResult = (body: Record<string, unknown>) => {
+              const wire = readJson(row, body, maxBytes);
+              return wire === null ? invalidLimit() : rawTextResult(wire);
+            };
             if (args.todos !== undefined) {
               if (typeof args.todos !== "string" || !["open", "done", "all"].includes(args.todos.trim().toLowerCase())) {
                 return rpcError(-32602, "Invalid params: todos must be open, done or all", "invalid_todos");
@@ -964,7 +977,7 @@ export function registerMcpRoute(app: App, prefix: ApiPrefix, ctx: AppContext): 
               const filter = normalizeTodoFilter(args.todos);
               const parsedTodos = parseTodos(row.content);
               const filteredTodos = filterTodos(parsedTodos.todos, filter);
-              return textResult({
+              return readResult({
                 ok: true,
                 id: row.id,
                 title: row.title,
@@ -995,7 +1008,7 @@ export function registerMcpRoute(app: App, prefix: ApiPrefix, ctx: AppContext): 
               if (!slice.found) {
                 return rpcError(-32602, `Section not found. Available: ${slice.available.map((h) => h.text).join(" | ")}`, "section_not_found");
               }
-              return textResult({
+              return readResult({
                 ok: true,
                 id: row.id,
                 title: row.title,
@@ -1013,41 +1026,15 @@ export function registerMcpRoute(app: App, prefix: ApiPrefix, ctx: AppContext): 
               });
             }
             if (view === "summary") {
-              return textResult({ id: row.id, title: row.title, summary_l0: row.summary_l0, version: row.version, work: rowWork });
+              return readResult({ id: row.id, title: row.title, summary_l0: row.summary_l0, version: row.version, work: rowWork });
             }
             if (view === "outline") {
-              return textResult({ id: row.id, title: row.title, headings: outlineHeadings(row), version: row.version, work: rowWork });
+              return readResult({ id: row.id, title: row.title, headings: outlineHeadings(row), version: row.version, work: rowWork });
             }
             if (typeof args.since_version === "number") {
-              const sinceVersion = args.since_version;
-              if (sinceVersion >= row.version) {
-                return textResult({
-                  id: row.id,
-                  version: row.version,
-                  since_version: sinceVersion,
-                  mode: "diff",
-                  changed_blocks: [],
-                  removed_block_ids: [],
-                  unchanged_count: markdownToBlocks(row.content).length,
-                });
-              }
-              const snapshot = await deps.storage.first<{ content: string }>(
-                "SELECT content FROM memo_snapshots WHERE memo_id = ? AND version = ? ORDER BY created_at DESC LIMIT 1",
-                [row.id, sinceVersion],
-              );
-              if (snapshot) {
-                const diff = diffBlocks(snapshot.content, row.content);
-                return textResult({
-                  id: row.id,
-                  version: row.version,
-                  since_version: sinceVersion,
-                  mode: "diff",
-                  changed_blocks: publicBlocks(diff.changed_blocks),
-                  removed_block_ids: diff.removed_block_ids,
-                  unchanged_count: diff.unchanged_count,
-                });
-              }
-              return textResult({
+              const result = await computeIncrementalRead(deps.storage, row, { sinceVersion: args.since_version, fallback });
+              if (result.kind !== "fallback_full") return readResult(result.body);
+              return readResult({
                 id: row.id,
                 title: row.title,
                 content: row.content,
@@ -1056,7 +1043,7 @@ export function registerMcpRoute(app: App, prefix: ApiPrefix, ctx: AppContext): 
                 diff_fallback: "snapshot_not_found",
               });
             }
-            return textResult({ id: row.id, title: row.title, content: row.content, version: row.version, status: row.status, work: rowWork });
+            return readResult({ id: row.id, title: row.title, content: row.content, version: row.version, status: row.status, work: rowWork });
           }
           if (name === "ingest_note") {
             const auth = c.get("auth");

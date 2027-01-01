@@ -1,3 +1,4 @@
+import { computeIncrementalRead, diffToon, outlineHeadings, outlineToon, readJson, readToon, validMaxBytes } from "../notes/incremental.js";
 import { blogTransition } from "../../lib/blog-lifecycle.js";
 // One note: read, block patch, full replace, organise, delete and restore.
 import { MAX_TAGS, MAX_INGEST_BYTES, FILE_REF_RE } from "../constants.js";
@@ -10,7 +11,7 @@ import { parseExplicitTags, tagsTooLong, mergeTags, parseMemoMeta } from "../not
 import { canonicalIdPrefix } from "../../lib/note-id.js";
 import { intParam } from "../../lib/params.js";
 import { parseFieldsParam, projectFields } from "../../lib/search.js";
-import { blocksToMarkdown, classifyActor, diffBlocks, extractHeadingsL1, extractSummaryL0, extractTitle, foldLargeBlocks, markdownToBlocks, publicBlocks, replaceCodeBlockText, stripFrontmatter } from "../../lib/note-utils.js";
+import { blocksToMarkdown, classifyActor, extractHeadingsL1, extractSummaryL0, extractTitle, foldLargeBlocks, markdownToBlocks, publicBlocks, replaceCodeBlockText, stripFrontmatter } from "../../lib/note-utils.js";
 import { applyDocumentEdge, blockWindow, extractSection, scanHeadings } from "../../lib/note-section.js";
 import { filterTodos, normalizeTodoFilter, parseTodos } from "../../lib/note-todos.js";
 import { workFromRow, workToonCell } from "../../lib/note-work.js";
@@ -72,39 +73,7 @@ export async function resolveMemoId(
   return { id, ambiguous: rows.length > 1 };
 }
 
-/**
- * The stored outline with each heading's block id (`b0`, `b1`, …), so a reader that picked a
- * heading can immediately PATCH that block with `PATCH /pages/:id/blocks` instead of re-reading
- * the body to count blocks. Headings past level 3 have no block unit and carry `block_id: null`.
- */
-export function outlineHeadings(
-  row: Pick<MemoRow, "content" | "headings_json">,
-): Array<{ level: number; text: string; block_id: string | null }> {
-  let stored: Array<{ level?: unknown; text?: unknown }> = [];
-  try {
-    const parsed = JSON.parse(row.headings_json || "[]") as unknown;
-    if (Array.isArray(parsed)) stored = parsed as Array<{ level?: unknown; text?: unknown }>;
-  } catch {
-    stored = [];
-  }
-  const headingBlocks = markdownToBlocks(row.content).filter(
-    (block) => block.type === "h1" || block.type === "h2" || block.type === "h3",
-  );
-  let cursor = 0;
-  return stored.map((heading) => {
-    const level = Number(heading.level) || 1;
-    const text = String(heading.text ?? "");
-    let blockId: string | null = null;
-    for (let i = cursor; i < headingBlocks.length; i += 1) {
-      const block = headingBlocks[i];
-      if (block.type !== `h${level}` || block.text.trim() !== text.trim()) continue;
-      blockId = block.id;
-      cursor = i + 1;
-      break;
-    }
-    return { level, text, block_id: blockId };
-  });
-}
+export { outlineHeadings };
 
 export function registerNoteReadRoute(app: App, prefix: ApiPrefix, ctx: AppContext): void {
   const { deps, actorSet, authenticate } = ctx;
@@ -116,6 +85,8 @@ export function registerNoteReadRoute(app: App, prefix: ApiPrefix, ctx: AppConte
     "view",
     "format",
     "since_version",
+    "fallback",
+    "max_bytes",
     "fold",
     "include",
     "section",
@@ -187,6 +158,14 @@ export function registerNoteReadRoute(app: App, prefix: ApiPrefix, ctx: AppConte
       const format = (q("format") ?? "").trim().toLowerCase() === "toon" ? "toon" : "json";
       const sinceRaw = (q("since_version") ?? "").trim();
       const sinceVersion = /^\d+$/.test(sinceRaw) && Number(sinceRaw) > 0 ? Number(sinceRaw) : null;
+      const fallback = q("fallback");
+      if (fallback !== undefined && fallback !== "full" && fallback !== "outline") {
+        return c.text("ERR|invalid_fallback", 400);
+      }
+      const invalidLimit = () => c.text("ERR|invalid_max_bytes", 400);
+      const rawLimit = q("max_bytes");
+      const maxBytes = rawLimit === undefined ? undefined : Number(rawLimit);
+      if (rawLimit !== undefined && (!/^\d+$/.test(rawLimit) || !validMaxBytes(maxBytes))) return invalidLimit();
       // Optional read-time block folding (vooy QA #8): `?fold=svg` (also `code`, `all`, or a
       // comma list) replaces large fenced blocks with `[svg 3.2KB]`. It is a different
       // representation, so it joins the ETag below.
@@ -267,6 +246,8 @@ export function registerNoteReadRoute(app: App, prefix: ApiPrefix, ctx: AppConte
       // default (content_md) validator, so a cached default read could answer 304 to it (B-04).
       else if (include !== "content_md") representation += `-inc${include}`;
       if (foldRequested) representation += `-fold${foldRaw.replace(/[^a-z0-9]/g, "")}`;
+      if (fallback) representation += `-fb${fallback}`;
+      if (maxBytes !== undefined) representation += `-mb${maxBytes}`;
       const etag = pageEtag(row, representation, format);
       const baseHeaders: Record<string, string> = {
         ETag: etag,
@@ -275,63 +256,40 @@ export function registerNoteReadRoute(app: App, prefix: ApiPrefix, ctx: AppConte
         "X-Current-Version": String(row.version),
       };
       if (etagMatches(c.req.header("if-none-match"), etag)) return c.body(null, 304, baseHeaders);
-      const toonText = (body: string) => c.body(body, 200, { ...baseHeaders, "Content-Type": "text/plain; charset=utf-8" });
+      let diffFallback: string | undefined;
+      const send = (wire: string | null) => wire === null ? invalidLimit() : c.body(wire, 200, {
+        ...baseHeaders, "Content-Type": format === "toon" ? "text/plain; charset=utf-8" : "application/json",
+      });
+      const jsonRead = (body: Record<string, unknown>) => send(readJson(row, body, maxBytes));
+      const toonText = (body: string) => send(readToon(row, body, maxBytes, diffFallback));
       const cell = (value: unknown) => String(value ?? "").replace(/[\r\n|]+/g, " ").trim();
 
-      // P2-9 Incremental block diff: `?since_version=<N>` returns only the blocks that changed.
-      let diffFallback: string | null = null;
       if (sinceVersion !== null) {
-        const currentBlocks = markdownToBlocks(row.content);
-        let diffBody: Record<string, unknown> | null = null;
-        if (sinceVersion >= row.version) {
-          diffBody = {
-            id: row.id,
-            version: row.version,
-            since_version: sinceVersion,
-            mode: "diff",
-            changed_blocks: [],
-            removed_block_ids: [],
-            unchanged_count: currentBlocks.length,
-          };
-        } else {
-          const snapshot = await deps.storage.first<{ content: string }>(
-            "SELECT content FROM memo_snapshots WHERE memo_id = ? AND version = ? ORDER BY created_at DESC LIMIT 1",
-            [id, sinceVersion],
-          );
-          if (snapshot) {
-            const diff = diffBlocks(snapshot.content, row.content);
-            diffBody = {
-              id: row.id,
-              version: row.version,
-              since_version: sinceVersion,
-              mode: "diff",
-              changed_blocks: publicBlocks(diff.changed_blocks),
-              removed_block_ids: diff.removed_block_ids,
-              unchanged_count: diff.unchanged_count,
-            };
-          } else {
-            diffFallback = "snapshot_not_found";
-          }
+        const result = await computeIncrementalRead(deps.storage, row, { sinceVersion, fallback });
+        if (result.kind !== "fallback_full") {
+          if (format === "json") return jsonRead({ ...result.body, ...ignoredFields });
+          return send(result.kind === "diff" ? diffToon(result.body, maxBytes) : outlineToon(row, maxBytes, result.body));
         }
-        if (diffBody) {
-          if (format === "toon") {
-            const changed = (diffBody.changed_blocks as Array<Record<string, unknown>> | undefined) ?? [];
-            const lines = [
-              `OK|mode=diff|id=${row.id}|version=${row.version}|since_version=${sinceVersion}|unchanged=${String(diffBody.unchanged_count ?? 0)}`,
-              ...changed.map((block) => `${cell(block.id)}|${cell(block.type)}|${cell(block.text)}`),
-            ];
-            return toonText(lines.join("\n"));
-          }
-          return c.json({ ...diffBody, ...ignoredFields }, 200, baseHeaders);
-        }
+        diffFallback = "snapshot_not_found";
       }
+
+      const readError = (code: string, status: 400 | 404, hint: string, extra: Record<string, unknown>) => {
+        if (maxBytes !== undefined) {
+          const error = `ERR|${code}`;
+          const json = hintsWanted(c);
+          const wire = json ? JSON.stringify({ ok: false, error, hint, ...extra }) : `${error}\n${hint}`;
+          if (new TextEncoder().encode(wire).byteLength > maxBytes) {
+            return json ? c.json({ ok: false, error }, status) : c.text(error, status);
+          }
+        }
+        return errWithHint(c, code, status, hint, extra);
+      };
 
       // #2 섹션(헤딩) 단위 읽기: only the subtree under the named heading.
       if (hasSection) {
         const slice = extractSection(row.content, { heading: sectionParam, occurrence, depth });
         if (!slice.found) {
-          return errWithHint(
-            c,
+          return readError(
             "section_not_found",
             404,
             `No heading matches '${sectionParam}'. Pass the heading text (without '#') or one of available_headings; add occurrence=<k> for duplicates.`,
@@ -346,7 +304,7 @@ export function registerNoteReadRoute(app: App, prefix: ApiPrefix, ctx: AppConte
             ].join("\n"),
           );
         }
-        return c.json(
+        return jsonRead(
           project({
             ok: true,
             mode: "section",
@@ -366,8 +324,6 @@ export function registerNoteReadRoute(app: App, prefix: ApiPrefix, ctx: AppConte
             ...canonicalFields,
             ...ignoredFields,
           }),
-          200,
-          baseHeaders,
         );
       }
 
@@ -375,7 +331,7 @@ export function registerNoteReadRoute(app: App, prefix: ApiPrefix, ctx: AppConte
       if (hasFrom) {
         const win = blockWindow(row.content, fromParam || null, countParam);
         if (!win.found) {
-          return errWithHint(c, "invalid_target", 400, `No block '${fromParam}' in this note (blocks are b0..b${Math.max(0, win.total_blocks - 1)}). Get ids from ?view=outline or ?include=blocks.`, { total_blocks: win.total_blocks });
+          return readError("invalid_target", 400, `No block '${fromParam}' in this note (blocks are b0..b${Math.max(0, win.total_blocks - 1)}). Get ids from ?view=outline or ?include=blocks.`, { total_blocks: win.total_blocks });
         }
         if (format === "toon") {
           return toonText(
@@ -385,7 +341,7 @@ export function registerNoteReadRoute(app: App, prefix: ApiPrefix, ctx: AppConte
             ].join("\n"),
           );
         }
-        return c.json(
+        return jsonRead(
           project({
             ok: true,
             mode: "blocks",
@@ -401,8 +357,6 @@ export function registerNoteReadRoute(app: App, prefix: ApiPrefix, ctx: AppConte
             ...canonicalFields,
             ...ignoredFields,
           }),
-          200,
-          baseHeaders,
         );
       }
 
@@ -417,7 +371,7 @@ export function registerNoteReadRoute(app: App, prefix: ApiPrefix, ctx: AppConte
           ];
           return toonText(lines.join("\n"));
         }
-        return c.json(
+        return jsonRead(
           project({
             ok: true,
             mode: "todos",
@@ -433,8 +387,6 @@ export function registerNoteReadRoute(app: App, prefix: ApiPrefix, ctx: AppConte
             ...canonicalFields,
             ...ignoredFields,
           }),
-          200,
-          baseHeaders,
         );
       }
 
@@ -444,10 +396,8 @@ export function registerNoteReadRoute(app: App, prefix: ApiPrefix, ctx: AppConte
             `OK|mode=page|view=summary|id=${row.id}|version=${row.version}|title=${cell(row.title)}|summary_l0=${cell(row.summary_l0)}${ignoredToon}`,
           );
         }
-        return c.json(
+        return jsonRead(
           project({ id: row.id, title: row.title, summary_l0: row.summary_l0, version: row.version, last_actor: row.last_actor, ...canonicalFields, ...ignoredFields }),
-          200,
-          baseHeaders,
         );
       }
       if (view === "outline") {
@@ -459,7 +409,7 @@ export function registerNoteReadRoute(app: App, prefix: ApiPrefix, ctx: AppConte
           ];
           return toonText(lines.join("\n"));
         }
-        return c.json(project({ id: row.id, title: row.title, headings, version: row.version, ...canonicalFields, ...ignoredFields }), 200, baseHeaders);
+        return jsonRead(project({ id: row.id, title: row.title, headings, version: row.version, ...canonicalFields, ...ignoredFields }));
       }
 
       // #9 Meta-only read: every organise field + counts, no body.
@@ -505,7 +455,7 @@ export function registerNoteReadRoute(app: App, prefix: ApiPrefix, ctx: AppConte
           }),
           ...ignoredFields,
         };
-        return c.json(project(metaBody), 200, baseHeaders);
+        return jsonRead(project(metaBody));
       }
 
       // #2/#6: the read view now carries the note's tag list, so an agent can see what it is
@@ -514,7 +464,7 @@ export function registerNoteReadRoute(app: App, prefix: ApiPrefix, ctx: AppConte
         ? foldLargeBlocks(row.content, { svg: foldSvg, code: foldCode })
         : { content: row.content, folded: [] as Array<{ lang: string; bytes: number; placeholder: string }> };
       if (format === "toon") {
-        const header = `OK|mode=page|view=full|id=${row.id}|version=${row.version}|status=${row.status}|folder=${cell(row.folder ?? "")}|pinned=${row.pinned ? 1 : 0}|tags=${cell(tags.join(","))}|title=${cell(row.title)}|work=${workToonCell(work)}${include === "none" ? `|bytes=${contentBytes}` : ""}${ignoredToon}`;
+        const header = `OK|mode=page|view=full|id=${row.id}|version=${row.version}|status=${row.status}|folder=${cell(row.folder ?? "")}|pinned=${row.pinned ? 1 : 0}|tags=${cell(tags.join(","))}|title=${cell(row.title)}|work=${workToonCell(work)}${include === "none" ? `|bytes=${contentBytes}` : ""}${diffFallback ? `|diff_fallback=${diffFallback}` : ""}${ignoredToon}`;
         return toonText(include === "none" ? header : `${header}\n${foldResult.content}`);
       }
 
@@ -553,7 +503,7 @@ export function registerNoteReadRoute(app: App, prefix: ApiPrefix, ctx: AppConte
       if (include === "blocks" || include === "all") res.blocks = publicBlocks(markdownToBlocks(row.content));
       if (diffFallback) res.diff_fallback = diffFallback;
       if (unknownParams.length) res.ignored_params = unknownParams;
-      return c.json(project(res), 200, baseHeaders);
+      return jsonRead(project(res));
     });
 
 }
