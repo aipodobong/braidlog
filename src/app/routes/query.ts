@@ -177,15 +177,24 @@ export async function executeNoteQuery(ctx: AppContext, input: QueryInput): Prom
   const keysetEligible = pinnedFirst;
 
   const cleanCell = (v: unknown) => String(v ?? "").replace(/[\r\n|]+/g, " ").trim();
+  // Old image titles can end mid-URL at 120 characters. Read a bounded prefix only for likely photos.
+  const listColumns = `m.id, m.title, m.summary_l0, m.tags_json, m.version, m.last_actor, m.updated_at, m.folder, m.pinned, m.status, m.superseded_by, m.work_state, m.work_actor, m.work_until, m.work_at, m.work_note, LENGTH(m.content) AS content_chars,
+    CASE WHEN m.title LIKE '![%' OR m.title = '사진 메모' THEN substr(m.content, 1, 600) END AS cover_head`;
   // C3: every listed note carries whose voice it is (`human` or `agent`) so the web UI can
   // show a `🤖 muse` / `👤 owner` badge without re-implementing the naming rule.
   const humanActorsForRequest = await actorSet();
-  const withActorKind = (row: Record<string, unknown>): Record<string, unknown> => ({
-    ...row,
-    actor_kind: classifyActor(row.last_actor, humanActorsForRequest),
-    // The work marker as one object (null on a note nobody claimed); the raw columns stay too.
-    work: workFromRow(row as WorkColumns),
-  });
+  const mapListRow = ({ cover_head, ...row }: Record<string, unknown>): Record<string, unknown> => {
+    const src = String(cover_head ?? row.title).match(/!\[[^\]]*\]\(([^)]*)\)/)?.[1];
+    if (src?.startsWith("/") && !src.startsWith("//") && !/[\\\u0000-\u001f\u007f-\u009f]/.test(src)) {
+      row.cover_image_url = src;
+    }
+    return {
+      ...row,
+      actor_kind: classifyActor(row.last_actor, humanActorsForRequest),
+      // The work marker as one object (null on a note nobody claimed); the raw columns stay too.
+      work: workFromRow(row as WorkColumns),
+    };
+  };
   const withSharedFlags = async (rows: Array<Record<string, unknown>>): Promise<Array<Record<string, unknown>>> => {
     if (rows.length === 0) return rows;
     const ids = rows.map((r) => String(r.id));
@@ -221,12 +230,12 @@ export async function executeNoteQuery(ctx: AppContext, input: QueryInput): Prom
     const useKeyset = Boolean(listKeyset) && keysetEligible;
     const echoOffset = useKeyset ? 0 : pageOffset;
     const listSql = useKeyset
-      ? `SELECT m.id, m.title, m.summary_l0, m.tags_json, m.version, m.last_actor, m.updated_at, m.folder, m.pinned, m.status, m.superseded_by, m.work_state, m.work_actor, m.work_until, m.work_at, m.work_note, LENGTH(m.content) AS content_chars
+      ? `SELECT ${listColumns}
            FROM memos m
           WHERE ${scopeWhere}
             AND (m.pinned < ? OR (m.pinned = ? AND (m.updated_at < ? OR (m.updated_at = ? AND m.id < ?))))
           ${orderBy} LIMIT ?`
-      : `SELECT m.id, m.title, m.summary_l0, m.tags_json, m.version, m.last_actor, m.updated_at, m.folder, m.pinned, m.status, m.superseded_by, m.work_state, m.work_actor, m.work_until, m.work_at, m.work_note, LENGTH(m.content) AS content_chars
+      : `SELECT ${listColumns}
            FROM memos m
           WHERE ${scopeWhere}
           ${orderBy} LIMIT ? OFFSET ?`;
@@ -238,7 +247,7 @@ export async function executeNoteQuery(ctx: AppContext, input: QueryInput): Prom
       { sql: listSql, params: listParams },
     ])) as [Array<{ cnt: number }>, Array<Record<string, unknown>>];
     const total = cntRows[0]?.cnt ?? 0;
-    const items = await withSharedFlags((fetched.length > limit ? fetched.slice(0, limit) : fetched).map(withActorKind));
+    const items = await withSharedFlags((fetched.length > limit ? fetched.slice(0, limit) : fetched).map(mapListRow));
     const shaped = shapeRows(items, input.fields, input.max_tokens);
     // B-03 (2026-12-29 token/speed audit): the cursor follows the rows actually returned. A
     // `max_tokens` cut used to keep the cursor of the untruncated page, so every row dropped from
@@ -304,7 +313,7 @@ export async function executeNoteQuery(ctx: AppContext, input: QueryInput): Prom
         params: [...filterParams, idPrefix.lo, idPrefix.hi, idPrefix.pattern],
       },
       {
-        sql: `SELECT m.id, m.title, m.summary_l0, m.tags_json, m.version, m.last_actor, m.updated_at, m.folder, m.pinned, m.status, m.superseded_by, m.work_state, m.work_actor, m.work_until, m.work_at, m.work_note, LENGTH(m.content) AS content_chars
+        sql: `SELECT ${listColumns}
                 FROM memos m
                WHERE ${scopeWhere} AND m.id >= ? AND m.id < ? AND m.id LIKE ? ESCAPE '\\'
                ${orderBy} LIMIT ? OFFSET ?`,
@@ -337,7 +346,7 @@ export async function executeNoteQuery(ctx: AppContext, input: QueryInput): Prom
     if (pageIds.length === 0) return false;
     const placeholders = pageIds.map(() => "?").join(",");
     const rows = await deps.storage.query<Record<string, unknown>>(
-      `SELECT m.id, m.title, m.summary_l0, m.tags_json, m.version, m.last_actor, m.updated_at, m.folder, m.pinned, m.status, m.superseded_by, m.work_state, m.work_actor, m.work_until, m.work_at, m.work_note, LENGTH(m.content) AS content_chars
+      `SELECT ${listColumns}
          FROM memos m WHERE ${scopeWhere} AND m.id IN (${placeholders})`,
       [...filterParams, ...pageIds],
     );
@@ -382,7 +391,7 @@ export async function executeNoteQuery(ctx: AppContext, input: QueryInput): Prom
         });
       }
       ftsSpecs.push({
-        sql: `SELECT m.id, m.title, m.summary_l0, m.tags_json, m.version, m.last_actor, m.updated_at, m.folder, m.pinned, m.status, m.superseded_by, m.work_state, m.work_actor, m.work_until, m.work_at, m.work_note, LENGTH(m.content) AS content_chars
+        sql: `SELECT ${listColumns}
               FROM memos_fts f
               JOIN memos m ON m.id = f.memo_id
               WHERE memos_fts MATCH ? AND ${scopeWhere}
@@ -417,7 +426,7 @@ export async function executeNoteQuery(ctx: AppContext, input: QueryInput): Prom
     const [cntRows, listRows] = (await deps.storage.batch([
       { sql: `SELECT COUNT(*) AS cnt FROM memos m WHERE ${scopeWhere} AND ${where}`, params: [...filterParams, ...params] },
       {
-        sql: `SELECT m.id, m.title, m.summary_l0, m.tags_json, m.version, m.last_actor, m.updated_at, m.folder, m.pinned, m.status, m.superseded_by, m.work_state, m.work_actor, m.work_until, m.work_at, m.work_note, LENGTH(m.content) AS content_chars
+        sql: `SELECT ${listColumns}
               FROM memos m WHERE ${scopeWhere} AND ${where}
               ORDER BY m.pinned DESC,
                        (CASE WHEN lower(m.title) = lower(?) THEN 1 ELSE 0 END) DESC,
@@ -451,7 +460,7 @@ export async function executeNoteQuery(ctx: AppContext, input: QueryInput): Prom
       const ids = ranked.map((m) => m.id);
       const ph = ids.map(() => "?").join(",");
       const rows = await deps.storage.query<Record<string, unknown>>(
-        `SELECT m.id, m.title, m.summary_l0, m.tags_json, m.version, m.last_actor, m.updated_at, m.folder, m.pinned, m.status, m.superseded_by, m.work_state, m.work_actor, m.work_until, m.work_at, m.work_note, LENGTH(m.content) AS content_chars
+        `SELECT ${listColumns}
            FROM memos m WHERE ${scopeWhere} AND m.id IN (${ph})`,
         [...filterParams, ...ids],
       );
@@ -480,7 +489,7 @@ export async function executeNoteQuery(ctx: AppContext, input: QueryInput): Prom
       const [countRows, rows] = (await deps.storage.batch([
         { sql: `SELECT COUNT(*) AS cnt FROM memos m WHERE ${scopeWhere} AND (${where})`, params: [...filterParams, ...params] },
         {
-          sql: `SELECT m.id, m.title, m.summary_l0, m.tags_json, m.version, m.last_actor, m.updated_at, m.folder, m.pinned, m.status, m.superseded_by, m.work_state, m.work_actor, m.work_until, m.work_at, m.work_note, LENGTH(m.content) AS content_chars
+          sql: `SELECT ${listColumns}
                 FROM memos m WHERE ${scopeWhere} AND (${where})
                 ORDER BY m.pinned DESC, m.updated_at DESC LIMIT ? OFFSET ?`,
           params: [...filterParams, ...params, limit, pageOffset],
@@ -498,7 +507,7 @@ export async function executeNoteQuery(ctx: AppContext, input: QueryInput): Prom
   // answer, so a caller can tell "no results" from "the keyword engine answered".
   if (total === 0) mode = "none";
 
-  items = items.map(withActorKind);
+  items = items.map(mapListRow);
   items = await withSharedFlags(items);
   // #5 Search match snippets: where in the body did `q` hit? One batched read of the page's
   // notes, then a ~100-char window around the first match + the block id + the match count.

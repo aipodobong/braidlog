@@ -8,6 +8,7 @@
 export type ShareState = "public" | "private" | "unknown";
 
 export interface MemoSummary {
+  cover_image_url?: string | null;
   id: string;
   title: string;
   summary_l0: string;

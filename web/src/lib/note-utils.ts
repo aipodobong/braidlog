@@ -159,6 +159,11 @@ export function stripWikiMarks(text: string): string {
   );
 }
 
+// Legacy titles may end in the middle of an image URL at character 120.
+export function stripImageMarks(text: string): string {
+  return text.replace(/!\[[^\]\r\n]*\]\([^)\r\n]*\)?/g, " ").replace(/\s+/g, " ").trim();
+}
+
 export function tagsOf(item: MemoSummary): string[] {
   try {
     const parsed = JSON.parse(item.tags_json) as unknown;

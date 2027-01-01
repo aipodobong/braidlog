@@ -141,6 +141,7 @@ export const JA: LocaleTable = {
   "note.conflictRestored": "下書きを編集欄に戻しました。保存すると反映されます。",
   "image.loadExternal": "外部画像を読み込む",
   "note.editDemoNote": "読み取り専用デモでは編集できません",
+  "note.photoMemo": "写真メモ",
   "note.delete": "削除",
   "note.deleteConfirm": "このメモをゴミ箱へ移動しますか？",
   "note.deleteDemoNote": "読み取り専用デモでは削除できません",

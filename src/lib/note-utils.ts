@@ -45,12 +45,17 @@ export function stripFrontmatter(md: string): string {
 
 export function extractTitle(md: string): string {
   const clean = stripFrontmatter(md);
+  let hasImage = false;
   for (const line of clean.split(/\r?\n/)) {
     const trimmed = line.trim();
     if (!trimmed) continue;
-    return trimmed.replace(/^#{1,6}\s+/, "").slice(0, 120);
+    const text = trimmed.replace(/!\[[^\]]*\]\([^)]*\)/g, " ");
+    if (text === trimmed) return trimmed.replace(/^#{1,6}\s+/, "").slice(0, 120);
+    hasImage = true;
+    const title = text.trimStart().replace(/^#{1,6}\s+/, "").replace(/\s+/g, " ").trim();
+    if (title) return title.slice(0, 120);
   }
-  return "Untitled";
+  return hasImage ? "사진 메모" : "Untitled";
 }
 
 export function extractSummaryL0(md: string, maxChars = 200): string {

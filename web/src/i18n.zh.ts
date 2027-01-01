@@ -141,6 +141,7 @@ export const ZH: LocaleTable = {
   "note.conflictRestored": "草稿已放回编辑器，保存后即生效。",
   "image.loadExternal": "加载外部图片",
   "note.editDemoNote": "只读演示模式禁用编辑",
+  "note.photoMemo": "图片备忘",
   "note.delete": "删除",
   "note.deleteConfirm": "将此笔记移至废纸篓？",
   "note.deleteDemoNote": "只读演示模式禁用删除",

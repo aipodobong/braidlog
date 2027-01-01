@@ -22,7 +22,7 @@ import { NoteComposer } from "./NoteComposer";
 import { SearchInput } from "./SearchInput";
 import type { ClipboardEvent as ReactClipboardEvent, DragEvent as ReactDragEvent } from "react";
 import type { ToolbarAction } from "../lib/markdown-toolbar";
-import { formatStamp, stripWikiMarks, tagsOf } from "../lib/note-utils";
+import { formatStamp, stripImageMarks, stripWikiMarks, tagsOf } from "../lib/note-utils";
 import { SORT_OPTIONS, type SortOrder } from "../hooks/workspace/list-types";
 import type { ActivityRow, MemoSummary, ViewScope } from "../types";
 
@@ -165,6 +165,8 @@ const NoteCard = memo(function NoteCard({
   stamp,
   actionsRef,
 }: NoteCardProps) {
+  const displayTitle = stripImageMarks(item.title) || t("note.photoMemo");
+  const cover = item.cover_image_url;
   const itemTags = tagsOf(item).slice(0, 2);
   const actions = useMemo<NoteCardActions>(
     () => ({
@@ -255,6 +257,17 @@ const NoteCard = memo(function NoteCard({
         </span>
       </span>
     </div>
+    {cover?.startsWith("/") && !cover.startsWith("//") && !/[\\\u0000-\u001f\u007f-\u009f]/.test(cover) && (
+      <img
+        data-cover=""
+        src={cover}
+        alt=""
+        loading="lazy"
+        draggable={false}
+        className="mb-2 h-24 w-full rounded-lg border object-cover"
+        style={{ borderColor: "var(--border)", backgroundColor: "var(--surface-2)" }}
+      />
+    )}
     <h3
       className={
         viewMode === "gallery"
@@ -273,14 +286,14 @@ const NoteCard = memo(function NoteCard({
           void actions.openDetail(item.id);
         }}
         onFocus={() => actions.prefetchDetail(item.id)}
-        title={item.title}
+        title={displayTitle}
         className={
           viewMode === "gallery"
             ? "block w-full text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)]"
             : "block w-full truncate text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)]"
         }
       >
-        {item.title}
+        {displayTitle}
       </button>
     </h3>
     <div className="my-2 h-px shrink-0" style={{ backgroundColor: "var(--border)" }} />
@@ -291,7 +304,7 @@ const NoteCard = memo(function NoteCard({
       className="line-clamp-3 max-w-[72ch] text-[12px] leading-relaxed"
       style={{ color: "var(--muted)" }}
     >
-      {stripWikiMarks(item.summary_l0)}
+      {stripImageMarks(stripWikiMarks(item.summary_l0))}
     </p>
     {(item.shared || itemTags.length > 0) && (
       <div

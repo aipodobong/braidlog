@@ -141,6 +141,7 @@ export const ES: LocaleTable = {
   "note.conflictRestored": "Su borrador volvió al editor. Guarde para conservarlo.",
   "image.loadExternal": "Cargar imagen externa",
   "note.editDemoNote": "Edición deshabilitada en la demo de solo lectura",
+  "note.photoMemo": "Nota con foto",
   "note.delete": "Eliminar",
   "note.deleteConfirm": "¿Mover esta nota a la papelera?",
   "note.deleteDemoNote": "Eliminación deshabilitada en la demo de solo lectura",
