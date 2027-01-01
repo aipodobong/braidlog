@@ -45,9 +45,33 @@ export const FILES_DDL: string[] = [
 export const SHARE_DDL: string[] = [
   `CREATE TABLE IF NOT EXISTS public_shares (
      memo_id TEXT PRIMARY KEY, token TEXT NOT NULL UNIQUE,
+     share_title TEXT, share_content TEXT, share_tags_json TEXT, approved_version INTEGER,
      created_at TEXT NOT NULL, updated_at TEXT NOT NULL)`,
   "CREATE INDEX IF NOT EXISTS idx_public_shares_token ON public_shares(token)",
 ];
+
+export const SHARE_COLUMNS = [
+  { column: "share_title", ddl: "ALTER TABLE public_shares ADD COLUMN share_title TEXT" },
+  { column: "share_content", ddl: "ALTER TABLE public_shares ADD COLUMN share_content TEXT" },
+  { column: "share_tags_json", ddl: "ALTER TABLE public_shares ADD COLUMN share_tags_json TEXT" },
+  { column: "approved_version", ddl: "ALTER TABLE public_shares ADD COLUMN approved_version INTEGER" },
+];
+
+export async function ensureShareColumns(storage: StorageAdapter): Promise<void> {
+  const columns = async () => new Set((await storage.query<{ name: string }>(
+    "PRAGMA table_info(public_shares)",
+  )).map((row) => row.name));
+  const existing = await columns();
+  for (const { column, ddl } of SHARE_COLUMNS) {
+    if (existing.has(column)) continue;
+    try {
+      await storage.execute(ddl);
+    } catch (error) {
+      // Another isolate may have completed this ALTER in the meantime.
+      if (!(await columns()).has(column)) throw error;
+    }
+  }
+}
 
 /**
  * Folders that exist before (or without) a note in them (`migrations/0009_folders.sql`).
@@ -331,6 +355,11 @@ export function ensureCollabSchema(db: DatabaseSync): void {
       ...OPS_DDL,
     ].join(";\n") + ";",
   );
+
+  const shareColumns = tableColumns("public_shares");
+  for (const { column, ddl } of SHARE_COLUMNS) {
+    if (!shareColumns.includes(column)) db.exec(ddl);
+  }
 
   // The blog columns added after 0011 (Phase 4 · 9-B), one ALTER per absent column.
   for (const table of new Set(BLOG_EXTRA_COLUMNS.map((c) => c.table))) {

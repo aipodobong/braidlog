@@ -1,3 +1,4 @@
+import { readPublicShare } from "../../lib/public-share.js";
 import { scanPublicHtml } from "../../lib/public-html.js";
 // Public Blog Mode — route handlers.
 // Human-only write routes (403 for agent tokens), public read routes (no auth, never query private `notes`).
@@ -1019,29 +1020,22 @@ export function registerPublicBlogRoutes(app: App, prefix: ApiPrefix, ctx: AppCo
   const sendMarkdown = (
     c: { req: { header: (name: string) => string | undefined }; body: (data: string | null, status: number, headers: Record<string, string>) => Response },
     body: string,
+    cacheControl = "public, max-age=60",
   ): Response => {
     const etag = mdEtag(body);
     const inm = (c.req.header("if-none-match") ?? "").trim();
     const bare = (value: string) => value.trim().replace(/^W\//i, "");
     if (inm && inm.split(",").some((part) => part.trim() === "*" || bare(part) === bare(etag))) {
-      return c.body(null, 304, { ETag: etag, "Cache-Control": "public, max-age=60" });
+      return c.body(null, 304, { ETag: etag, "Cache-Control": cacheControl });
     }
     return c.body(body, 200, {
       "Content-Type": "text/markdown; charset=utf-8",
       ETag: etag,
-      "Cache-Control": "public, max-age=60",
+      "Cache-Control": cacheControl,
     });
   };
-  const shareMarkdown = async (token: string): Promise<string | null> => {
-    const row = await deps.storage
-      .first<{ content: string }>(
-        `SELECT m.content FROM public_shares s JOIN memos m ON m.id = s.memo_id
-          WHERE s.token = ? AND m.status != 'trashed'`,
-        [token],
-      )
-      .catch(() => null);
-    return row?.content ?? null;
-  };
+  const shareMarkdown = async (token: string): Promise<string | null> =>
+    (await readPublicShare(deps.storage, token))?.content ?? null;
   const altTag = (pathname: string): string => {
     const href = `${pathname.replace(/\/$/, "")}.md`.replace(/[&<>"']/g, (ch) => `&#${ch.charCodeAt(0)};`);
     return `<link rel="alternate" type="text/markdown" href="${href}">`;
@@ -1058,7 +1052,7 @@ export function registerPublicBlogRoutes(app: App, prefix: ApiPrefix, ctx: AppCo
       if (!match) return c.text("Not Found", 404);
       const content = await shareMarkdown(match[1]);
       if (content === null) return c.text("Not Found", 404);
-      return sendMarkdown(c, content);
+      return sendMarkdown(c, content, "no-store");
     }
     const html = SHARE_SHELL_HTML.replace("</head>", `${altTag(pathname)}\n</head>`);
     return c.html(html, 200, { "Cache-Control": "no-store", "X-Robots-Tag": "noindex" });
@@ -1139,7 +1133,7 @@ export function registerPublicBlogRoutes(app: App, prefix: ApiPrefix, ctx: AppCo
     if (slug.startsWith("shr_")) {
       if (slug.endsWith(".md")) {
         const content = await shareMarkdown(slug.slice(0, -3));
-        return content !== null ? sendMarkdown(c, content) : c.text("Not Found", 404);
+        return content !== null ? sendMarkdown(c, content, "no-store") : c.text("Not Found", 404);
       }
       const shell = SHARE_SHELL_HTML.replace("</head>", `${altTag(c.req.path)}\n</head>`);
       return c.html(shell, 200, {
@@ -1207,7 +1201,7 @@ export function registerPublicBlogRoutes(app: App, prefix: ApiPrefix, ctx: AppCo
     if (slug.startsWith("shr_")) {
       if (slug.endsWith(".md")) {
         const content = await shareMarkdown(slug.slice(0, -3));
-        return content !== null ? sendMarkdown(c, content) : c.text("Not Found", 404);
+        return content !== null ? sendMarkdown(c, content, "no-store") : c.text("Not Found", 404);
       }
       const shell = SHARE_SHELL_HTML.replace("</head>", `${altTag(c.req.path)}\n</head>`);
       return c.html(shell, 200, {

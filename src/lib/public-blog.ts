@@ -81,6 +81,7 @@ export function scanPublicPii(text: string): PiiScanResult {
     /\bsk-(?:proj-|ant-)?[A-Za-z0-9_-]{16,}\b/g,
     // Braidlog tokens: bl_...
     /\bbl_[A-Za-z0-9_-]{12,}\b/g,
+    /shr_[A-Za-z0-9]{12,}/g,
     // GitHub: ghp_..., github_pat_...
     /\b(?:ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9]{20,}\b/g,
     /\bgithub_pat_[A-Za-z0-9_]{20,}\b/g,

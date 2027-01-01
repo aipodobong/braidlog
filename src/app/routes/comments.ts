@@ -1,3 +1,4 @@
+import { readPublicShare, sharePiiCount, type ShareMemo } from "../../lib/public-share.js";
 // Comments and public sharing of a single note.
 import { MAX_COMMENT_BYTES } from "../constants.js";
 import { errText, errWithHint, receivedFields } from "../errors.js";
@@ -388,35 +389,45 @@ export function registerCommentShareRoutes(app: App, prefix: ApiPrefix, ctx: App
       if (readyErr) return readyErr;
       try {
         const id = (await resolveMemoId(deps.storage, c.req.param("id"))).id;
-        const memo = await deps.storage.first<{ id: string }>("SELECT id FROM memos WHERE id = ? AND status != 'trashed'", [id]);
+        const memo = await deps.storage.first<ShareMemo>(
+          "SELECT id, title, content, tags_json, version, status FROM memos WHERE id = ? AND status != 'trashed'",
+          [id],
+        );
         if (!memo) return c.text(errText("page_not_found", 404).body, 404);
-        const existing = await deps.storage.first<{ token: string; created_at: string }>(
+        const count = sharePiiCount(memo);
+        if (count) return c.json({ ok: false, error: "ERR|pii_detected", count }, 400);
+
+        const lookup = () => deps.storage.first<{ token: string; created_at: string }>(
           "SELECT token, created_at FROM public_shares WHERE memo_id = ?",
           [id],
         );
-        if (existing) {
-          return c.json({ ok: true, id, shared: true, share_state: "public", token: existing.token, path: `/p/${existing.token}`, created_at: existing.created_at });
-        }
-        const token = shareToken();
+        let share = await lookup();
         const now = new Date().toISOString();
-        // Two presses (or two devices) on the same note passed the read above and the second INSERT
-        // hit `memo_id` as a PRIMARY KEY: a 500 for a race the caller did not cause. `DO NOTHING`
-        // turns the loser into the winner's token, so the answer is the same link either way.
-        const created = await deps.storage.execute(
-          "INSERT INTO public_shares (memo_id, token, created_at, updated_at) VALUES (?, ?, ?, ?) ON CONFLICT(memo_id) DO NOTHING",
-          [id, token, now, now],
-        );
-        if (created.changes === 0) {
-          const raced = await deps.storage.first<{ token: string; created_at: string }>(
-            "SELECT token, created_at FROM public_shares WHERE memo_id = ?",
-            [id],
+        const snapshot = [memo.title, memo.content, memo.tags_json, memo.version];
+        if (!share) {
+          const token = shareToken();
+          const created = await deps.storage.execute(
+            `INSERT INTO public_shares
+               (memo_id, token, created_at, updated_at, share_title, share_content, share_tags_json, approved_version)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(memo_id) DO NOTHING`,
+            [id, token, now, now, ...snapshot],
           );
-          if (raced) {
-            return c.json({ ok: true, id, shared: true, share_state: "public", token: raced.token, path: `/p/${raced.token}`, created_at: raced.created_at });
+          if (created.changes) {
+            return c.json({ ok: true, id, shared: true, share_state: "public", token, path: `/p/${token}`, created_at: now }, 201);
           }
-          return c.json({ ok: false, error: "ERR|share_create_failed" }, 503);
+          // A concurrent creator won. Approve on its link, just like a repeat POST.
+          share = await lookup();
+          if (!share) return c.json({ ok: false, error: "ERR|share_create_failed" }, 503);
         }
-        return c.json({ ok: true, id, shared: true, share_state: "public", token, path: `/p/${token}`, created_at: now }, 201);
+        const { token, created_at } = share;
+        // A delayed approval must not overwrite a newer snapshot or recreate a revoked link.
+        await deps.storage.execute(
+          `UPDATE public_shares SET share_title = ?, share_content = ?, share_tags_json = ?,
+             approved_version = ?, updated_at = ?
+           WHERE memo_id = ? AND token = ? AND (approved_version IS NULL OR approved_version <= ?)`,
+          [...snapshot, now, id, token, memo.version],
+        );
+        return c.json({ ok: true, id, shared: true, share_state: "public", token, path: `/p/${token}`, created_at });
       } catch {
         return c.json({ ok: false, error: "ERR|share_create_failed" }, 503);
       }
@@ -450,29 +461,15 @@ export function registerCommentShareRoutes(app: App, prefix: ApiPrefix, ctx: App
       if (readyErr) return readyErr;
       const token = c.req.param("token");
       if (!token || token.length > 80) return c.text(errText("share_not_found", 404).body, 404);
-      const row = await deps.storage
-        .first<{ id: string; title: string; content: string; updated_at: string; created_at: string; tags_json: string }>(
-          `SELECT m.id, m.title, m.content, m.updated_at, m.created_at, m.tags_json
-             FROM public_shares s JOIN memos m ON m.id = s.memo_id
-            WHERE s.token = ? AND m.status != 'trashed'`,
-          [token],
-        )
-        .catch(() => null);
+      const row = await readPublicShare(deps.storage, token);
       if (!row) return c.text(errText("share_not_found", 404).body, 404);
-      let tags: string[] = [];
-      try {
-        const parsed = JSON.parse(row.tags_json || "[]") as unknown;
-        if (Array.isArray(parsed)) tags = parsed.filter((t): t is string => typeof t === "string");
-      } catch {
-        tags = [];
-      }
       c.header("Cache-Control", "no-store");
       return c.json({
         ok: true,
         id: row.id,
         title: row.title,
         content_md: row.content,
-        tags,
+        tags: row.tags,
         created_at: row.created_at,
         updated_at: row.updated_at,
       });
