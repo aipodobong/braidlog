@@ -50,17 +50,35 @@ export async function fileAccess(storage: StorageAdapter, key: string): Promise<
 }
 
 export async function fileReferences(storage: StorageAdapter, key: string) {
-  const refs = await storage.query<{ content: string; folder: string | null }>(
-    `SELECT content, CASE WHEN status != 'trashed' THEN folder END AS folder
-       FROM memos WHERE instr(content, ?) > 0
-     UNION ALL
-     SELECT c.content, CASE WHEN m.status != 'trashed' THEN m.folder END
-       FROM comments c LEFT JOIN memos m ON m.id = c.memo_id WHERE instr(c.content, ?) > 0
-     UNION ALL SELECT content, NULL FROM memo_snapshots WHERE instr(content, ?) > 0
-     UNION ALL SELECT share_title, NULL FROM public_shares WHERE instr(share_title, ?) > 0
-     UNION ALL SELECT share_content, NULL FROM public_shares WHERE instr(share_content, ?) > 0
-     UNION ALL SELECT content_md, NULL FROM public_posts WHERE instr(content_md, ?) > 0`,
-    [key, key, key, key, key, key],
-  );
-  return refs.filter(ref => embedsFileKey(ref.content, key));
+  // D1 caps the number of terms in one compound SELECT ("too many terms in compound SELECT"),
+  // so each source is its own small read instead of one six-way UNION ALL.
+  const [memos, comments, snapshots, shareTitles, shareCopies, posts] = await Promise.all([
+    storage.query<{ content: string; folder: string | null }>(
+      `SELECT content, CASE WHEN status != 'trashed' THEN folder END AS folder FROM memos WHERE instr(content, ?) > 0`,
+      [key],
+    ),
+    storage.query<{ content: string; folder: string | null }>(
+      `SELECT c.content, CASE WHEN m.status != 'trashed' THEN m.folder END AS folder
+         FROM comments c LEFT JOIN memos m ON m.id = c.memo_id WHERE instr(c.content, ?) > 0`,
+      [key],
+    ),
+    storage.query<{ content: string; folder: string | null }>(
+      "SELECT content, NULL AS folder FROM memo_snapshots WHERE instr(content, ?) > 0",
+      [key],
+    ),
+    storage.query<{ content: string; folder: string | null }>(
+      "SELECT share_title AS content, NULL AS folder FROM public_shares WHERE instr(share_title, ?) > 0",
+      [key],
+    ),
+    storage.query<{ content: string; folder: string | null }>(
+      "SELECT share_content AS content, NULL AS folder FROM public_shares WHERE instr(share_content, ?) > 0",
+      [key],
+    ),
+    storage.query<{ content: string; folder: string | null }>(
+      "SELECT content_md AS content, NULL AS folder FROM public_posts WHERE instr(content_md, ?) > 0",
+      [key],
+    ),
+  ]);
+  const refs = [...memos, ...comments, ...snapshots, ...shareTitles, ...shareCopies, ...posts];
+  return refs.filter(ref => typeof ref.content === "string" && embedsFileKey(ref.content, key));
 }
