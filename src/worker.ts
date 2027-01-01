@@ -602,11 +602,23 @@ export default {
 
     // Columns the routes below select unconditionally (`locked`, `allowed_folders`, ...) must
     // exist before the app runs a query; this is a memoised no-op after the first request.
-    await ensureGuardrailSchema(env.DB);
-    await ensureBlogSchema(env.DB);
-    await ensureShareColumnsSafe(env.DB);
-    await ensureCommentColumnsSafe(env.DB);
-    await ensureNoteColumnsSafe(env.DB);
+    // A cold isolate can meet a transient D1 failure here: answer a retryable 503 instead of
+    // letting the rejection escape as Cloudflare error 1101 ("Worker threw an exception").
+    try {
+      await ensureGuardrailSchema(env.DB);
+      await ensureBlogSchema(env.DB);
+      await ensureShareColumnsSafe(env.DB);
+      await ensureCommentColumnsSafe(env.DB);
+      await ensureNoteColumnsSafe(env.DB);
+    } catch (error) {
+      console.error("schema_ensure_failed", error instanceof Error ? `${error.name}: ${error.message}` : String(error));
+      return withSecurityHeaders(
+        new Response("ERR|storage_unavailable", {
+          status: 503,
+          headers: { "content-type": "text/plain; charset=utf-8", "cache-control": "no-store", "retry-after": "2" },
+        }),
+      );
+    }
     ctx.waitUntil(ensureCursorIndex(env.DB));
     // Phase 3 (9-A): the app wraps this adapter in a write counter, which feeds the day's budget.
     const storage = new D1StorageAdapter(env.DB);
