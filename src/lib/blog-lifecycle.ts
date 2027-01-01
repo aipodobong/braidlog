@@ -10,7 +10,7 @@ export async function blogTransition(
   if (!await storage.first("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'public_posts'")) return [];
   if (action === "purge") return [{ sql: "DELETE FROM public_posts WHERE memo_id = ?", params: [id] }];
   const restore = action === "restore";
-  // Only a previously normal copy follows trash → restore. Archived copies stay private.
+  // Restore is an explicit republish request. Archived copies stay private.
   return [{
     sql: `UPDATE public_posts SET status = ?${restore ? ", last_synced_at = ?" : ""}
           WHERE memo_id = ? AND status = ?

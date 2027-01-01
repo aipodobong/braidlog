@@ -20,7 +20,7 @@ export async function noteShareState(
   try {
     const [link, posts, row] = await Promise.all([
       storage.first(
-        "SELECT 1 AS present FROM public_shares WHERE memo_id = ? AND (expires_at IS NULL OR expires_at > ?)",
+        "SELECT 1 AS present FROM public_shares WHERE memo_id = ? AND suspended_at IS NULL AND (expires_at IS NULL OR expires_at > ?)",
         [id, new Date(now).toISOString()],
       ),
       visibilityPosts(storage, [id]),

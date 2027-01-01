@@ -74,6 +74,8 @@ export function createBraidlogApp(deps: AppDeps) {
     if (path.endsWith("/health") || path.endsWith("/openapi.json")) return;
     const auth = c.get("auth") as AuthIdentity | undefined;
     if (!auth) {
+      // Sync already attempted authentication. Telemetry must preserve its failure response.
+      if (path.endsWith("/sync")) return;
       // Public reads (notably `GET /files/:key`) never call `authenticate` in their handler,
       // so when a caller does present a token, resolve it here to bill the bytes to them.
       const bearer = (c.req.header("authorization") ?? "").startsWith("Bearer ");

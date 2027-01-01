@@ -34,7 +34,10 @@ describe("D1 attachment fallback (R2 not bound)", () => {
     expect(meta.content_type).toBe("image/webp");
     expect(meta.size).toBe(bytes.byteLength);
 
-    const served = await app.request(meta.url);
+    expect((await app.request(meta.url)).status).toBe(401);
+    const served = await app.request(meta.url, {
+      headers: { Authorization: "Bearer tok-admin" },
+    });
     expect(served.status).toBe(200);
     expect(served.headers.get("content-type")).toBe("image/webp");
     expect(new Uint8Array(await served.arrayBuffer())).toEqual(bytes);

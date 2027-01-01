@@ -10,7 +10,7 @@
 // one millisecond, and `updated_at > cursor` would drop the rest of that millisecond.
 import { errText } from "../errors.js";
 import { intParamClamped } from "../../lib/params.js";
-import { matchesEtag, withStorageRetry } from "./events.js";
+import { isTransientStorageError, matchesEtag, withStorageRetry } from "./events.js";
 import type { AppContext } from "../context.js";
 import type { ApiPrefix, App } from "../types.js";
 
@@ -55,9 +55,17 @@ export function registerSyncRoute(app: App, prefix: ApiPrefix, ctx: AppContext):
   const { deps, authenticate } = ctx;
 
   app.get(`${prefix}/sync`, async (c) => {
-    const authErr = await withStorageRetry(() => authenticate(c, false)).catch(() => null);
-    if (authErr instanceof Response) return authErr;
-    if (authErr) return authErr;
+    const answerStorageFailure = (event: string, error: unknown) => {
+      console.error(event, error instanceof Error ? error.name : "unknown");
+      if (!isTransientStorageError(error)) throw error;
+      return c.text(errText("storage_unavailable", 503).body, 503, { "Retry-After": "2" });
+    };
+    try {
+      const authErr = await withStorageRetry(() => authenticate(c, false));
+      if (authErr) return authErr;
+    } catch (error) {
+      return answerStorageFailure("sync_auth_failed", error);
+    }
 
     const limitInfo = intParamClamped(c.req.query("limit"), DEFAULT_SYNC_LIMIT, 1, 500);
     const limit = limitInfo.value;
@@ -81,11 +89,16 @@ export function registerSyncRoute(app: App, prefix: ApiPrefix, ctx: AppContext):
     // answers the head so the next second has somewhere to resume from. Answering the workspace
     // here would make the cheapest endpoint the most expensive one.
     if (!fromCursor) {
-      const head = await withStorageRetry(() =>
-        deps.storage.first<{ updated_at: string; id: string }>(
-          "SELECT updated_at, id FROM memos ORDER BY updated_at DESC, id DESC LIMIT 1",
-        ),
-      ).catch(() => null);
+      let head;
+      try {
+        head = await withStorageRetry(() =>
+          deps.storage.first<{ updated_at: string; id: string }>(
+            "SELECT updated_at, id FROM memos ORDER BY updated_at DESC, id DESC LIMIT 1",
+          ),
+        );
+      } catch (error) {
+        return answerStorageFailure("sync_read_failed", error);
+      }
       const cursor = { updatedAt: head?.updated_at ?? new Date(0).toISOString(), id: head?.id ?? "" };
       const etag = `W/"sync-head-${cursor.updatedAt}-${cursor.id}"`.replace(/\s+/g, "_");
       if (matchesEtag(c.req.header("if-none-match"), etag)) {

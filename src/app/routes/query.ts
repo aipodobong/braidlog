@@ -212,7 +212,7 @@ export async function executeNoteQuery(ctx: AppContext, input: QueryInput): Prom
     const ph = ids.map(() => "?").join(",");
     const [shares, posts] = await Promise.all([
       deps.storage.query<{ memo_id: string }>(
-        `SELECT memo_id FROM public_shares WHERE memo_id IN (${ph}) AND (expires_at IS NULL OR expires_at > ?)`, [...ids, nowIso],
+        `SELECT memo_id FROM public_shares WHERE memo_id IN (${ph}) AND suspended_at IS NULL AND (expires_at IS NULL OR expires_at > ?)`, [...ids, nowIso],
       ).catch(() => null),
       visibilityPosts(deps.storage, ids),
     ]);

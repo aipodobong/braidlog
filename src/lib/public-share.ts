@@ -37,20 +37,30 @@ type ShareRow = ShareMemo & {
 export async function readPublicShare(storage: StorageAdapter, token: string, now = Date.now()) {
   const row = await storage.first<ShareRow>(
     `SELECT m.id, m.title, m.content, m.tags_json, m.version, m.status, m.created_at, m.updated_at,
-            s.share_title, s.share_content, s.share_tags_json, s.approved_version, s.expires_at
+            s.share_title, s.share_content, s.share_tags_json, s.approved_version, s.expires_at, s.suspended_at
        FROM public_shares s JOIN memos m ON m.id = s.memo_id
       WHERE s.token = ? AND m.status != 'trashed'
-        AND (s.expires_at IS NULL OR s.expires_at > ?)`,
+        AND s.suspended_at IS NULL AND (s.expires_at IS NULL OR s.expires_at > ?)`,
     [token, new Date(now).toISOString()],
   ).catch(() => null);
   if (!row) return null;
 
   const { id, created_at, updated_at, approved_version, share_title, share_content, share_tags_json } = row;
   const legacy = approved_version === null && share_title === null && share_content === null && share_tags_json === null;
-  if (legacy || (approved_version !== null && row.version > approved_version && sharePiiCount(row) === 0)) {
-    return { id, created_at, updated_at, title: row.title, content: row.content, tags: parseTags(row.tags_json) };
+  if (legacy) {
+    if (sharePiiCount(row)) return null;
+    // A failed backfill must not break a clean, existing public URL.
+    await storage.execute(
+      `UPDATE public_shares SET share_title=?, share_content=?, share_tags_json=?, approved_version=?, updated_at=?
+       WHERE token=? AND approved_version IS NULL AND share_content IS NULL
+         AND share_title IS NULL AND share_tags_json IS NULL AND suspended_at IS NULL`,
+      [row.title, row.content, row.tags_json, row.version, new Date(now).toISOString(), token],
+    ).catch(() => {});
+  } else {
+    if (approved_version === null || share_title === null || share_content === null || share_tags_json === null) return null;
+    if (row.version <= approved_version || sharePiiCount(row)) {
+      return { id, created_at, updated_at, title: share_title, content: share_content, tags: parseTags(share_tags_json) };
+    }
   }
-  // A partial snapshot must never silently turn into a live legacy share.
-  if (share_title === null || share_content === null || share_tags_json === null) return null;
-  return { id, created_at, updated_at, title: share_title, content: share_content, tags: parseTags(share_tags_json) };
+  return { id, created_at, updated_at, title: row.title, content: row.content, tags: parseTags(row.tags_json) };
 }

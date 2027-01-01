@@ -7,7 +7,7 @@ export const LIVE_POST_SQL =
    AND (scheduled_at IS NULL OR (scheduled_at <= ? AND schedule_status = 'done'))
    AND COALESCE(schedule_status, '') <> 'canceled'`;
 
-export const LINK_SQL = "EXISTS (SELECT 1 FROM public_shares s WHERE s.memo_id = m.id AND (s.expires_at IS NULL OR s.expires_at > ?))";
+export const LINK_SQL = "EXISTS (SELECT 1 FROM public_shares s WHERE s.memo_id = m.id AND s.suspended_at IS NULL AND (s.expires_at IS NULL OR s.expires_at > ?))";
 
 export function visibilityFilter(value: string, now: string) {
   if (value === "link") return { sql: LINK_SQL, params: [now] };

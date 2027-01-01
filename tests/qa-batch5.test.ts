@@ -393,7 +393,7 @@ describe("Batch 5 — races, publish lifecycle and typed bodies", () => {
     expect(rows[0].c).toBe(1);
   });
 
-  it("publish lifecycle: trash → restore puts the post back, and a re-ingest restore can republish", async () => {
+  it("publish lifecycle: trash → explicit restore puts the post back, and a re-ingest restore can republish", async () => {
     const { app, admin, writer } = setup();
     const human = await humanToken(app, admin);
     const H = { Authorization: `Bearer ${human}`, "Content-Type": "application/json" };
@@ -410,8 +410,9 @@ describe("Batch 5 — races, publish lifecycle and typed bodies", () => {
     expect((await app.request(`/api/v1/pages/${note.id}`, { method: "DELETE", headers: H })).status).toBe(200);
     expect((await app.request("/p/lifecycle-post")).status).toBe(404);
 
-    expect((await app.request(`/api/v1/pages/${note.id}/restore`, { method: "POST", headers: H })).status).toBe(200);
-    // Restoring revives the post instead of leaving a dead link and a 409 waiting.
+    expect((await app.request(`/api/v1/pages/${note.id}/restore`, {
+      method: "POST", headers: H, body: JSON.stringify({ republish_blog: true }),
+    })).status).toBe(200);
     expect((await app.request("/p/lifecycle-post")).status).toBe(200);
     const again = await app.request("/api/v1/public-posts/publish", {
       method: "POST",

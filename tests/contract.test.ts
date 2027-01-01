@@ -882,7 +882,7 @@ describe("Braidlog Contract Suite (48 checks)", () => {
     expect(Buffer.byteLength(toonText, "utf8")).toBeLessThan(Buffer.byteLength(jsonText, "utf8"));
   });
 
-  it("31. File attachments: write upload -> public serve, read token 403, demo 403, unconfigured 501", async () => {
+  it("31. File attachments: write upload -> authenticated serve, read token 403, demo 403, unconfigured 501", async () => {
     const storage = new NodeSqliteAdapter(":memory:", initSql);
     const app = createBraidlogApp({
       storage,
@@ -909,10 +909,11 @@ describe("Braidlog Contract Suite (48 checks)", () => {
     expect(meta.content_type).toBe("image/png");
     expect(meta.size).toBe(4);
 
-    const served = await app.request(meta.url);
+    expect((await app.request(meta.url)).status).toBe(401);
+    const served = await app.request(meta.url, { headers: H_READ });
     expect(served.status).toBe(200);
     expect(served.headers.get("content-type")).toBe("image/png");
-    expect(served.headers.get("cache-control")).toContain("immutable");
+    expect(served.headers.get("cache-control")).toBe("private, no-store");
     expect((await served.arrayBuffer()).byteLength).toBe(4);
 
     expect(await (await app.request("/api/v1/files/absent.png")).text()).toBe("ERR|file_not_found");
@@ -953,7 +954,7 @@ describe("Braidlog Contract Suite (48 checks)", () => {
     expect(d1Created.status).toBe(201);
     const d1Meta = (await d1Created.json()) as { key: string; url: string };
     expect(d1Meta.url).toBe(`/api/v1/files/${d1Meta.key}`);
-    const d1Served = await noBlobApp.request(d1Meta.url);
+    const d1Served = await noBlobApp.request(d1Meta.url, { headers: H_WRITE });
     expect(d1Served.status).toBe(200);
     expect(d1Served.headers.get("content-type")).toBe("image/png");
     expect(new Uint8Array(await d1Served.arrayBuffer())).toEqual(new Uint8Array([1, 2, 3, 4]));
@@ -979,7 +980,7 @@ describe("Braidlog Contract Suite (48 checks)", () => {
     });
     expect(audioCreated.status).toBe(201);
     const audioMeta = (await audioCreated.json()) as { url: string };
-    const audioServed = await noBlobApp.request(audioMeta.url);
+    const audioServed = await noBlobApp.request(audioMeta.url, { headers: H_WRITE });
     expect(audioServed.status).toBe(200);
     expect(audioServed.headers.get("content-type")).toBe("audio/webm");
     expect(audioServed.headers.get("content-disposition") ?? "").toContain("inline");
@@ -2729,7 +2730,7 @@ describe("Batch 2 organisation, activity and audit fixes", () => {
     const pdf = await upload("보고서.pdf");
     expect(pdf.key.endsWith("-file.pdf")).toBe(true);
     expect(pdf.content_type).toBe("application/pdf");
-    const served = await app.request(pdf.url);
+    const served = await app.request(pdf.url, { headers: H_WRITE });
     expect(served.headers.get("content-type")).toBe("application/pdf");
 
     const xlsx = await upload("한글 문서.xlsx");
@@ -5312,7 +5313,7 @@ describe("Public share links", () => {
 
     // Restore, revoke, and the link stays dead.
     await app.request(`/api/v1/pages/${id}/restore`, { method: "POST", headers: H });
-    expect((await app.request(`/api/v1/public/pages/${share.token}`)).status).toBe(200);
+    expect((await app.request(`/api/v1/public/pages/${share.token}`)).status).toBe(404);
     const revoked = await app.request(`/api/v1/pages/${id}/share`, { method: "DELETE", headers: H });
     expect(await asJson(revoked)).toMatchObject({ ok: true, shared: false, revoked: 1 });
     expect((await app.request(`/api/v1/public/pages/${share.token}`)).status).toBe(404);

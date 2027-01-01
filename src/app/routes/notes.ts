@@ -8,7 +8,8 @@ import { errText, errWithHint, hintsWanted, receivedFields, batchChanges } from 
 import { readJsonBody } from "../http/body.js";
 import { noteWebUrl } from "../http/note-url.js";
 import { etagMatches, wantsJson, weakEtagOf } from "../http/respond.js";
-import { embedsFileKey } from "../http/keys.js";
+import { fileReferences } from "../files/access.js";
+import { sharePiiCount } from "../../lib/public-share.js";
 import { parseExplicitTags, tagsTooLong, mergeTags, parseMemoMeta } from "../notes/meta.js";
 import { canonicalIdPrefix } from "../../lib/note-id.js";
 import { intParam } from "../../lib/params.js";
@@ -18,7 +19,7 @@ import { applyDocumentEdge, blockWindow, extractSection, scanHeadings } from "..
 import { filterTodos, normalizeTodoFilter, parseTodos } from "../../lib/note-todos.js";
 import { workFromRow, workToonCell } from "../../lib/note-work.js";
 import { BLOCK_OPS, applyBlockOps, type BlockOp } from "../../lib/note-edit.js";
-import { checkNoteWrite, knownMentionActors, syncMentions, clearMentions, type GuardFailure } from "../notes/guardrails.js";
+import { carriesScope, checkNoteWrite, knownMentionActors, syncMentions, clearMentions, type GuardFailure } from "../notes/guardrails.js";
 import { createWriteTimer, logWriteTiming, nowMs, scheduleWriteTail } from "../notes/after-write.js";
 import { organizeNote } from "../notes/organize.js";
 import { validMutationId } from "../notes/write.js";
@@ -1059,12 +1060,7 @@ export function registerNoteDeleteRoutes(app: App, prefix: ApiPrefix, ctx: AppCo
         let filesDeleted = 0;
         if (deps.blob && fileKeys.size > 0) {
           for (const key of fileKeys) {
-            // Only purge a blob no other note still embeds — and only on an exact reference.
-            const candidates = await deps.storage.query<{ content: string }>(
-              "SELECT content FROM memos WHERE instr(content, ?) > 0",
-              [key],
-            );
-            if (candidates.some((row) => embedsFileKey(row.content, key))) continue;
+            if ((await fileReferences(deps.storage, key)).length) continue;
             try {
               await deps.blob.delete(key);
               filesDeleted++;
@@ -1092,6 +1088,12 @@ export function registerNoteDeleteRoutes(app: App, prefix: ApiPrefix, ctx: AppCo
         {
           sql: "UPDATE memos SET status = 'trashed', deleted_at = ?, last_actor = ?, updated_at = ?, version = ? WHERE id = ? AND version = ? AND status != 'trashed'",
           params: [now, auth.agentId, now, nextVersion, id, row.version],
+        },
+        {
+          sql: `UPDATE public_shares SET suspended_at = ?, updated_at = ?
+                WHERE memo_id = ? AND suspended_at IS NULL
+                  AND EXISTS (SELECT 1 FROM memos WHERE id = ? AND version = ? AND status = 'trashed')`,
+          params: [now, now, id, id, nextVersion],
         },
         ...await blogTransition(deps.storage, id, "trashed", nextVersion),
         {
@@ -1122,13 +1124,34 @@ export function registerNoteDeleteRoutes(app: App, prefix: ApiPrefix, ctx: AppCo
       const restoreGuard = guardResponse(c, checkNoteWrite(auth, row));
       if (restoreGuard) return restoreGuard;
 
+      const body = await c.req.json<unknown>().catch(() => null);
+      const options = body && typeof body === "object" ? body as Record<string, unknown> : {};
+      const { republish_link: link = false, republish_blog: blog = false } = options;
+      if (typeof link !== "boolean" || typeof blog !== "boolean") return c.text("ERR|invalid_republish", 400);
+      if (link && carriesScope(auth)) return c.text("ERR|folder_scope_denied", 403);
+      if ((link || blog) && sharePiiCount(row)) return c.text("ERR|pii_detected", 400);
+
       const now = new Date().toISOString();
       const nextVersion = row.version + 1;
       // Restoring is a write too: another device that restored (or purged) the same note first
       // wins, and this call reports a conflict rather than double-writing the state.
+      const blogUpdates = blog ? await blogTransition(deps.storage, id, "restore", nextVersion, now) : [];
       const restored = await deps.storage.batch([
         { sql: "UPDATE memos SET status = 'normal', deleted_at = NULL, last_actor = ?, updated_at = ?, version = ? WHERE id = ? AND version = ? AND status = 'trashed'", params: [auth.agentId, now, nextVersion, id, row.version] },
-        ...await blogTransition(deps.storage, id, "restore", nextVersion, now),
+        {
+          sql: `UPDATE public_shares SET ${link
+            ? "share_title = ?, share_content = ?, share_tags_json = ?, approved_version = ?, suspended_at = NULL"
+            : "suspended_at = COALESCE(suspended_at, ?)"}, updated_at = ?
+                WHERE memo_id = ? AND changes() = 1
+                  AND EXISTS (SELECT 1 FROM memos WHERE id = ? AND version = ? AND status = 'normal')`,
+          params: [...(link ? [row.title, row.content, row.tags_json, nextVersion] : [now]), now, id, id, nextVersion],
+        },
+        ...blogUpdates,
+        ...(link ? [{
+          sql: `SELECT 1 FROM public_shares WHERE memo_id = ? AND suspended_at IS NULL
+                AND (expires_at IS NULL OR expires_at > ?)`,
+          params: [id, now],
+        }] : []),
       ]);
       if (batchChanges(restored[0]) !== 1 && !(await memoStatusApplied(id, "normal", nextVersion))) {
         return raceConflictResponse(c, deps, actorSet, id, row.version);
@@ -1137,7 +1160,11 @@ export function registerNoteDeleteRoutes(app: App, prefix: ApiPrefix, ctx: AppCo
       await syncInboundWikilinks(row.title, id).catch(() => 0);
       await syncNoteMentions(deps, actorSet, id, row.content, auth.agentId);
       await emitChange(c, "note.restored", { id, title: row.title, version: nextVersion }, auth.agentId, { via: "restore" });
-      return c.json({ ok: true, id, status: "normal", version: nextVersion, updated_at: now, url: noteWebUrl(id) });
+      return c.json({
+        ok: true, id, status: "normal", version: nextVersion, updated_at: now, url: noteWebUrl(id),
+        link_republished: link && batchChanges(restored[1]) > 0 && batchChanges(restored.at(-1)) > 0,
+        blog_republished: blogUpdates.length > 0 && batchChanges(restored[2]) > 0,
+      });
     });
 
     // 8. Reindex (skip snapshot when unchanged)

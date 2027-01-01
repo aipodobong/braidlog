@@ -86,15 +86,16 @@ it("uses the approved copy for unsafe edits and previews safe edits without appr
   await check(token, safe, "Spring", "spring");
 });
 
-it("keeps legacy reads live until a successful approval on the same link", async () => {
-  const { storage, approve, reject, edit, check } = await setup();
+it("withholds sensitive legacy reads and promotes the first clean read", async () => {
+  const { storage, app, approve, reject, edit, check } = await setup();
   const token = await approve();
   await storage.execute("UPDATE public_shares SET share_title=NULL, share_content=NULL, share_tags_json=NULL, approved_version=NULL");
   await edit(clean + email);
   await reject();
-  await check(token, clean + email);
+  expect((await app.request("/api/v1/public/pages/" + token)).status).toBe(404);
+  expect((await app.request("/p/" + token + ".md")).status).toBe(404);
   await edit(clean);
-  expect(await approve(200) === token).toBe(true);
+  await check(token, clean);
   expect((await storage.query("SELECT 1 FROM public_shares s JOIN memos m ON m.id=s.memo_id WHERE s.approved_version=m.version")).length).toBe(1);
   await edit(clean + phone);
   await check(token, clean);
@@ -119,10 +120,14 @@ it("upgrades old tables idempotently on Node and the Worker adapter path", async
   onTestFinished(() => storage.db.close());
   const columns = async () => (await storage.query<{ name: string }>("PRAGMA table_info(public_shares)")).map(c => c.name);
   const expected = await columns();
-  expect(expected.length).toBe(9);
+  expect(expected.length).toBe(10);
   for (const manual of [false, true]) {
     storage.execRaw("DROP TABLE public_shares;" + migration("0006_public_share"));
-    if (manual) storage.execRaw(migration("0019_public_share_snapshot"));
+    if (manual) {
+      storage.execRaw(migration("0019_public_share_snapshot"));
+      storage.execRaw(migration("0022_public_share_expires_at"));
+      storage.execRaw(migration("0023_public_share_suspended"));
+    }
     await ensureShareColumns(storage);
     await ensureShareColumns(storage);
     expect(await columns()).toEqual(expected);

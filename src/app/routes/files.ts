@@ -1,9 +1,10 @@
 // Attachment upload, download and deletion.
 import { MAX_UPLOAD_BYTES, SAFE_KEY, INLINE_MIME, MULTIPART_OVERHEAD_BYTES } from "../constants.js";
 import { readFormDataCapped } from "../http/body.js";
-import { embedsFileKey, safeFilename, mimeFromKey } from "../http/keys.js";
+import { safeFilename, mimeFromKey } from "../http/keys.js";
 import { BlobLimitError } from "../../storage/blob-adapter.js";
-import { fileAccess, fileCookieToken } from "../files/access.js";
+import { matchesEtag } from "./events.js";
+import { fileAccess, fileReferences, fileCookieToken } from "../files/access.js";
 import { folderAllowed } from "../notes/guardrails.js";
 import type { AppContext } from "../context.js";
 import type { ApiPrefix, App } from "../types.js";
@@ -85,7 +86,10 @@ export function registerFileRoutes(app: App, prefix: ApiPrefix, ctx: AppContext)
       const obj = await deps.blob.get(key);
       if (!obj) return c.text("ERR|file_not_found", 404);
       const access = await fileAccess(deps.storage, key);
-      if (access.kind === "private") {
+      // Previously cached year-long responses cannot be recalled by changing these headers.
+      if (access.kind !== "public-blog") c.header("Vary", "Authorization, Cookie", { append: true });
+      if (access.kind === "private" || access.kind === "orphan") {
+        c.header("Cache-Control", "private, no-store");
         const cookie = c.req.header("authorization") === undefined
           ? fileCookieToken(c.req.header("cookie")) : undefined;
         const authErr = await authenticate(cookie ? {
@@ -100,14 +104,18 @@ export function registerFileRoutes(app: App, prefix: ApiPrefix, ctx: AppContext)
         if (allowedFolders != null && !access.folders.some(folder => folderAllowed(allowedFolders, folder))) {
           return c.text("ERR|folder_scope_denied", 403);
         }
-        c.header("Vary", "Authorization, Cookie", { append: true });
+      } else {
+        const etag = `"f-${access.kind}-${key}"`;
+        c.header("ETag", etag);
+        c.header("Cache-Control", access.kind === "public-link"
+          ? "private, no-cache" : "public, max-age=60, must-revalidate");
+        if (matchesEtag(c.req.header("if-none-match"), etag)) return c.body(null, 304);
       }
       const inline = INLINE_MIME.has(obj.contentType);
       const nameOnly = key.length > 37 ? key.slice(37) : key;
       return c.body(obj.data, 200, {
         "Content-Type": inline ? obj.contentType : "application/octet-stream",
         "Content-Length": String(obj.data.byteLength),
-        "Cache-Control": access.kind === "private" ? "private, no-store" : "public, max-age=31536000, immutable",
         "X-Content-Type-Options": "nosniff",
         "Content-Disposition": `${inline ? "inline" : "attachment"}; filename="${nameOnly.replace(/"/g, "")}"`,
       });
@@ -124,17 +132,8 @@ export function registerFileRoutes(app: App, prefix: ApiPrefix, ctx: AppContext)
       if (!deps.blob) return c.text("ERR|blob_not_configured", 501);
       const obj = await deps.blob.get(key);
       if (!obj) return c.text("ERR|file_not_found", 404);
-      // A live note that still embeds this file would render a broken image after the
-      // delete. Refuse unless the caller insists with `?force=true`.
-      if (c.req.query("force") !== "true") {
-        const candidates = await deps.storage.query<{ content: string }>(
-          "SELECT content FROM memos WHERE status != 'trashed' AND instr(content, ?) > 0",
-          [key],
-        );
-        // #6: only an exact `/files/<key>` reference counts (not `/files/<key>.bak`).
-        if (candidates.some((row) => embedsFileKey(row.content, key))) {
-          return c.text("ERR|file_in_use", 409);
-        }
+      if (c.req.query("force") !== "true" && (await fileReferences(deps.storage, key)).length) {
+        return c.text("ERR|file_in_use", 409);
       }
       await deps.blob.delete(key);
       return c.json({ ok: true, key, deleted: 1 });
