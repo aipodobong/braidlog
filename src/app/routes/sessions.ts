@@ -22,16 +22,19 @@ export function registerSessionRoutes(app: App, prefix: ApiPrefix, ctx: AppConte
       const session_id = c.req.param("session_id");
       const dry_run = c.req.query("dry_run") === "1";
       let selected: Set<string> | undefined;
-      if (undo && c.req.raw.body) {
+      if (undo) {
+        // The body is optional: an empty POST (Content-Length: 0) means "undo the whole session".
         const { value, tooLarge } = await readJsonBody(c, MAX_INGEST_BYTES);
         if (tooLarge) return c.text("ERR|payload_too_large", 413);
-        if (!value || typeof value !== "object" || Array.isArray(value) ||
-            Object.keys(value).some(key => key !== "memo_ids")) return c.text("ERR|invalid_payload", 400);
-        if ("memo_ids" in value) {
-          if (!Array.isArray(value.memo_ids) || !value.memo_ids.every(id => typeof id === "string" && id.trim())) {
-            return c.text("ERR|invalid_memo_ids", 400);
+        if (value !== null && value !== undefined) {
+          if (typeof value !== "object" || Array.isArray(value) ||
+              Object.keys(value).some(key => key !== "memo_ids")) return c.text("ERR|invalid_payload", 400);
+          if ("memo_ids" in value) {
+            if (!Array.isArray(value.memo_ids) || !value.memo_ids.every(id => typeof id === "string" && id.trim())) {
+              return c.text("ERR|invalid_memo_ids", 400);
+            }
+            selected = new Set(value.memo_ids);
           }
-          selected = new Set(value.memo_ids);
         }
       }
 

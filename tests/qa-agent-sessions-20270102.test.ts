@@ -42,7 +42,7 @@ function setup(vectorIds?: string[]) {
   const rpc = (name: string, args: object, actor: string = read, headers = {}) =>
     json("/mcp", "POST", { jsonrpc: "2.0", id: 1, method: "tools/call", params: { name, arguments: args } }, actor, headers);
   const call = async (name: string, args: object) => JSON.parse((await rpc(name, args)).result.content[0].text);
-  return { storage, request, json, seed, put, write, read, other, rpc, call };
+  return { app, storage, request, json, seed, put, write, read, other, rpc, call };
 }
 
 it("keeps retired reads available, tracks the first replacement and clears expiry independently", async () => {
@@ -97,7 +97,7 @@ it("filters lists, search, MCP, packs and statistics independently of status and
 });
 
 it("previews, restores the earliest bodies, publishes updates and undoes the undo", async () => {
-  const { seed, json, put, read, storage, request, other } = setup();
+  const { app, seed, json, put, read, storage, request, other, write } = setup();
   const a = await seed("A"), b = await seed("B");
   await put(a, 1, "A2", "s1");
   await put(b, 1, "B2", "s1");
@@ -110,6 +110,13 @@ it("previews, restores the earliest bodies, publishes updates and undoes the und
   expect((await request(path, "POST", undefined, other)).status).toBe(403);
   expect((await request(path, "POST", undefined, read)).status).toBe(403);
   expect(await json(path + "?dry_run=1", "POST")).toMatchObject({ restored: 0, skipped: 0, dry_run: true });
+  // An empty POST body (Content-Length: 0 on a deployed worker) is the same whole-session undo.
+  const empty = await request(path + "?dry_run=1", "POST");
+  expect(empty.status).toBe(200);
+  expect(await empty.json()).toMatchObject({ restored: 0, skipped: 0, dry_run: true });
+  const emptyBody = await app.request("/api/v1" + path + "?dry_run=1", { method: "POST", body: "",
+    headers: { Authorization: "Bearer " + write, "Content-Type": "application/json" } });
+  expect(emptyBody.status).toBe(200);
   expect((await json("/pages/" + a)).version).toBe(3);
   const events = vi.spyOn(changeFeed, "publish");
   onTestFinished(() => { events.mockRestore(); });
