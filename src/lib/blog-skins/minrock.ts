@@ -41,9 +41,9 @@ html.skin-minrock[data-theme="dark"] { ${dark} }
 .skin-minrock .braidlog-card-body { gap: .7rem; }
 .skin-minrock .braidlog-card-meta { order: -1; }
 .skin-minrock time { font: .8125rem/1.6 var(--mono); letter-spacing: .015em; text-transform: uppercase; }
-.skin-minrock .braidlog-card-title { font: 700 clamp(1.32rem,2.35vw,1.65rem)/1.4 var(--serif); }
+.skin-minrock .braidlog-card-title { font: 700 clamp(1.25rem,2.35vw,1.65rem)/1.4 var(--serif); }
 .skin-minrock .braidlog-card-title a:hover { color: var(--hover); text-decoration-thickness: 1px; }
-.skin-minrock .braidlog-card-excerpt { font-size: 1.05rem; line-height: 1.75; }
+.skin-minrock .braidlog-card-excerpt { font-size: clamp(.9375rem, .4vw + .8rem, 1.05rem); line-height: 1.68; }
 .skin-minrock .braidlog-card-body .braidlog-series-badge { order: 1; }
 .skin-minrock .braidlog-series-badge::before { content: "#"; }
 .skin-minrock section .braidlog-card-body { gap: 0; }
@@ -58,4 +58,8 @@ html.skin-minrock[data-theme="dark"] { ${dark} }
 .skin-minrock.lang-en blockquote { font-family: var(--serif); font-size: 1.1em; font-style: italic; }
 .skin-minrock :is(.braidlog-author-card,.braidlog-affiliate-cta) { border: 1px solid var(--border); }
 .skin-minrock .braidlog-footer { border: 0; }
+.skin-minrock hr { border: 0; height: 1px; background: linear-gradient(to right, var(--accent) 2.5rem, var(--border) 2.5rem); }
+@media (max-width: 48rem) {
+  .skin-minrock .braidlog-index-header h1 { font-size: clamp(1.6rem, 6vw, 2.2rem); }
+}
 `;

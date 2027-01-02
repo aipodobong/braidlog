@@ -5,6 +5,7 @@
  * that the route layer composes. Keeping it separate makes the logic testable
  * without a Hono app and keeps the route file focused on wiring.
  */
+import { parseFragment, type DefaultTreeAdapterMap } from "parse5";
 import { extractTitle, extractSummaryL0, stripFrontmatter } from "./note-utils.js";
 import { autolinkHtmlText } from "./autolink.js";
 import { MINROCK_CSS, QUIRE_CSS, SOTD_CSS, isPreviewBlogSkin, resolveBlogSkin, type BlogSkin } from "./blog-skins/index.js";
@@ -478,7 +479,10 @@ export function renderBlogPostHtml(
 
   // A baked body (Phase 4) is already sanitised HTML; without one the Markdown is rendered here,
   // which is the GFM fallback a post keeps if its bake never happened or was refused.
-  const contentHtml = articleHtml && articleHtml.trim() ? articleHtml : markdownToHtml(post.content_md, post.title);
+  const heroSrc = !ogMedia.videoUrl && ogMedia.imageUrl ? blogImageSrc(ogMedia.imageUrl) : null;
+  const baked = articleHtml?.trim() ? articleHtml : null;
+  let contentHtml = baked ?? markdownToHtml(post.content_md, post.title);
+  if (heroSrc) contentHtml = removeHeroImages(contentHtml, heroSrc, baked !== null);
 
   // AdSense head script (only on public blog pages)
   const adsenseHead = settings.adsense_pub_id
@@ -563,7 +567,7 @@ export function renderBlogPostHtml(
         </div>
       </header>
 
-      ${ogMedia.videoUrl ? renderVideoEmbed(ogMedia.videoUrl, ogMedia.videoPosterUrl) : (ogMedia.imageUrl ? `<figure class="braidlog-hero-image"><img src="${escapeHtml(blogImageSrc(ogMedia.imageUrl))}" alt="" loading="eager"></figure>` : "")}
+      ${ogMedia.videoUrl ? renderVideoEmbed(ogMedia.videoUrl, ogMedia.videoPosterUrl) : (heroSrc ? `<figure class="braidlog-hero-image"><img src="${escapeHtml(heroSrc)}" alt="" loading="eager"></figure>` : "")}
 
       <div class="braidlog-article-content">${contentHtml}</div>
 
@@ -908,15 +912,30 @@ export async function pingIndexNow(
 /** Minimal markdown-to-HTML (for SSR; production should use a proper parser). */
 export function markdownToHtml(md: string, title?: string): string {
   const clean = title ? stripDuplicateTitle(stripFrontmatter(md), title) : stripFrontmatter(md);
-  let html = escapeHtml(clean);
+  const lines = clean.split(/\r?\n/);
+  const blocks: string[] = [];
+  let start = 0;
+  for (let i = 0; i < lines.length; i++) {
+    const open = /^ {0,3}(`{3,}|~{3,})\s*([\w.+#-]*)/.exec(lines[i]);
+    if (!open) continue;
+    if (start < i) blocks.push(renderProse(lines.slice(start, i).join("\n")));
+    const [, fence, lang] = open;
+    start = ++i;
+    for (; i < lines.length; i++) {
+      const close = /^ {0,3}(`{3,}|~{3,})[ \t]*$/.exec(lines[i]);
+      if (close?.[1].startsWith(fence)) break;
+    }
+    const code = lines.slice(start, i).join("\n");
+    blocks.push(`<pre><code class="language-${lang}">${escapeHtml(code)}</code></pre>`);
+    start = i + 1;
+  }
+  if (start < lines.length) blocks.push(renderProse(lines.slice(start).join("\n")));
+  return blocks.join("");
+}
 
-  // Code blocks (fenced)
-  html = html.replace(/```(\w+)?\n([\s\S]*?)```/g, (_, lang, code) =>
-    `<pre><code class="language-${lang ?? ""}">${code.trim()}</code></pre>`
-  );
-
-  // Tables and quotes must skip fenced code samples.
-  html = convertTablesAndQuotes(html);
+function renderProse(text: string): string {
+  let html = convertTablesAndQuotes(escapeHtml(text));
+  html = html.replace(/^ {0,3}(?:-{3,}|\*{3,}|_{3,}) {0,3}$/gm, "<hr>");
 
   // Inline code
   html = html.replace(/`([^`]+)`/g, "<code>$1</code>");
@@ -936,37 +955,30 @@ export function markdownToHtml(md: string, title?: string): string {
   // Images (before links so ![alt](url) isn't matched as a link)
   html = html.replace(/!\[([^\]]*)\]\(([^)\s]+)\)/g, (_m, alt: string, url: string) => {
     const safe = sanitizePublicUrl(url);
-    return safe ? `<figure><img src="${blogImageSrc(safe)}" alt="${alt}" loading="lazy" referrerpolicy="no-referrer"><figcaption>${alt}</figcaption></figure>` : alt;
+    return safe ? `<figure><img src="${escapeHtml(blogImageSrc(safe))}" alt="${alt}" loading="lazy" referrerpolicy="no-referrer"><figcaption>${alt}</figcaption></figure>` : alt;
   });
 
   // Links (only http/https/relative / allowed — blocks javascript:, data:, vbscript:)
   html = html.replace(/\[([^\]]+)\]\(([^)\s]+)\)/g, (_m, label: string, url: string) => {
     const safe = sanitizePublicUrl(url);
-    return safe ? `<a href="${safe}" target="_blank" rel="noopener noreferrer">${label}</a>` : label;
+    return safe ? `<a href="${escapeHtml(safe)}" target="_blank" rel="noopener noreferrer">${label}</a>` : label;
   });
 
   // GFM autolink literals: a bare `http(s)://…` in prose is a link here too, the same as the
   // app's MarkdownView. Runs after the code and link passes so their contents are skipped.
   html = autolinkHtmlText(html);
 
-  // Bullet lists
-  html = html.replace(/^\- (.+)$/gm, "<li>$1</li>");
-  html = html.replace(/(<li>.*<\/li>\n?)+/g, "<ul>$&</ul>");
+  html = html.replace(/^- (.+)$/gm, "<li>$1</li>");
+  html = html.replace(/(?:<li>.*<\/li>\n?)+/g, "<ul>$&</ul>");
+  html = html.replace(/^(?:\d+\. .+(?:\n|$))+/gm, list =>
+    "<ol>" + list.replace(/^\d+\. (.+)$/gm, "<li>$1</li>") + "</ol>"
+  );
 
-  // Numbered lists
-  html = html.replace(/^\d+\. (.+)$/gm, "<li>$1</li>");
-
-  // Paragraphs (double newline separated)
-  html = html.replace(/\n\n+/g, "</p><p>");
-  html = "<p>" + html + "</p>";
-
-  // Clean up empty paragraphs
+  // Close paragraphs at block boundaries even without a blank line.
+  html = "<p>" + html.replace(/\n\n+/g, "</p><p>") + "</p>";
+  html = html.replace(/<(?:h[1-6]|blockquote|ul|ol|figure|div|hr)\b/g, "</p>$&");
+  html = html.replace(/<\/(?:h[1-6]|blockquote|ul|ol|figure|div)>|<hr>/g, "$&<p>");
   html = html.replace(/<p>\s*<\/p>/g, "");
-  html = html.replace(/<p>(<[uh][1-6]|<blockquote|<pre|<ul|<figure|<table|<div class="braidlog-table-wrap")/g, "$1");
-  html = html.replace(/(<\/[uh][1-6]>|<\/blockquote>|<\/pre>|<\/ul>|<\/figure>|<\/table>)<\/p>/g, "$1");
-  // The table wrapper is a block of its own: a `<div>` inside a `<p>` is not markup a browser keeps.
-  html = html.replace(/(<\/div>)<\/p>/g, "$1");
-
   return html;
 }
 
@@ -992,6 +1004,38 @@ function stripDuplicateTitle(md: string, title: string): string {
     return lines.join("\n");
   }
   return md;
+}
+
+// parse5 decodes attributes. Splice only matching source ranges to preserve baked markup.
+function removeHeroImages(html: string, heroSrc: string, baked: boolean): string {
+  const stack: DefaultTreeAdapterMap["childNode"][] = parseFragment(html, { sourceCodeLocationInfo: true }).childNodes;
+  const ranges: { startOffset: number; endOffset: number }[] = [];
+  while (stack.length) {
+    const node = stack.pop()!;
+    if (!("tagName" in node)) continue;
+    if (node.tagName !== "img") {
+      for (const child of node.childNodes) stack.push(child);
+      continue;
+    }
+    if (!node.attrs.some(attr => attr.name === "src" && attr.value === heroSrc)) continue;
+    const parent = node.parentNode;
+    let location = node.sourceCodeLocation;
+    if (!baked && parent && "tagName" in parent && parent.tagName === "figure") {
+      const children = parent.childNodes;
+      if (children[0] === node && (children.length === 1 ||
+          (children.length === 2 && children[1].nodeName === "figcaption"))) {
+        location = parent.sourceCodeLocation;
+      }
+    }
+    if (location) ranges.push(location);
+  }
+  let result = "";
+  let offset = 0;
+  for (const range of ranges.sort((a, b) => a.startOffset - b.startOffset)) {
+    result += html.slice(offset, range.startOffset);
+    offset = range.endOffset;
+  }
+  return result + html.slice(offset);
 }
 
 /**
@@ -1044,20 +1088,13 @@ function tableAlignment(cell: string): string {
  * table into one run-on paragraph of pipes and dashes (the report's "표가 마크다운 원문으로 노출").
  * A header line followed by a delimiter row is now a real `<table>`; every cell is already
  * HTML-escaped by the caller, and inline emphasis/links inside a cell still go through the passes
- * that follow. Lines inside an already-converted `<pre>` block are left alone.
+ * that follow.
  */
 function convertTablesAndQuotes(html: string): string {
   const lines = html.split("\n");
   const out: string[] = [];
-  let inPre = false;
   for (let i = 0; i < lines.length; i++) {
     const line = lines[i];
-    if (/<pre/.test(line) && !/<\/pre>/.test(line)) inPre = true;
-    if (inPre) {
-      out.push(line);
-      if (/<\/pre>/.test(line)) inPre = false;
-      continue;
-    }
     if (line.startsWith("&gt; ")) {
       out.push(`<blockquote>${line.slice(5)}</blockquote>`);
       continue;
@@ -1224,12 +1261,14 @@ function safeCdata(s: unknown): string {
 
 function sanitizePublicUrl(escapedUrl: string): string | null {
   const decoded = escapedUrl
-    .replace(/&amp;/g, "&")
+    .replace(/&lt;/g, "<")
+    .replace(/&gt;/g, ">")
     .replace(/&quot;/g, '"')
     .replace(/&#39;/g, "'")
+    .replace(/&amp;/g, "&")
     .trim();
   if (/^(?:https?:\/\/|\/(?!\/))/i.test(decoded)) {
-    return escapeHtml(decoded);
+    return decoded;
   }
   return null;
 }

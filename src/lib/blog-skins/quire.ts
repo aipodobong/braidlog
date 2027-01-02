@@ -34,7 +34,7 @@ html.skin-quire[data-theme="dark"] { ${dark} }
 .skin-quire .braidlog-card-body { flex: 1; padding: 1.5rem; gap: .85rem; position: relative; }
 .skin-quire .braidlog-card-title { font-size: clamp(1.28rem,1.7vw,1.5rem); font-weight: 750; }
 .skin-quire .braidlog-card-title a::after { content: ""; position: absolute; inset: 0; }
-.skin-quire .braidlog-card-excerpt { font-size: .98rem; }
+.skin-quire .braidlog-card-excerpt { font-size: clamp(.9375rem, .35vw + .75rem, 1rem); }
 .skin-quire .braidlog-card-meta { width: 100%; margin-top: auto; padding: .85rem 2.9rem 0 0; gap: .25rem .6rem; font-size: .8125rem; min-height: 3.1rem; }
 .skin-quire .braidlog-card-meta img { border-radius: 50%; object-fit: cover; }
 .skin-quire .braidlog-card-meta::after { content: "→"; position: absolute; bottom: 1.5rem; right: 1.5rem; border: 1px solid var(--border); color: var(--text); border-radius: 50%; width: 2.25rem; line-height: 2.125rem; text-align: center; font-size: 1.1rem; }
@@ -70,5 +70,10 @@ html.skin-quire[data-theme="dark"] { ${dark} }
 @media (hover: hover) and (prefers-reduced-motion: no-preference) {
   .skin-quire article.braidlog-post-card { transition: transform .2s, box-shadow .2s; }
   .skin-quire article.braidlog-post-card:hover { transform: translateY(-3px); box-shadow: 0 12px 32px var(--shadow); }
+}
+@media (max-width: 48rem) {
+  .skin-quire .braidlog-index-header h1 { font-size: clamp(1.6rem, 6vw, 2.2rem); }
+  .skin-quire .braidlog-posts-grid > :first-child .braidlog-card-title { font-size: 1.3rem; }
+  .skin-quire .braidlog-posts-grid > :first-child .braidlog-card-excerpt { font-size: .9375rem; }
 }
 `;

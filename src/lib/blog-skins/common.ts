@@ -29,8 +29,8 @@ ${s} .braidlog-lang-switch { font-size: .8125rem; gap: .75rem; }
 ${s} .braidlog-skin-switch { display: flex; margin-left: auto; border-radius: var(--control); background: var(--subtle); padding: 3px; font-size: .8125rem; }
 ${s} .braidlog-skin-switch a { padding: 0 .85rem; border-radius: calc(var(--control) - 2px); font-weight: 600; }
 ${s} .braidlog-skin-switch [aria-current], ${s} button, ${s} .braidlog-pagination .current { color: var(--on-accent); background: var(--accent); }
-${s} .braidlog-main { width: min(calc(100% - 2 * var(--gutter)), clamp(42.5rem,65ch,45rem)); margin: 0 auto; padding: clamp(2.6rem,6vw,5rem) 0; font-size: clamp(1.02rem, 1.05vw + .85rem, 1.125rem); }
-${s} .braidlog-main.braidlog-main-index { width: min(calc(100% - 2 * var(--gutter)), var(--index)); padding-top: 0; font-size: 1rem; }
+${s} .braidlog-main { width: min(calc(100% - 2 * var(--gutter)), clamp(42.5rem,65ch,45rem)); margin: 0 auto; padding: clamp(2.6rem,6vw,5rem) 0; font-size: clamp(.9375rem, .35vw + .75rem, 1.0625rem); }
+${s} .braidlog-main.braidlog-main-index { width: min(calc(100% - 2 * var(--gutter)), var(--index)); padding-top: 0; }
 ${s} .braidlog-index-description { color: var(--muted); font-size: clamp(1rem,1.6vw,1.2rem); word-break: keep-all; text-wrap: pretty; }
 ${s} .braidlog-index-description:empty, ${s} .braidlog-card-excerpt:empty { display: none; }
 ${s} .braidlog-latest, ${s} .braidlog-actions { display: flex; gap: 1rem; align-items: baseline; scroll-margin-top: 2rem; }
@@ -53,22 +53,22 @@ ${s} .braidlog-pagination > * { min-width: 40px; padding: .5rem; border-radius: 
 
 ${s} .braidlog-article-title { margin: .35em 0 .55em; font-size: clamp(1.9rem, 4.5vw, 3rem); font-weight: 800; line-height: 1.22; }
 ${s} .braidlog-article-header { margin-bottom: 2.25rem; }
-${s} .braidlog-article-content { line-height: 1.8; word-break: keep-all; }
+${s} .braidlog-article-content { line-height: 1.68; word-break: keep-all; }
 ${s} .braidlog-article-content :is(h1,h2,h3,h4) { margin: 2em 0 .7em; }
-${s} .braidlog-article-content h2 { font-size: 1.55em; }
-${s} .braidlog-article-content h3 { font-size: 1.25em; }
-${s} .braidlog-article-content :is(p,ul,ol) { margin: 1.15em 0; }
+${s} .braidlog-article-content h2 { font-size: clamp(1.25rem, 4.6vw, 1.4rem); }
+${s} .braidlog-article-content h3 { font-size: clamp(1.08rem, 3.8vw, 1.15rem); }
+${s} .braidlog-article-content :is(p,ul,ol) { margin: .9em 0; }
 ${s} .braidlog-article-content :is(ul,ol) { padding-left: 1.45em; }
-${s} .braidlog-article-content li { margin: .45em 0; }
+${s} .braidlog-article-content li { margin: .3em 0; }
 ${s} .braidlog-article-content a, ${s} .braidlog-affiliate-cta a { text-decoration: underline; }
 ${s} .braidlog-article-content a:hover { text-decoration-thickness: 2px; }
 ${s} blockquote { padding: 1rem 1.4rem; border-left: 4px solid var(--accent); border-radius: 0 var(--radius) var(--radius) 0; background: var(--quote); }
 ${s} .braidlog-article-content blockquote p { margin: .35rem 0; }
 ${s} :is(figure,pre,blockquote,.braidlog-video-wrapper,.braidlog-ad-slot) { margin: 1.8rem 0; }
-${s} :is(code,pre) { font: .9em/1.65 var(--mono); letter-spacing: normal; }
-${s} code { padding: .12em .32em; border-radius: 4px; background: var(--subtle); }
-${s} pre { overflow-x: auto; padding: 1.2rem; border: 1px solid var(--border); border-radius: var(--radius); background: var(--code-bg); color: var(--code-text); }
-${s} pre code { font: inherit; padding: 0; background: transparent; }
+${s} :is(code,pre) { font-family: var(--mono); letter-spacing: normal; }
+${s} code { font-size: .875em; overflow-wrap: anywhere; word-break: break-word; padding: .12em .32em; border-radius: 4px; background: var(--subtle); }
+${s} pre { max-width: 100%; min-width: 0; box-sizing: border-box; overflow-x: auto; font-size: clamp(12.5px, 3.3vw, 13px); line-height: 1.55; white-space: pre-wrap; word-break: break-word; overflow-wrap: anywhere; padding: 1.2rem; border: 1px solid var(--border); border-radius: var(--radius); background: var(--code-bg); color: var(--code-text); }
+${s} pre code { font: inherit; font-size: inherit; line-height: inherit; white-space: inherit; word-break: inherit; overflow-wrap: inherit; padding: 0; background: transparent; }
 ${s} .braidlog-table-wrap { margin: 1.5rem 0; overflow-x: auto; }
 ${s} table { width: 100%; border-collapse: collapse; font-size: .925em; }
 ${s} table:not(.braidlog-table-wrap table) { display: block; overflow-x: auto; }
@@ -78,7 +78,7 @@ ${s} .braidlog-article :is(video,img,iframe) { border-radius: var(--radius); mar
 ${s} .braidlog-hero-image img, ${s} .braidlog-video-wrapper iframe { width: 100%; height: auto; }
 ${s} .braidlog-video-wrapper iframe { aspect-ratio: 16/9; }
 ${s} figcaption { text-align: center; font-size: .875rem; color: var(--muted); margin-top: .65rem; }
-${s} hr { border: 0; border-top: 1px solid var(--border); margin: 3em 0; }
+${s} hr { border: 0; border-top: 1px solid var(--border); margin: 2.5rem 0; }
 ${s} .braidlog-affiliate-cta, ${s} .braidlog-author-card { padding: 1.35rem; border-radius: var(--radius); background: var(--quote); }
 ${s} .braidlog-affiliate-cta { margin: 3rem 0 1.5rem; text-align: center; font-size: .9375rem; }
 ${s} :is(.braidlog-share,.braidlog-series-nav,.braidlog-author-links) { display: flex; align-items: center; flex-wrap: wrap; gap: .4rem 1.25rem; font-size: .9rem; color: var(--muted); }
@@ -103,6 +103,9 @@ ${s} .braidlog-footer { margin-top: auto; padding: 2rem var(--gutter); text-alig
   ${s} .braidlog-brand svg { width: 24px; }
   ${s} .braidlog-nav a:not(:nth-child(2)), ${s}.braidlog-index .braidlog-nav, ${s} .braidlog-lang-switch .active { display: none; }
   ${s} .braidlog-skin-switch a { padding: 0 .58rem; }
+}
+@media (max-width: 48rem) {
+  ${s} .braidlog-article-title { font-size: clamp(1.6rem, 6vw, 2.2rem); }
 }
 @media (max-width: 30rem) {
   ${s} .braidlog-header-inner { flex-wrap: wrap; gap: .25rem .85rem; font-size: .8125rem; }

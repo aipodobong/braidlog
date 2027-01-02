@@ -60,10 +60,10 @@ html.skin-sotd[data-theme="dark"] { ${dark} }
 .skin-sotd article .braidlog-card-body::before {
   content: counter(story, decimal-leading-zero) / ""; font: 700 1.25rem/1 var(--mono); color: var(--accent);
 }
-.skin-sotd .braidlog-card-title { width: 100%; font: 700 clamp(1.5rem,2.15vw,2rem)/1.26 var(--serif); }
+.skin-sotd .braidlog-card-title { width: 100%; font: 700 clamp(1.2rem,2.15vw,2rem)/1.26 var(--serif); }
 .skin-sotd .braidlog-card-title a { text-underline-offset: .12em; }
 .skin-sotd .braidlog-card-excerpt { max-width: min(100%,65ch); }
-.skin-sotd article:first-child .braidlog-card-excerpt { font-size: clamp(1.05rem,1.5vw,1.25rem); line-height: 1.75; }
+.skin-sotd article:first-child .braidlog-card-excerpt { font-size: clamp(.9375rem, .4vw + .82rem, 1.25rem); line-height: 1.68; }
 .skin-sotd .braidlog-card-meta { width: 100%; margin-top: .35rem; }
 .skin-sotd section.braidlog-post-card { border-block: 1px solid var(--border); }
 .skin-sotd section .braidlog-card-title { font-size: clamp(1.9rem,4vw,3.5rem); }
@@ -86,8 +86,7 @@ html.skin-sotd[data-theme="dark"] { ${dark} }
 .skin-sotd .braidlog-article-header { padding-bottom: 1.75rem; border-bottom: 1px solid var(--border); }
 .skin-sotd .braidlog-article-title { font: 900 clamp(2.3rem, 5.5vw, 4.25rem)/1.14 var(--serif); }
 .skin-sotd :is(.braidlog-article-content,.braidlog-sidebar) :is(h1,h2,h3,h4) { font-family: var(--serif); }
-.skin-sotd .braidlog-article-content h2 { font-size: 1.85em; }
-.skin-sotd .braidlog-article-content h3 { font-size: 1.4em; }
+.skin-sotd hr { border-color: var(--text); opacity: .28; }
 .skin-sotd blockquote {
   margin-block: 1.6em; padding: .2em 0 .2em .9em; font: 700 1.6em/1.5 var(--serif);
   letter-spacing: -.025em; text-wrap: pretty;
@@ -115,5 +114,9 @@ html.skin-sotd[data-theme="dark"] { ${dark} }
 @media (prefers-reduced-motion: no-preference) {
   .skin-sotd .braidlog-card-title a { transition: text-decoration-color .18s ease; text-decoration-line: underline; text-decoration-color: transparent; }
   .skin-sotd .braidlog-card-title a:hover { text-decoration-color: var(--accent); }
+}
+@media (max-width: 48rem) {
+  .skin-sotd .braidlog-article-title, .skin-sotd .braidlog-index-header h1,
+  .skin-sotd article:first-child .braidlog-card-title { font-size: clamp(1.6rem, 6vw, 2.2rem); }
 }
 `;
