@@ -14,6 +14,8 @@ import {
   extractOgMedia,
   ensurePublicBlogSchema,
   DEFAULT_BLOG_SETTINGS,
+  isBlogSkin,
+  resolveBlogSkin,
   type BlogSettingsRow,
   type PublicPostRow,
   type BlogIndexPost,
@@ -153,9 +155,9 @@ export function registerPublicBlogRoutes(app: App, prefix: ApiPrefix, ctx: AppCo
   }
 
   /** Get blog settings (singleton row, create defaults if missing). */
-  async function getBlogSettings(): Promise<BlogSettingsRow> {
+  async function getBlogSettings(createIfMissing = true): Promise<BlogSettingsRow> {
     let row = await deps.storage.first<BlogSettingsRow>("SELECT * FROM blog_settings WHERE id = 1");
-    if (!row) {
+    if (!row && createIfMissing) {
       const now = new Date().toISOString();
       // Two first visitors at once (a cold start, `/blog` and `/en/blog` together) both saw no row
       // and both inserted id = 1: the loser got a UNIQUE error and answered 500 (QA muse P2).
@@ -165,7 +167,7 @@ export function registerPublicBlogRoutes(app: App, prefix: ApiPrefix, ctx: AppCo
          VALUES (1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
          ON CONFLICT(id) DO NOTHING`,
         [
-          DEFAULT_BLOG_SETTINGS.skin,
+          "magazine", // The DB CHECK still uses the legacy key for the default skin.
           DEFAULT_BLOG_SETTINGS.custom_domain,
           DEFAULT_BLOG_SETTINGS.adsense_pub_id,
           DEFAULT_BLOG_SETTINGS.adsense_slot_id,
@@ -587,10 +589,12 @@ export function registerPublicBlogRoutes(app: App, prefix: ApiPrefix, ctx: AppCo
       return c.text(errText("bad_request", 400).body, 400);
     }
 
-    // Validate skin
-    if (body.skin && !["magazine", "docs", "minimal"].includes(body.skin)) {
+    if (body.skin !== undefined && !isBlogSkin(body.skin)) {
       return c.json({ ok: false, error: "ERR|invalid_skin" }, 400);
     }
+    // These skins are render-only until the blog_settings CHECK supports them.
+    const preview = body.skin === "quire" || body.skin === "minrock"
+      ? { preview_url: `/blog?skin=${body.skin}` } : null;
 
     // Validate boolean fields
     if (body.adsense_auto_ads !== undefined && ![0, 1].includes(Number(body.adsense_auto_ads))) {
@@ -616,9 +620,6 @@ export function registerPublicBlogRoutes(app: App, prefix: ApiPrefix, ctx: AppCo
       if (typeof rawValue !== "string") {
         return c.json({ ok: false, error: "ERR|invalid_setting_value", field: column }, 400);
       }
-      if (column === "skin" && rawValue !== "" && !["magazine", "docs", "minimal"].includes(rawValue)) {
-        return c.json({ ok: false, error: "ERR|invalid_skin" }, 400);
-      }
       if (URL_SETTING_COLUMNS.has(column) && rawValue.trim() !== "") {
         if (!mediaUrl(rawValue.trim())) {
           return c.json({ ok: false, error: "ERR|invalid_setting_url", field: column }, 400);
@@ -642,6 +643,7 @@ export function registerPublicBlogRoutes(app: App, prefix: ApiPrefix, ctx: AppCo
       if (!column) {
         return c.json({ ok: false, error: "ERR|invalid_setting_key" }, 400);
       }
+      if (column === "skin" && preview) continue;
       let value = rawValue as string | number | null;
       if (column === "custom_domain" && typeof value === "string") {
         const trimmed = value.trim().toLowerCase().replace(/^https?:\/\//, "").replace(/\/.*$/, "");
@@ -657,6 +659,7 @@ export function registerPublicBlogRoutes(app: App, prefix: ApiPrefix, ctx: AppCo
       params.push(value);
     }
     if (fields.length === 0) {
+      if (preview) return c.json({ ok: true, settings: await getBlogSettings(false), ...preview });
       return c.text(errText("bad_request", 400).body, 400);
     }
     fields.push("updated_at = ?");
@@ -667,7 +670,7 @@ export function registerPublicBlogRoutes(app: App, prefix: ApiPrefix, ctx: AppCo
     await (emitChange as any)(c, "blog.settings_updated", { id: "1", version: null }, auth.agentId, {});
 
     const settings = await getBlogSettings();
-    return c.json({ ok: true, settings });
+    return c.json({ ok: true, settings, ...preview });
   });
 
   // POST /api/v1/blog/split-series — split a long note into series drafts for human review
@@ -1079,7 +1082,8 @@ export function registerPublicBlogRoutes(app: App, prefix: ApiPrefix, ctx: AppCo
     const baseUrl = getBaseUrl(c, settings);
     const totalPages = Math.ceil(totalPosts / limit);
 
-    const html = renderBlogIndexHtml(posts, settings, baseUrl, { lang: "ko", page, totalPages, totalPosts });
+    const skin = resolveBlogSkin(settings.skin, c.req.query("skin"));
+    const html = renderBlogIndexHtml(posts, settings, baseUrl, { lang: "ko", page, totalPages, totalPosts, skin });
     return c.html(html, 200, { "Cache-Control": "public, max-age=60" });
   });
 
@@ -1094,7 +1098,8 @@ export function registerPublicBlogRoutes(app: App, prefix: ApiPrefix, ctx: AppCo
     const baseUrl = getBaseUrl(c, settings);
     const totalPages = Math.ceil(totalPosts / limit);
 
-    const html = renderBlogIndexHtml(posts, settings, baseUrl, { lang: "en", page, totalPages, totalPosts });
+    const skin = resolveBlogSkin(settings.skin, c.req.query("skin"));
+    const html = renderBlogIndexHtml(posts, settings, baseUrl, { lang: "en", page, totalPages, totalPosts, skin });
     return c.html(html, 200, { "Cache-Control": "public, max-age=60" });
   });
 
@@ -1193,6 +1198,7 @@ export function registerPublicBlogRoutes(app: App, prefix: ApiPrefix, ctx: AppCo
 
     const html = renderBlogPostHtml(post, settings, baseUrl, {
       lang: "ko",
+      skin: resolveBlogSkin(settings.skin, c.req.query("skin")),
       seriesPosts,
       recentPosts,
       articleHtml: post.published_html ?? null,
@@ -1260,6 +1266,7 @@ export function registerPublicBlogRoutes(app: App, prefix: ApiPrefix, ctx: AppCo
 
     const html = renderBlogPostHtml(post, settings, baseUrl, {
       lang: "en",
+      skin: resolveBlogSkin(settings.skin, c.req.query("skin")),
       seriesPosts,
       recentPosts,
       articleHtml: post.published_html ?? null,
