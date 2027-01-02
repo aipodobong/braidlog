@@ -55,7 +55,7 @@ describe("모바일 상세 툴바", () => {
     expect(buttons.map(btn => btn.getAttribute("aria-label"))).toEqual(labels);
     expect(buttons.map(btn => btn.title)).toEqual(labels.map((label, i) => i === 4 ? t("share.toolbarOnTitle") : label));
     for (const btn of buttons) {
-      expect(btn.className).toContain("h-9 w-9 sm:h-11 sm:w-11");
+      expect(btn.className).toContain("h-10 w-10 sm:h-11 sm:w-11");
       expect(btn.parentElement).toBe(toolbar);
       btn.focus();
       expect(document.activeElement).toBe(btn);
@@ -71,7 +71,7 @@ describe("모바일 상세 툴바", () => {
     expect(buttons[4].dataset.shareState).toBe(detailShareState);
     expect(buttons[4].textContent).toBe(detailShareState === "unknown" ? "?" : "");
     expect(buttons[4].style.color).toBe(detailShareState === "public" ? "var(--success-text)" : "var(--muted)");
-    expect(buttons[4].classList.contains("w-9")).toBe(true);
+    expect(buttons[4].classList.contains("w-10")).toBe(true);
   });
 
   it("상단에서 HTML을 복사하고 삭제 확인을 연다", async () => {

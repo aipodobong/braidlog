@@ -115,8 +115,15 @@ function folderSection(container: HTMLElement): HTMLElement {
 }
 
 describe("2026-12-18 · a hairline between the workspace menus and the folders", () => {
+  it("keeps the viewer out of normal navigation and names the account dialog", () => {
+    const container = mountSidebar({ accountMenuOpen: true });
+    expect(container.querySelector("nav")?.textContent).not.toContain("문서 뷰어 테스트");
+    expect(container.querySelector('[role="menu"]')).toBeNull();
+    expect(container.querySelector('[role="dialog"]')?.getAttribute("aria-label")).toBeTruthy();
+  });
+
   it("draws the rule after 문서 뷰어 테스트 and before the 폴더 heading, exactly once", () => {
-    const container = mountSidebar();
+    const container = mountSidebar({ showViewerTest: true });
     const nav = container.querySelector("nav") as HTMLElement;
     // The menus end where they are supposed to, so the rule sits under the last one.
     expect(nav.lastElementChild?.textContent).toContain("문서 뷰어 테스트");

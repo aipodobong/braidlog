@@ -4,6 +4,8 @@ declare const __BRAIDLOG_SHA__: string;
 export const RUNNING_BUILD_SHA = typeof __BRAIDLOG_SHA__ === "string" ? __BRAIDLOG_SHA__ : "";
 export const UPDATE_RELOAD_KEY = "sn2.updateReloadedFor";
 
+export const UPDATE_DISMISSED_KEY = "sn2.updateDismissedFor";
+
 type GuardStorage = Pick<Storage, "getItem" | "setItem" | "removeItem"> | null;
 
 // The root tests compile this browser module with Workers globals.
@@ -45,8 +47,25 @@ export function clearAutoReloadGuard(storage?: GuardStorage): void {
   try {
     const store = storage === undefined ? window.sessionStorage : storage;
     store?.removeItem(UPDATE_RELOAD_KEY);
+    store?.removeItem(UPDATE_DISMISSED_KEY);
   } catch {
     // Storage unavailable. Automatic reloads will also be disabled.
+  }
+}
+
+export function dismissUpdateFor(serverSha: string, storage?: GuardStorage): void {
+  try {
+    (storage === undefined ? window.sessionStorage : storage)?.setItem(UPDATE_DISMISSED_KEY, serverSha);
+  } catch {
+    // The current banner still closes when storage is blocked.
+  }
+}
+
+export function isUpdateDismissed(serverSha: string, storage?: GuardStorage): boolean {
+  try {
+    return (storage === undefined ? window.sessionStorage : storage)?.getItem(UPDATE_DISMISSED_KEY) === serverSha;
+  } catch {
+    return false;
   }
 }
 
@@ -63,6 +82,7 @@ export function decideUpdate(input: {
     if (isBuildSha(serverSha) && runningSha === serverSha) clearAutoReloadGuard(storage);
     return "none";
   }
+  if (isUpdateDismissed(serverSha, storage)) return "none";
   if (hasUnsavedWork || !claimAutoReload(serverSha, storage)) return "prompt";
   return "reload";
 }

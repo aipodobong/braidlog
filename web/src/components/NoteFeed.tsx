@@ -304,8 +304,8 @@ const NoteCard = memo(function NoteCard({
         title={displayTitle}
         className={
           viewMode === "gallery"
-            ? "block w-full text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)]"
-            : "block w-full truncate text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)]"
+            ? "block min-h-8 w-full text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)]"
+            : "block min-h-8 w-full truncate text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)]"
         }
       >
         {displayTitle}
@@ -437,6 +437,12 @@ export interface NoteFeedProps {
   handleWikiClick: (title: string) => void;
   setLightbox: Dispatch<SetStateAction<{ src: string; alt: string } | null>>;
 }
+
+const filterChip = {
+  className: "inline-flex max-w-full items-center gap-1.5 rounded-full border px-2.5 py-1 break-all",
+  style: { borderColor: "var(--border)", backgroundColor: "var(--surface)" },
+};
+const clearChip = "-m-1 min-h-6 min-w-6 p-1 hover:opacity-80";
 
 export function NoteFeed({
   t,
@@ -667,6 +673,8 @@ export function NoteFeed({
     return () => observer.disconnect();
   }, [visibleItems, windowed, windowRange, viewMode, scrollRef]);
 
+  const count = t("feed.count").replace("{n}", listError && !tagFilter && !search ? "—" : String(visibleItems.length)).replace("{m}", String(totalNotes));
+
   // The feed fills the main column: a centered `max-w` left wide empty margins on a desktop, and
   // the memo grid should use whatever width the window (or a narrower sidebar) gives it.
   return (
@@ -674,7 +682,7 @@ export function NoteFeed({
               {/* Search bar */}
               {searchOpen && (
                 <div
-                  className="stitch-card mx-3 flex h-11 items-center gap-2 px-3 sm:mx-0"
+                  className="stitch-card mx-3 flex min-h-11 items-center gap-2 px-3 sm:mx-0"
                   style={{ borderColor: search ? "var(--accent)" : undefined }}
                 >
                   <Search className="size-4 shrink-0" style={{ color: "var(--muted)" }} />
@@ -688,7 +696,7 @@ export function NoteFeed({
                     }}
                     inputRef={searchRef}
                     placeholder={t("search.placeholder")}
-                    className="h-full min-w-0 flex-1 rounded bg-transparent text-[13px] outline-none focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)]"
+                    className="h-11 min-w-0 flex-1 rounded bg-transparent text-[13px] outline-none focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)]"
                   />
                   {(searchText || search) && (
                     <button
@@ -698,7 +706,7 @@ export function NoteFeed({
                         clearSearch();
                         searchRef.current?.focus();
                       }}
-                      className="stitch-btn h-8 w-8 shrink-0 hover:opacity-80"
+                      className="stitch-btn h-11 w-11 shrink-0 hover:opacity-80"
                     >
                       <X className="size-4" />
                     </button>
@@ -706,7 +714,7 @@ export function NoteFeed({
                   <button
                     type="button"
                     onClick={() => applySearch(searchText.trim())}
-                    className="stitch-btn h-8 shrink-0 px-3 text-white"
+                    className="stitch-btn h-11 min-w-11 shrink-0 px-3 text-white"
                     style={{ backgroundColor: "var(--accent)" }}
                   >
                     {t("search.open")}
@@ -718,15 +726,15 @@ export function NoteFeed({
               {(search || tagFilter || folderFilter !== null || actorFilter || scope !== "all") && (
                 <div className="flex flex-wrap items-center gap-1.5 text-[12px]" style={{ color: "var(--muted)" }}>
                   {search && (
-                    <span className="inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1" style={{ borderColor: "var(--border)", backgroundColor: "var(--surface)" }}>
+                    <span {...filterChip}>
                       “{search}”
-                      <button type="button" aria-label={t("search.clear")} onClick={clearSearch} className="-m-1 p-1 hover:opacity-80">
+                      <button type="button" aria-label={t("search.clear")} onClick={clearSearch} className={clearChip}>
                         <X className="size-3.5" />
                       </button>
                     </span>
                   )}
                   {tagFilter && (
-                    <span className="inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1" style={{ borderColor: "var(--border)", backgroundColor: "var(--surface)" }}>
+                    <span {...filterChip}>
                       #{tagFilter}
                       <button
                         type="button"
@@ -737,32 +745,32 @@ export function NoteFeed({
                           setTagFilter(null);
                           void loadList(search, { tag: null });
                         }}
-                        className="hover:opacity-80"
+                        className={clearChip}
                       >
                         <X className="size-3.5" />
                       </button>
                     </span>
                   )}
                   {folderFilter !== null && (
-                    <span className="inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1" style={{ borderColor: "var(--border)", backgroundColor: "var(--surface)" }}>
+                    <span {...filterChip}>
                       <Folder className="size-3" /> {folderFilter === "" ? t("folder.uncategorized") : folderFilter}
-                      <button type="button" aria-label={t("search.clear")} onClick={() => selectFolder(null)} className="-m-1 p-1 hover:opacity-80">
+                      <button type="button" aria-label={t("search.clear")} onClick={() => selectFolder(null)} className={clearChip}>
                         <X className="size-3.5" />
                       </button>
                     </span>
                   )}
                   {actorFilter && (
-                    <span className="inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1" style={{ borderColor: "var(--border)", backgroundColor: "var(--surface)" }}>
+                    <span {...filterChip}>
                       🤖 {actorFilter}
-                      <button type="button" aria-label={t("search.clear")} onClick={() => selectActor(null)} className="-m-1 p-1 hover:opacity-80">
+                      <button type="button" aria-label={t("search.clear")} onClick={() => selectActor(null)} className={clearChip}>
                         <X className="size-3.5" />
                       </button>
                     </span>
                   )}
                   {scope !== "all" && (
-                    <span className="inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1" style={{ borderColor: "var(--border)", backgroundColor: "var(--surface)" }}>
+                    <span {...filterChip}>
                       {scope === "pinned" ? t("nav.pinned") : scope === "shared" ? t("nav.shared") : t("nav.archived")}
-                      <button type="button" aria-label={t("search.clear")} onClick={() => applyScope("all")} className="-m-1 p-1 hover:opacity-80">
+                      <button type="button" aria-label={t("search.clear")} onClick={() => applyScope("all")} className={clearChip}>
                         <X className="size-3.5" />
                       </button>
                     </span>
@@ -830,7 +838,7 @@ export function NoteFeed({
 
               {/* Feed toolbar: count + list/gallery */}
               <div className="mt-1 flex items-center justify-between gap-2 px-3 sm:px-0">
-                <span className="flex min-w-0 items-center gap-1.5 truncate text-[12px]" style={{ color: "var(--muted)" }}>
+                <span className="min-w-0 truncate text-[12px]" style={{ color: "var(--muted)" }}>
                   {/* While the reader is still typing, the list is the loaded page filtered in the
                       browser: that count is not the search's count, and printing it as
                       `N / total` promised 4 results where the server found 19. The typing count
@@ -838,14 +846,12 @@ export function NoteFeed({
                   {typingSearch
                     ? `${visibleItems.length} ${t("search.local")}`
                     : tagFilter
-                      ? `#${tagFilter} · ${visibleItems.length} / ${totalNotes}`
+                      ? `#${tagFilter} · ${count}`
                       : search
                         ? listLoading || listPending
                           ? `${t("search.applied")} · “${search}”`
-                          : `“${search}” · ${visibleItems.length} / ${totalNotes}`
-                        : listError
-                          ? `— / ${totalNotes}`
-                          : `${visibleItems.length} / ${totalNotes}`}
+                          : `“${search}” · ${count}`
+                        : count}
                   {listLoading && items.length > 0 && (
                     <span
                       className="inline-block size-3 shrink-0 animate-spin rounded-full border border-current border-t-transparent"
@@ -856,7 +862,7 @@ export function NoteFeed({
                   )}
                 </span>
                 <div
-                  className="flex h-9 items-center gap-0.5 rounded-lg border p-0.5"
+                  className="flex h-11 shrink-0 items-center rounded-lg border"
                   style={{ backgroundColor: "var(--surface)", borderColor: "var(--border)" }}
                   role="group"
                   aria-label={t("view.mode")}
@@ -869,7 +875,7 @@ export function NoteFeed({
                       setViewMode("list");
                       localStorage.setItem("sn2.view", "list");
                     }}
-                    className={`stitch-btn h-full w-9 ${
+                    className={`stitch-btn h-11 w-11 ${
                       viewMode === "list" ? "stitch-accent-soft" : "hover:opacity-80"
                     }`}
                     style={viewMode === "list" ? undefined : { color: "var(--muted)" }}
@@ -884,7 +890,7 @@ export function NoteFeed({
                       setViewMode("gallery");
                       localStorage.setItem("sn2.view", "gallery");
                     }}
-                    className={`stitch-btn h-full w-9 ${
+                    className={`stitch-btn h-11 w-11 ${
                       viewMode === "gallery" ? "stitch-accent-soft" : "hover:opacity-80"
                     }`}
                     style={viewMode === "gallery" ? undefined : { color: "var(--muted)" }}
@@ -893,14 +899,14 @@ export function NoteFeed({
                   </button>
                 </div>
                 {/* Order of the feed: a server-side sort, so it holds past the first page. */}
-                <div className="flex h-9 items-center rounded-lg border px-1" style={{ backgroundColor: "var(--surface)", borderColor: "var(--border)" }}>
+                <div className="flex h-11 min-w-0 items-center rounded-lg border px-1" style={{ backgroundColor: "var(--surface)", borderColor: "var(--border)" }}>
                   <ArrowUpDown className="size-3.5 shrink-0" aria-hidden="true" style={{ color: "var(--muted)" }} />
                   <select
                     aria-label={t("sort.label")}
                     title={t("sort.label")}
                     value={sortOrder}
                     onChange={(e) => changeSort(e.target.value as SortOrder)}
-                    className="h-full max-w-[9.5rem] cursor-pointer rounded bg-transparent pl-1 pr-0.5 text-[12px] outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)]"
+                    className="h-11 min-w-0 max-w-[9.5rem] cursor-pointer rounded bg-transparent pl-1 pr-0.5 text-[12px] outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)]"
                     style={{ color: "var(--text)" }}
                   >
                     {SORT_OPTIONS.map((opt) => (
@@ -998,18 +1004,20 @@ export function NoteFeed({
                   ) : null}
                 </div>
                 {nextCursor && (
-                  <button
-                    type="button"
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      void loadMore();
-                    }}
-                    disabled={loadingMore}
-                    className="stitch-btn mx-3 mt-3 h-10 w-full justify-center text-[13px] font-medium disabled:opacity-60 sm:mx-0"
-                    style={{ backgroundColor: "var(--surface-2)", color: "var(--text)" }}
-                  >
-                    {loadingMore ? t("common.loadingMore") : t("common.loadMore")}
-                  </button>
+                  <div className="px-3 sm:px-0">
+                    <button
+                      type="button"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        void loadMore();
+                      }}
+                      disabled={loadingMore}
+                      className="stitch-btn mt-3 h-11 w-full justify-center text-[13px] font-medium disabled:opacity-60"
+                      style={{ backgroundColor: "var(--surface-2)", color: "var(--text)" }}
+                    >
+                      {loadingMore ? t("common.loadingMore") : t("common.loadMore")}
+                    </button>
+                  </div>
                 )}
                 </>
               )}

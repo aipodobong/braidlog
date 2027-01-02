@@ -444,11 +444,13 @@ async function writeClipboardText(text: string): Promise<boolean> {
 /** A fenced code block with a one-press copy button in its top-right corner. */
 function CodeBlock({
   code,
+  lang,
   copyLabel,
   copiedLabel,
   failedLabel,
 }: {
   code: string;
+  lang: string;
   copyLabel: string;
   copiedLabel: string;
   failedLabel: string;
@@ -475,14 +477,17 @@ function CodeBlock({
         onClick={() => void copy()}
         aria-label={label}
         aria-live="polite"
-        className="stitch-btn absolute right-1.5 top-1.5 z-10 h-7 gap-1 px-2 text-[11px]"
+        className="stitch-btn absolute right-1.5 top-1.5 z-10 h-11 gap-1 px-2 text-[11px]"
         style={{ backgroundColor: "var(--surface)", color: "var(--text)", border: "1px solid var(--border)" }}
       >
         {status === "copied" ? <Check className="size-3.5" aria-hidden="true" /> : <Copy className="size-3.5" aria-hidden="true" />}
         {label}
       </button>
       <pre
-        className="stitch-font-mono overflow-x-auto rounded-lg border p-3 pr-20 text-[12px] leading-relaxed"
+        role="region"
+        aria-label={lang || "Code"}
+        tabIndex={0}
+        className="stitch-font-mono overflow-x-auto rounded-lg border p-3 pr-20 min-h-14 text-[12px] leading-relaxed"
         style={{ backgroundColor: "var(--surface-2)", borderColor: "var(--border)" }}
       >
         <code>{code}</code>
@@ -615,7 +620,7 @@ export function MarkdownView({
                   if (taskMatch && task !== null) {
                     const done = taskMatch[1].trim().length > 0;
                     return (
-                      <li key={j} className="flex items-start gap-2">
+                      <li key={j} className="flex items-center gap-2">
                         <button
                           type="button"
                           role="checkbox"
@@ -623,14 +628,15 @@ export function MarkdownView({
                           aria-label={taskLabel ?? "Toggle checklist item"}
                           disabled={!onToggleTask}
                           onClick={() => onToggleTask?.(task)}
-                          className={`mt-0.5 flex size-4 shrink-0 items-center justify-center rounded border ${onToggleTask ? "cursor-pointer" : "cursor-default"}`}
-                          style={{
+                          className={`flex size-11 shrink-0 items-center justify-center ${onToggleTask ? "cursor-pointer" : "cursor-default"}`}
+                        >
+                          <span className="grid size-4 place-items-center rounded border" style={{
                             borderColor: done ? "var(--accent)" : "var(--border)",
                             backgroundColor: done ? "var(--accent)" : "transparent",
                             color: "var(--bg)",
-                          }}
-                        >
-                          {done && <span className="text-[12px] font-bold leading-none">✓</span>}
+                          }}>
+                            {done && <span className="text-[12px] font-bold leading-none">✓</span>}
+                          </span>
                         </button>
                         <span
                           className={`min-w-0 ${done ? "line-through opacity-60" : ""}`}
@@ -715,6 +721,7 @@ export function MarkdownView({
               <CodeBlock
                 key={i}
                 code={block.code}
+                lang={block.lang}
                 copyLabel={codeLabels?.copy ?? "Copy"}
                 copiedLabel={codeLabels?.copied ?? "Copied"}
                 failedLabel={codeLabels?.failed ?? "Copy failed"}

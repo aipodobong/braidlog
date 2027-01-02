@@ -403,7 +403,8 @@ function useWorkspaceShell({ boot, token }: ReturnType<typeof useSessionState>) 
   const [commentsError, setCommentsError] = useState(false);
   const [commentDraft, setCommentDraft] = useState("");
   const [commentBusy, setCommentBusy] = useState(false);
-  const [updateReady, setUpdateReady] = useState(false);
+  const [updateReady, setUpdateReady] = useState<string | null>(null);
+  const [missingNoteNotice, setMissingNoteNotice] = useState<"error.pageTrashed" | "error.noteNotFound" | null>(null);
   // The toast and its timer: one owner, so a second message cannot be cut short by the
   // first one's timeout.
   const { toast, toastAction, setToast, setToastAction, toastTimerRef, showToast, dismissToast } = useToasts();
@@ -447,7 +448,7 @@ function useWorkspaceShell({ boot, token }: ReturnType<typeof useSessionState>) 
     setInviteShare, setTokens, setTokensError, setTokensLoading, setTrashRows, setHistoryRows,
     setHistoryPick, setStatsRows, setStatsError, setDragX, setDragging, setDragMemoId, setDropFolder,
     setDropTrash, setToast, setToastAction, toastTimerRef, setHideEmptyUncategorized, folders, statusMessage,
-    dragMemoId, commentDraft, submitting, commentBusy, setUpdateReady, draftRef, detailPaneRef,
+    dragMemoId, commentDraft, submitting, commentBusy, setUpdateReady, missingNoteNotice, setMissingNoteNotice, draftRef, detailPaneRef,
     commentsLoading, comments, drawerOverlayRef, toast, toastRef, searchText, search, cancelSearchTimer,
     searchTimerRef, mainRef, setInsightVersion, setInsightUpdatedAt, rememberWarnings, setSortOrderState,
     searchRef, setViewerTestRoute, viewerTestPath, setVisibilityFilterState, memoFlagBusyRef, taskBusyRef,

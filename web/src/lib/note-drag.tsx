@@ -122,7 +122,7 @@ export function NoteDragGrip({
       title={label}
       onPointerDown={start}
       style={{ touchAction: "none", cursor: "grab" }}
-      className="grid size-5 shrink-0 place-items-center rounded opacity-40 transition-opacity hover:opacity-100 focus-visible:opacity-100"
+      className="grid h-11 w-11 shrink-0 place-items-center rounded opacity-40 transition-opacity hover:opacity-100 focus-visible:opacity-100"
     >
       <GripVertical className="size-3.5" />
     </button>

@@ -661,7 +661,13 @@ export function renderBlogIndexHtml(
       <p class="braidlog-index-description">${escapeHtml(settings.site_description)}</p>
     </div>
 
-    <div class="braidlog-posts-grid">${postsHtml}</div>
+    ${posts.length ? `<div class="braidlog-posts-grid">${postsHtml}</div>` : `
+      <section class="braidlog-post-card">
+        <div class="braidlog-card-body">
+          <h2 class="braidlog-card-title">${isEn ? "No posts published yet." : "아직 공개된 글이 없습니다."}</h2>
+          <p class="braidlog-card-excerpt">${isEn ? "New posts will appear here." : "새 글이 발행되면 이곳에 표시됩니다."}</p>
+        </div>
+      </section>`}
 
     ${pagination}
   </main>

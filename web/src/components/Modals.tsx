@@ -128,6 +128,16 @@ export interface ModalsProps {
 
 }
 
+const historyLabels: Record<string, [string, string]> = {
+  edit: ["수정", "Edit"], patch: ["부분 수정", "Patch"], append: ["추가", "Append"],
+  prepend: ["앞에 추가", "Prepend"], organize: ["정리", "Organize"], undo: ["되돌리기", "Undo"],
+  delete: ["삭제", "Delete"], restore: ["복원", "Restore"], create: ["생성", "Create"],
+};
+
+function historyReason(reason: string, locale: Locale) {
+  return historyLabels[reason]?.[locale === "ko" ? 0 : 1] ?? reason;
+}
+
 export function Modals({
   t,
   locale,
@@ -1259,6 +1269,7 @@ export function Modals({
       {/* Version History Modal */}
       {historyOpen && (
         <div
+          aria-label={t("history.title")}
           role="dialog"
           aria-modal="true"
           className="fixed inset-0 z-50 flex items-start justify-center overflow-y-auto bg-black/50 p-4 sm:items-center"
@@ -1284,7 +1295,7 @@ export function Modals({
                 type="button"
                 aria-label={t("common.close")}
                 onClick={() => setHistoryOpen(false)}
-                className="stitch-btn h-9 w-9 shrink-0 hover:opacity-80"
+                className="stitch-btn h-11 w-11 shrink-0 hover:opacity-80"
               >
                 <X className="size-4" />
               </button>
@@ -1319,7 +1330,7 @@ export function Modals({
                     {formatStamp(row.created_at, locale)}
                   </time>
                   <span className="w-full break-words">
-                    {row.edit_reason || row.reason}
+                    {row.edit_reason || historyReason(row.reason, locale)}
                     {row.change_summary && <span className="stitch-tabular"> · +{row.change_summary.lines_added} −{row.change_summary.lines_removed}</span>}
                   </span>
                 </button>
@@ -1336,7 +1347,7 @@ export function Modals({
                       type="button"
                       aria-pressed={historyDiff}
                       onClick={() => setHistoryDiff((v) => !v)}
-                      className={`stitch-btn h-7 px-2 text-[12px] ${historyDiff ? "stitch-accent-soft" : ""}`}
+                      className={`stitch-btn h-11 px-2 text-[12px] ${historyDiff ? "stitch-accent-soft" : ""}`}
                       style={{ backgroundColor: historyDiff ? undefined : "var(--surface-2)" }}
                     >
                       {t("history.diff")}
@@ -1344,6 +1355,9 @@ export function Modals({
                   )}
                 </div>
                 <div
+                  tabIndex={0}
+                  role="region"
+                  aria-label={t("history.preview")}
                   className="max-h-64 overflow-y-auto rounded-xl border p-3"
                   style={{ backgroundColor: "var(--bg)", borderColor: "var(--border)" }}
                 >

@@ -1,11 +1,14 @@
 import { execSync } from "node:child_process";
-import { existsSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { defineConfig } from "vite";
 import react from "@vitejs/plugin-react";
 import tailwindcss from "@tailwindcss/vite";
 
 const BUILD_SHA = (() => {
+  const source = resolve(__dirname, "../src/generated-build-info.ts");
+  const sha = existsSync(source) && readFileSync(source, "utf8").match(/GENERATED_BUILD_SHA\s*=\s*"([^"]+)"/)?.[1];
+  if (sha) return sha;
   try {
     return execSync("git rev-parse --short HEAD", { encoding: "utf8" }).trim() || "dev";
   } catch {
@@ -39,6 +42,7 @@ function stampServiceWorker(buildId: string) {
 // The 3D graph follows the same rule for the same reason: `vite.graph3d.config.ts` compiles
 // `src/graph3d/` into `/graph3d/braidlog-graph3d.js`, and this build copies it from `public/`.
 export default defineConfig({
+  root: realpathSync(__dirname),
   plugins: [react(), tailwindcss(), stampServiceWorker(`${BUILD_SHA}-${BUILD_STAMP}`)],
   // Retain each distinct license notice once per chunk (many icons share one notice).
   esbuild: { legalComments: "eof" },

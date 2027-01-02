@@ -279,15 +279,14 @@ describe("2026-12-18 · the folder tree hangs off 전체 and its lines are visib
     expect(sidebar).not.toContain('className="size-5 shrink-0" aria-hidden="true"');
   });
 
-  it("keeps the fold chevron button clear of the tick at every depth", () => {
-    // The chevron button starts at the row's left padding and is exactly FOLDER_TREE_SLOT wide;
-    // the tick ends at that padding, so the corner never runs under the button.
+  it("keeps the fold chevron icon clear of the tick at every depth", () => {
+    // The 24px target reaches into the gutter. Its 10px padding preserves the 14px icon slot.
     for (const depth of [1, 2, 3]) {
       const tickEnd = folderGuideInset(depth - 1) + folderTickWidth();
       expect(tickEnd).toBe(folderRowInset(depth));
     }
     const sidebar = read("../web/src/components/Sidebar.tsx");
-    expect(sidebar).toContain("h-5 w-3.5 shrink-0 items-center justify-center");
+    expect(sidebar).toContain("h-11 md:h-8 w-6 shrink-0 items-center justify-center -ml-2.5 pl-2.5");
     expect(sidebar).not.toContain("size-5 shrink-0 items-center justify-center");
   });
 
@@ -381,16 +380,14 @@ describe("2026-12-18 · the folder tree hangs off 전체 and its lines are visib
     }
   });
 
-  it("keeps every folder row 32px tall on a phone so more of the tree fits at once", () => {
-    // 2026-12-18: the folder rows dropped the 44px mobile floor (min-h-11) to the desktop 32px
-    // (min-h-8) across 전체, the tree rows and 미분류, and the label padding shrank from py-1.
+  it("keeps folder targets at 44px on phones and at least 32px on desktop", () => {
     const sidebar = read("../web/src/components/Sidebar.tsx");
-    const folderRows = sidebar.match(/min-h-8 items-center gap-1 rounded-lg border border-transparent pr-1/g) ?? [];
+    const folderRows = sidebar.match(/min-h-11 md:min-h-8 items-center gap-1 rounded-lg border border-transparent pr-1/g) ?? [];
     expect(folderRows).toHaveLength(2); // 전체 + 미분류
-    expect(sidebar).toContain("relative flex min-h-8 items-center gap-0.5 rounded-lg border border-transparent pr-1");
-    expect(sidebar).not.toContain("min-h-11 items-center gap-1 rounded-lg border border-transparent pr-1");
-    expect(sidebar).not.toContain("relative flex min-h-11 items-center");
-    expect(sidebar.match(/items-center gap-1\.5 py-0\.5(?: text-left)?/g)?.length).toBeGreaterThanOrEqual(3);
+    expect(sidebar).toContain("relative flex min-h-11 md:min-h-8 items-center gap-0.5 rounded-lg border border-transparent pr-1");
+    expect(sidebar).toContain('const folderRow = "flex min-h-11 md:min-h-8 min-w-0 flex-1 items-center gap-1.5 py-0.5 text-left');
+    expect(sidebar.match(/className=\{folderRow\}/g)).toHaveLength(2);
+    expect(sidebar).toContain('className="flex min-w-0 flex-1 items-center gap-1.5 py-0.5"');
     expect(sidebar).not.toContain("items-center gap-1.5 py-1 text-left text-[13.5px]");
     // Rows sit flush (no 2px gap between them) so the guide spans meet at the seam:
     // `top: -2` from the padding box lands exactly on the previous row's line end.

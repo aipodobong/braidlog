@@ -77,6 +77,7 @@ export const JA: LocaleTable = {
   "search.close": "検索を閉じる",
   "search.clear": "検索をクリア",
   "search.results": "件",
+  "feed.count": "表示 {n} / 全 {m}",
   "search.local": "件（読み込み済み）",
   "search.applied": "検索中",
   "composer.placeholder": "メモを入力... (#タグ, [[リンク]])",

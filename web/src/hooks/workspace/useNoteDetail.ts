@@ -28,7 +28,7 @@ export function useNoteDetail({ state, loadList, loadSummary, beginEdit, readSha
     detailBodyPending, commentsLoading, comments, editAfterLoadRef, mainRef, detailReqRef, setCommentImages,
     setShareInfo, setDetailShareState, setEditing, setEditConflict, setEditFolderBase, setInsightMd,
     setInsightVersion, setInsightUpdatedAt, commentsInstantRef, commentsFadedRef, shareReqRef, setShareBusy,
-    readDetail, setDetailLoading, showToast, t, setEditorFull, setShareOpen,
+    readDetail, setDetailLoading, setMissingNoteNotice, setEditorFull, setShareOpen,
   } = state;
 
   const lastDetailFetchRef = useRef<{ id: string; at: number } | null>(null);
@@ -293,6 +293,7 @@ export function useNoteDetail({ state, loadList, loadSummary, beginEdit, readSha
       setCommentReplyTo(null);
     }
     openNoteIdRef.current = id;
+    setMissingNoteNotice(null);
     setSelectedId(id);
     // The list row already knows the public state (0ms); the fresh read below confirms it.
     const rowShared = (items.find((i) => i.id === id) ?? allItems.find((i) => i.id === id))?.shared;
@@ -429,7 +430,7 @@ export function useNoteDetail({ state, loadList, loadSummary, beginEdit, readSha
       if (window.location.pathname.startsWith("/memo")) {
         window.history.replaceState({ ...(window.history.state ?? {}), memoId: null }, "", `/${window.location.search}`);
       }
-      showToast(t(trashed ? "error.pageTrashed" : "error.noteNotFound"));
+      setMissingNoteNotice(trashed ? "error.pageTrashed" : "error.noteNotFound");
     } else {
       // A failed fetch must never leave a blank pane behind, but a cached body stays readable.
       editAfterLoadRef.current = null;

@@ -154,7 +154,7 @@ export function NoteComposer({
               the top bar read as a setting the reader had to understand up front. */}
           {hasImage && (
             <label
-              className="ml-auto flex shrink-0 cursor-pointer items-center gap-1 text-[12px]"
+              className="ml-auto flex min-h-11 shrink-0 cursor-pointer items-center gap-1 text-[12px]"
               style={{ color: "var(--muted)" }}
               title={t("img.keepOriginalHint")}
             >
@@ -266,7 +266,7 @@ export function NoteComposer({
             className="mt-1.5"
           />
         )}
-        <div className="mt-1.5 flex flex-nowrap items-center justify-between gap-2 sm:mt-2">
+        <div className="mt-1.5 flex flex-nowrap items-center justify-between gap-1 sm:mt-2">
           <div className="min-w-0 flex-1">
             <MarkdownToolbar
               t={t}
@@ -279,7 +279,7 @@ export function NoteComposer({
               onPickFile={() => pickEditorFile("draft")}
             />
           </div>
-          <span className="hidden min-w-0 truncate text-xs sm:inline" style={{ color: "var(--muted)" }}>
+          <span className="hidden min-w-0 truncate text-xs lg:inline" style={{ color: "var(--muted)" }}>
             {uploading
               ? t("attach.uploading")
               : demoMode

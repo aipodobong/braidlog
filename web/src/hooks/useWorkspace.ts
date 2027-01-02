@@ -39,7 +39,7 @@ export function useWorkspace() {
     loadingMore, setLoadingMore, showToast, t, items, allItems, totalNotes, setFolderFilter,
     setHideEmptyUncategorized, folders, detail, statusMessage, dragMemoId, setDropFolder, setDragMemoId,
     setDropTrash, editing, commentDraft, commentImages, submitting, commentBusy, publicShareRoute,
-    setUpdateReady, draftRef, selectedId, detailPaneRef, detailBodyPending, detailContentRef,
+    setUpdateReady, missingNoteNotice, setMissingNoteNotice, draftRef, selectedId, detailPaneRef, detailBodyPending, detailContentRef,
     commentsLoading, commentsFadedRef, commentsInstantRef, commentsFadeRef, comments, drawerOverlayRef,
     toast, toastRef, searchText, search, cancelSearchTimer, searchTimerRef, setSearch, setTagFilter, mainRef,
     setSearchText, setActorFilter, setScope, setEditing, setSortOrderState, searchRef, setViewerTestRoute,
@@ -908,7 +908,7 @@ export function useWorkspace() {
         window.location.reload();
         return;
       }
-      setUpdateReady(decision === "prompt");
+      setUpdateReady(decision === "prompt" ? serverSha : null);
     };
     const onPageShow = (event: PageTransitionEvent) => {
       if (event.persisted) void check();
@@ -927,6 +927,10 @@ export function useWorkspace() {
       worker?.removeEventListener("controllerchange", check);
     };
   }, [publicShareRoute]);
+
+  useEffect(() => {
+    setMissingNoteNotice(null);
+  }, [scope, folderFilter, tagFilter, actorFilter, visibilityFilter, search]);
 
   const reloadForUpdate = () => {
     clearAutoReloadGuard();
@@ -1855,7 +1859,7 @@ export function useWorkspace() {
     setTrashOpen, trashRows, trashBusy, historyOpen, setHistoryOpen, historyRows, historyCurrent, historyPick,
     setHistoryPick, selectHistory, historyBusy, comments, commentsLoading, commentsError, commentDraft, setCommentDraft,
     commentReplyTo, setCommentReplyTo,
-    updateReady, reloadForUpdate,
+    updateReady, setUpdateReady, reloadForUpdate, missingNoteNotice, setMissingNoteNotice,
     commentBusy, commentFileRef, commentImages, setCommentImages, toast, draftRef, editRef, toolbarFileRef, composerFull, setComposerFull,
     editorFull, setEditorFull, showToast, loadList, loadActivity, loadMore, signIn, signOut, changePassword,
     dropTargetProps, trashDropProps, folderActions: { create: createFolder, rename: renameFolder, remove: deleteFolder, moveUncategorized: moveUncategorizedToFolder }, hideEmptyUncategorized, toggleHideEmptyUncategorized, moveMemoToFolder, trashMemoById, openShare, setShareEnabled, setShareExpiry, shareUrl, attachCommentFiles, detailId,

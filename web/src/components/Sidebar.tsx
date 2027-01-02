@@ -142,6 +142,7 @@ export interface SidebarProps {
   writeBudget?: { used: number; budget: number; pct: number; state: "ok" | "warn" | "blocked" } | null;
   goHome: () => void;
   /** Opens the viewer-test page in the shell (a route, but reached without a page reload). */
+  showViewerTest?: boolean;
   openViewerTest?: () => void;
   /** Leaving the stats screen when another list is chosen (it is a screen, not a modal). */
   setStatsOpen?: (open: boolean) => void;
@@ -183,6 +184,12 @@ export interface SidebarProps {
 
   onClose?: () => void;
 }
+
+const accountRow = "flex h-10 items-center justify-between rounded-xl px-3 hover:bg-white/5";
+const accountIcon = "size-4 opacity-75";
+const folderIcon = "size-3.5 shrink-0 opacity-70";
+const folderAction = "min-h-8 rounded-md px-2 text-left text-[12px] hover:bg-white/5 disabled:opacity-40";
+const folderRow = "flex min-h-11 md:min-h-8 min-w-0 flex-1 items-center gap-1.5 py-0.5 text-left text-[13.5px]";
 
 export function Sidebar({
   t,
@@ -235,6 +242,7 @@ export function Sidebar({
   writeBudget,
   goHome,
   statsOpen,
+  showViewerTest = false,
   openViewerTest,
   setStatsOpen,
   folders,
@@ -371,7 +379,7 @@ export function Sidebar({
             {...dropTargetProps(path)}
             data-drop-folder={path}
             data-folder-depth={depth}
-            className={`relative flex min-h-8 items-center gap-0.5 rounded-lg border border-transparent pr-1 transition-colors ${
+            className={`relative flex min-h-11 md:min-h-8 items-center gap-0.5 rounded-lg border border-transparent pr-1 transition-colors ${
               hot ? "ring-1 ring-[var(--accent)]" : ""
             } ${active ? "stitch-accent-soft" : "hover:bg-white/5"}`}
             style={{ paddingLeft: folderRowInset(depth), backgroundColor: hot ? "var(--accent-soft)" : undefined }}
@@ -413,9 +421,8 @@ export function Sidebar({
                 type="button"
                 aria-label={collapsed ? t("folder.expand") : t("folder.collapse")}
                 onClick={() => toggleFolderCollapse(path)}
-                // The chevron column is exactly `FOLDER_TREE_SLOT` wide: the tick stops at its
-                // left edge, so the corner never runs under the button that folds the branch.
-                className="flex h-5 w-3.5 shrink-0 items-center justify-center"
+                // Extend the target into the gutter, keeping the icon in its 14px slot.
+                className="flex h-11 md:h-8 w-6 shrink-0 items-center justify-center -ml-2.5 pl-2.5"
               >
                 <ChevronRight className={`size-3.5 transition-transform ${collapsed ? "" : "rotate-90"}`} />
               </button>
@@ -430,12 +437,12 @@ export function Sidebar({
                 selectFolder(path);
                 onClose?.();
               }}
-              className="flex min-w-0 flex-1 items-center gap-1.5 py-0.5 text-left text-[13.5px]"
+              className={folderRow}
             >
               {hasChildren && !collapsed ? (
-                <FolderOpen className="size-3.5 shrink-0 opacity-70" />
+                <FolderOpen className={folderIcon} />
               ) : (
-                <Folder className="size-3.5 shrink-0 opacity-70" />
+                <Folder className={folderIcon} />
               )}
               <span className="truncate">{label}</span>
               {row && row.count > 0 && (
@@ -456,7 +463,7 @@ export function Sidebar({
                   setRenamingPath(null);
                   setDeletingPath(null);
                 }}
-                className="grid size-7 shrink-0 place-items-center rounded-md hover:bg-white/10 md:size-6"
+                className="grid h-11 w-11 shrink-0 place-items-center rounded-md hover:bg-white/10 md:h-8 md:w-8"
                 style={{ color: "var(--muted)" }}
               >
                 <MoreHorizontal className="size-4 md:size-3.5" />
@@ -482,7 +489,7 @@ export function Sidebar({
                     }}
                     className="flex min-h-8 items-center gap-2 rounded-md px-2 text-left text-[12px] hover:bg-white/5"
                   >
-                    <Pencil className="size-3.5 shrink-0 opacity-70" />
+                    <Pencil className={folderIcon} />
                     {t("folder.rename")}
                   </button>
                   <button
@@ -494,7 +501,7 @@ export function Sidebar({
                     className="flex min-h-8 items-center gap-2 rounded-md px-2 text-left text-[12px] hover:bg-white/5"
                     style={{ color: "var(--error-text)" }}
                   >
-                    <Trash2 className="size-3.5 shrink-0 opacity-70" />
+                    <Trash2 className={folderIcon} />
                     {t("folder.delete")}
                   </button>
                 </>
@@ -541,7 +548,7 @@ export function Sidebar({
                       type="button"
                       disabled={folderBusy}
                       onClick={() => void submitDelete("root")}
-                      className="min-h-8 rounded-md px-2 text-left text-[12px] hover:bg-white/5 disabled:opacity-40"
+                      className={folderAction}
                     >
                       {t("folder.deleteOnly")}
                     </button>
@@ -551,7 +558,7 @@ export function Sidebar({
                         type="button"
                         disabled={folderBusy}
                         onClick={() => void submitDelete("parent")}
-                        className="min-h-8 rounded-md px-2 text-left text-[12px] hover:bg-white/5 disabled:opacity-40"
+                        className={folderAction}
                       >
                         {t("folder.keepParent").replace("{parent}", parentLabel)}
                       </button>
@@ -559,7 +566,7 @@ export function Sidebar({
                         type="button"
                         disabled={folderBusy}
                         onClick={() => void submitDelete("root")}
-                        className="min-h-8 rounded-md px-2 text-left text-[12px] hover:bg-white/5 disabled:opacity-40"
+                        className={folderAction}
                       >
                         {t("folder.keepRoot")}
                       </button>
@@ -614,7 +621,7 @@ export function Sidebar({
                 setAccountMenuOpen((v) => !v);
                 setAccountSub("none");
               }}
-              className="inline-flex min-w-0 flex-1 items-center justify-end gap-1.5 rounded-lg px-1.5 py-1 text-left transition-colors hover:bg-[var(--surface-2)]"
+              className="inline-flex min-h-11 min-w-0 flex-1 items-center justify-end gap-1.5 rounded-lg px-1.5 py-1 text-left transition-colors hover:bg-[var(--surface-2)]"
             >
               <Avatar name={myActorId ?? myName ?? t("sidebar.owner")} kind="human" size={20} />
               <span className="truncate text-[12px] font-semibold">
@@ -627,7 +634,7 @@ export function Sidebar({
                 type="button"
                 aria-label={t("menu.close")}
                 onClick={onClose}
-                className="stitch-btn h-8 w-8 shrink-0 hover:opacity-80 md:hidden"
+                className="stitch-btn h-11 w-11 shrink-0 hover:opacity-80 md:hidden"
               >
                 <X className="size-4" />
               </button>
@@ -645,7 +652,8 @@ export function Sidebar({
                 aria-hidden="true"
               />
               <div
-                role="menu"
+                role="dialog"
+                aria-label={myName || myActorId || t("sidebar.owner")}
                 className="absolute left-0 right-0 top-full z-50 mt-2 overflow-hidden rounded-2xl border shadow-2xl"
                 style={{ backgroundColor: "var(--surface)", borderColor: "var(--border)" }}
               >
@@ -675,10 +683,10 @@ export function Sidebar({
                       setPwConfirm("");
                       setPwOpen(true);
                     }}
-                    className="flex h-10 items-center justify-between rounded-xl px-3 hover:bg-white/5"
+                    className={accountRow}
                   >
                     <span className="flex items-center gap-2.5">
-                      <KeyRound className="size-4 opacity-75" />
+                      <KeyRound className={accountIcon} />
                       {t("account.changePassword")}
                     </span>
                   </button>
@@ -691,10 +699,10 @@ export function Sidebar({
                         setAccountSub("none");
                         openAvatars();
                       }}
-                      className="flex h-10 items-center justify-between rounded-xl px-3 hover:bg-white/5"
+                      className={accountRow}
                     >
                       <span className="flex items-center gap-2.5">
-                        <Smile className="size-4 opacity-75" />
+                        <Smile className={accountIcon} />
                         {t("avatar.settings")}
                       </span>
                     </button>
@@ -708,10 +716,10 @@ export function Sidebar({
                         setAccountSub("none");
                         openNotifications();
                       }}
-                      className="flex h-10 items-center justify-between rounded-xl px-3 hover:bg-white/5"
+                      className={accountRow}
                     >
                       <span className="flex items-center gap-2.5">
-                        <Bell className="size-4 opacity-75" />
+                        <Bell className={accountIcon} />
                         {t("notify.menu")}
                       </span>
                       {writeBudget && writeBudget.state !== "ok" && (
@@ -728,10 +736,10 @@ export function Sidebar({
                   <button
                     type="button"
                     onClick={() => void signOut()}
-                    className="flex h-10 items-center justify-between rounded-xl px-3 hover:bg-white/5"
+                    className={accountRow}
                   >
                     <span className="flex items-center gap-2.5">
-                      <LogOut className="size-4 opacity-75" />
+                      <LogOut className={accountIcon} />
                       {t("account.logout")}
                     </span>
                   </button>
@@ -739,10 +747,10 @@ export function Sidebar({
                   <button
                     type="button"
                     onClick={() => setAccountSub((s) => (s === "theme" ? "none" : "theme"))}
-                    className="flex h-10 items-center justify-between rounded-xl px-3 hover:bg-white/5"
+                    className={accountRow}
                   >
                     <span className="flex items-center gap-2.5">
-                      <Palette className="size-4 opacity-75" />
+                      <Palette className={accountIcon} />
                       {t("theme.label")}
                     </span>
                     <span className="flex items-center gap-1 text-xs" style={{ color: "var(--muted)" }}>
@@ -773,10 +781,10 @@ export function Sidebar({
                       <button
                         type="button"
                         onClick={() => setAccountSub((s) => (s === "motion" ? "none" : "motion"))}
-                        className="flex h-10 items-center justify-between rounded-xl px-3 hover:bg-white/5"
+                        className={accountRow}
                       >
                         <span className="flex items-center gap-2.5">
-                          <Sparkles className="size-4 opacity-75" />
+                          <Sparkles className={accountIcon} />
                           {t("motion.label")}
                         </span>
                         <span className="flex items-center gap-1 text-xs" style={{ color: "var(--muted)" }}>
@@ -807,10 +815,10 @@ export function Sidebar({
                   <button
                     type="button"
                     onClick={() => setAccountSub((s) => (s === "lang" ? "none" : "lang"))}
-                    className="flex h-10 items-center justify-between rounded-xl px-3 hover:bg-white/5"
+                    className={accountRow}
                   >
                     <span className="flex items-center gap-2.5">
-                      <Globe className="size-4 opacity-75" />
+                      <Globe className={accountIcon} />
                       {t("lang.label")}
                     </span>
                     <span className="flex items-center gap-1 text-xs" style={{ color: "var(--muted)" }}>
@@ -871,7 +879,7 @@ export function Sidebar({
                     }}
                     className="flex h-10 items-center gap-2.5 rounded-xl px-3 hover:bg-white/5"
                   >
-                    <Trash2 className="size-4 opacity-75" />
+                    <Trash2 className={accountIcon} />
                     {t("trash.menu")}
                   </button>
                   <button
@@ -883,7 +891,7 @@ export function Sidebar({
                     }}
                     className="flex h-10 items-center gap-2.5 rounded-xl px-3 hover:bg-white/5"
                   >
-                    <Download className="size-4 opacity-75" />
+                    <Download className={accountIcon} />
                     {t("nav.export")}
                   </button>
                   <button
@@ -895,7 +903,7 @@ export function Sidebar({
                     }}
                     className="flex h-10 items-center gap-2.5 rounded-xl px-3 hover:bg-white/5"
                   >
-                    <Upload className="size-4 opacity-75" />
+                    <Upload className={accountIcon} />
                     {t("nav.import")}
                   </button>
                 </div>
@@ -1037,17 +1045,19 @@ export function Sidebar({
           >
             <BarChart3 className="size-[17px]" /> {t("nav.stats")}
           </button>
-          <button
-            type="button"
-            onClick={() => {
-              openViewerTest?.();
-              onClose?.();
-            }}
-            className="flex h-11 w-full items-center gap-2.5 rounded-lg px-2.5 text-left font-medium hover:opacity-80 md:h-8"
-            title={t("viewer.testTitle")}
-          >
-            <Eye className="size-[17px]" /> {t("viewer.testTitle")}
-          </button>
+          {showViewerTest && (
+            <button
+              type="button"
+              onClick={() => {
+                openViewerTest?.();
+                onClose?.();
+              }}
+              className="flex h-11 w-full items-center gap-2.5 rounded-lg px-2.5 text-left font-medium hover:opacity-80 md:h-8"
+              title={t("viewer.testTitle")}
+            >
+              <Eye className="size-[17px]" /> {t("viewer.testTitle")}
+            </button>
+          )}
         </nav>
 
         {/* The line between the two halves of the column. Above it: which notes to show
@@ -1068,7 +1078,7 @@ export function Sidebar({
                   aria-label={t("folder.showUncategorized")}
                   title={t("folder.showUncategorized")}
                   onClick={onToggleHideEmptyUncategorized}
-                  className="grid size-7 place-items-center rounded-md hover:bg-white/10"
+                  className="grid h-11 w-11 place-items-center rounded-md hover:bg-white/10"
                 >
                   <Eye className="size-3.5" />
                 </button>
@@ -1085,7 +1095,7 @@ export function Sidebar({
                     setRenamingPath(null);
                     setDeletingPath(null);
                   }}
-                  className="grid size-7 place-items-center rounded-md hover:bg-white/10"
+                  className="grid h-11 w-11 place-items-center rounded-md hover:bg-white/10"
                 >
                   <Plus className="size-4" />
                 </button>
@@ -1148,7 +1158,7 @@ export function Sidebar({
                 selectFolder(null);
                 onClose?.();
               }}
-              className={`flex min-h-8 items-center gap-1 rounded-lg border border-transparent pr-1 text-left text-[13.5px] transition-colors ${
+              className={`flex min-h-11 md:min-h-8 items-center gap-1 rounded-lg border border-transparent pr-1 text-left text-[13.5px] transition-colors ${
                 folderFilter === null ? "stitch-accent-soft" : "hover:bg-white/5"
               }`}
               // The root never folds, so it has no chevron slot: its folder icon sits on the guide
@@ -1156,7 +1166,7 @@ export function Sidebar({
               style={{ paddingLeft: folderRootIconInset() }}
             >
               <span className="flex min-w-0 flex-1 items-center gap-1.5 py-0.5">
-                <FolderOpen className="size-3.5 shrink-0 opacity-70" />
+                <FolderOpen className={folderIcon} />
                 <span className="truncate">{t("folder.root")}</span>
                 <span className="stitch-tabular ml-auto shrink-0 pr-1 text-[13px]" style={{ color: "var(--muted)" }}>
                   {summaryNotes ?? (workspaceTotal !== null ? workspaceTotal : "–")}
@@ -1178,7 +1188,7 @@ export function Sidebar({
                   <div
                     {...dropTargetProps("")}
                     data-drop-folder=""
-                    className={`flex min-h-8 items-center gap-1 rounded-lg border border-transparent pr-1 transition-colors ${
+                    className={`flex min-h-11 md:min-h-8 items-center gap-1 rounded-lg border border-transparent pr-1 transition-colors ${
                       dropFolder === "" && dragMemoId ? "ring-1 ring-[var(--accent)]" : ""
                     } ${folderFilter === "" ? "stitch-accent-soft" : "hover:bg-white/5"}`}
                     style={{ paddingLeft: folderRootIconInset() }}
@@ -1190,9 +1200,9 @@ export function Sidebar({
                         selectFolder("");
                         onClose?.();
                       }}
-                      className="flex min-w-0 flex-1 items-center gap-1.5 py-0.5 text-left text-[13.5px]"
+                      className={folderRow}
                     >
-                      <Folder className="size-3.5 shrink-0 opacity-70" />
+                      <Folder className={folderIcon} />
                       <span className="truncate">{t("folder.uncategorized")}</span>
                       <span className="stitch-tabular ml-auto shrink-0 text-[13px]" style={{ color: "var(--muted)" }}>
                         {uncategorizedCount}
@@ -1212,7 +1222,7 @@ export function Sidebar({
                           setRenamingPath(null);
                           setDeletingPath(null);
                         }}
-                        className="grid size-7 shrink-0 place-items-center rounded-md hover:bg-white/10 md:size-6"
+                        className="grid h-11 w-11 shrink-0 place-items-center rounded-md hover:bg-white/10 md:h-8 md:w-8"
                         style={{ color: "var(--muted)" }}
                       >
                         <MoreHorizontal className="size-4 md:size-3.5" />
@@ -1240,7 +1250,7 @@ export function Sidebar({
                               }}
                               className="flex min-h-8 items-center gap-2 rounded-md px-2 text-left text-[12px] hover:bg-white/5 disabled:opacity-40"
                             >
-                              <Folder className="size-3.5 shrink-0 opacity-70" />
+                              <Folder className={folderIcon} />
                               {t("folder.moveAllTo")}
                             </button>
                           )}
@@ -1387,7 +1397,7 @@ export function Sidebar({
                 void loadList(undefined, { tag: null });
                 onClose?.();
               }}
-              className={`flex min-h-7 items-center gap-2 rounded-lg px-2 py-0.5 text-left text-[12px] md:min-h-5 md:h-5 md:py-0 md:text-[11.5px] md:leading-tight ${
+              className={`flex min-h-7 items-center gap-2 rounded-lg px-2 py-0.5 text-left text-[12px] md:min-h-8 md:py-0 md:text-[11.5px] md:leading-tight ${
                 tagFilter === null ? "stitch-accent-soft" : "hover:opacity-80"
               }`}
             >
@@ -1407,7 +1417,7 @@ export function Sidebar({
                   toggleTag(tag);
                   onClose?.();
                 }}
-                className={`flex min-h-7 items-center gap-2 rounded-lg py-0.5 pl-4 pr-2 text-left text-[12px] md:min-h-5 md:h-5 md:py-0 md:text-[11.5px] md:leading-tight ${
+                className={`flex min-h-7 items-center gap-2 rounded-lg py-0.5 pl-4 pr-2 text-left text-[12px] md:min-h-8 md:py-0 md:text-[11.5px] md:leading-tight ${
                   tagFilter === tag ? "stitch-accent-soft" : "hover:opacity-80"
                 }`}
               >

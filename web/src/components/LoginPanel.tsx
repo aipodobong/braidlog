@@ -120,7 +120,7 @@ export function LoginPanel({
           style={{ borderColor: "var(--border)", backgroundColor: "var(--bg)", color: "var(--fg)" }}
         />
 
-        <label htmlFor="login-remember" className="mt-3 flex items-center gap-2 text-sm" style={{ color: "var(--muted)" }}>
+        <label htmlFor="login-remember" className="mt-3 min-h-11 flex items-center gap-2 text-sm" style={{ color: "var(--muted)" }}>
           <input id="login-remember" type="checkbox" checked={remember} disabled={busy}
             onChange={(e) => setRemember(e.target.checked)}
             style={{ accentColor: "var(--accent)", borderColor: "var(--border)" }} />

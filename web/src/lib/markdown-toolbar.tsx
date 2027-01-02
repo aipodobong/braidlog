@@ -35,12 +35,12 @@ export function MarkdownToolbar({
     const fileBlocked = demoMode || !blobEnabled;
     const fileTitle = demoMode ? t("attach.disabledDemo") : !blobEnabled ? t("attach.unavailable") : t("editor.file");
     const btn =
-      "stitch-btn h-11 w-11 min-w-0 justify-center p-0 hover:bg-[var(--surface-2)] disabled:cursor-not-allowed disabled:opacity-40 disabled:hover:bg-transparent";
+      "stitch-btn h-11 w-11 shrink-0 justify-center p-0 hover:bg-[var(--surface-2)] disabled:cursor-not-allowed disabled:opacity-40 disabled:hover:bg-transparent";
     return (
       <div
         role="toolbar"
         aria-label={t("editor.toolbar")}
-        className="flex min-w-0 flex-1 flex-nowrap items-center gap-0.5"
+        className="flex flex-wrap items-center gap-0.5"
       >
         <button
           type="button"

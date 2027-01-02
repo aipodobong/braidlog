@@ -77,6 +77,7 @@ export const ES: LocaleTable = {
   "search.close": "Cerrar búsqueda",
   "search.clear": "Limpiar búsqueda",
   "search.results": "resultados",
+  "feed.count": "Mostrando {n} de {m}",
   "search.local": "en la página cargada",
   "search.applied": "Buscando",
   "composer.placeholder": "Escribe una nota... (#etiqueta, [[enlace]])",

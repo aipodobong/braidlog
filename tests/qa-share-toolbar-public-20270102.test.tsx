@@ -166,7 +166,7 @@ describe("메모 상세의 공유 버튼", () => {
     expect(btn.style.color).toBe(color);
     expect(btn.style.backgroundColor).toBe("");
     expect(btn.classList.contains("border-transparent")).toBe(true);
-    expect(btn.className).toContain("h-9 w-9 sm:h-11 sm:w-11");
+    expect(btn.className).toContain("h-10 w-10 sm:h-11 sm:w-11");
     expect(container.querySelector("[data-share-dot]")).toBeNull();
   });
 

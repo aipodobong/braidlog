@@ -77,6 +77,7 @@ export const ZH: LocaleTable = {
   "search.close": "关闭搜索",
   "search.clear": "清除搜索",
   "search.results": "条",
+  "feed.count": "显示 {n} / 共 {m}",
   "search.local": "条（已加载）",
   "search.applied": "搜索中",
   "composer.placeholder": "写一条笔记... (#标签, [[链接]])",

@@ -15,6 +15,7 @@ import type {
   RefObject,
   SetStateAction,
 } from "react";
+import { flushSync } from "react-dom";
 import { startTransition, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { Archive, Check, ChevronDown, Code2, Copy, Folder, History, Pencil, Pin, Share2, Sparkles, Trash2 } from "lucide-react";
 import { createTranslator } from "../i18n";
@@ -473,7 +474,6 @@ export function NoteDetail({
   headings,
   outlineWidth,
   setOutlineWidth,
-  mainRef,
   handleWikiClick,
   toggleTaskAt,
   setLightbox,
@@ -511,6 +511,8 @@ export function NoteDetail({
   // The text being typed is *not* state of this screen: `EditBody` (the textarea and its preview)
   // and `SaveButton` subscribe to `lib/draft-store` themselves. A keystroke used to re-render this
   // whole pane — header icons, toolbar, comments — for every character.
+  const [outlineOpen, setOutlineOpen] = useState(false);
+  useEffect(() => setOutlineOpen(false), [detail.id]);
   const [insightExpanded, setInsightExpanded] = useState(true);
   // Read-view drop: true while a picture/file drag is over the note (draws the drop highlight).
   const [dropHot, setDropHot] = useState(false);
@@ -717,6 +719,31 @@ export function NoteDetail({
     event.preventDefault();
     readInputRef.current?.({ files, html, uriList });
   };
+  const outline = (
+    <ul className="flex flex-col gap-1 text-[13px] lg:text-xs">
+      {headings.map((h, idx) => (
+        <li key={idx}>
+          <button
+            type="button"
+            onClick={() => {
+              const hs = detailContentRef.current?.querySelectorAll("h1, h2, h3");
+              if (!hs) return;
+              // Collapse before computing the scroll destination. The panel moves the body.
+              if (outlineOpen) flushSync(() => setOutlineOpen(false));
+              const target = hs.length === headings.length ? hs[idx]
+                : Array.from(hs).find(el => el.textContent?.trim() === h.trim());
+              target?.scrollIntoView({ behavior: "smooth", block: "start" });
+            }}
+            className="min-h-11 lg:min-h-6 w-full truncate rounded px-1.5 py-1 text-left hover:opacity-80"
+            style={{ color: "var(--muted)" }}
+          >
+            {h}
+          </button>
+        </li>
+      ))}
+    </ul>
+  );
+
   return (
             <div className="mx-auto flex max-w-5xl gap-0" ref={detailPaneRef} data-sn2="detail-pane"
               onDragEnter={onPaneDragEnter}
@@ -764,7 +791,7 @@ export function NoteDetail({
                           closeDetail();
                           void loadList(search, { scope: "all", folder: detail.folder });
                         }}
-                        className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-full border px-2 py-0.5 text-[12px] hover:opacity-80"
+                        className="inline-flex min-h-8 shrink-0 items-center gap-1 whitespace-nowrap rounded-full border px-2 py-0.5 text-[12px] hover:opacity-80"
                         style={{ borderColor: "var(--border)" }}
                         title={t("note.folder")}
                       >
@@ -776,7 +803,7 @@ export function NoteDetail({
                         data-sn2="work-badge"
                         aria-label={t("work.label")}
                         title={detail.work.note ?? undefined}
-                        className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-full border px-2 py-0.5 text-[12px]"
+                        className="inline-flex min-h-8 shrink-0 items-center gap-1 whitespace-nowrap rounded-full border px-2 py-0.5 text-[12px]"
                         style={{
                           borderColor: detail.work.state === "doing" ? "var(--accent)" : "var(--border)",
                           color: detail.work.state === "doing" ? "var(--accent-soft-text)" : "var(--muted)",
@@ -792,7 +819,7 @@ export function NoteDetail({
                       </span>
                     ) : null}
                   </div>
-                  <div className="flex min-w-0 items-center justify-between pb-0.5 sm:gap-1 sm:justify-start">
+                  <div className="-mx-1 flex min-w-0 items-center justify-between pb-0.5 sm:mx-0 sm:justify-start">
                     <button
                       type="button"
                       data-toolbar-primary="pin"
@@ -801,7 +828,7 @@ export function NoteDetail({
                       aria-pressed={detail.pinned}
                       aria-label={detail.pinned ? t("note.unpin") : t("note.pin")}
                       title={detail.pinned ? t("note.unpin") : t("note.pin")}
-                      className="stitch-btn h-9 w-9 sm:h-11 sm:w-11 justify-center border border-transparent p-0 transition-colors hover:bg-[var(--surface-2)] disabled:cursor-not-allowed disabled:opacity-45 disabled:hover:bg-transparent"
+                      className="stitch-btn h-10 w-10 sm:h-11 sm:w-11 justify-center border border-transparent p-0 transition-colors hover:bg-[var(--surface-2)] disabled:cursor-not-allowed disabled:opacity-45 disabled:hover:bg-transparent"
                       style={
                         detail.pinned
                           ? { backgroundColor: "var(--accent-soft)", color: "var(--accent-soft-text)", borderColor: "var(--accent)" }
@@ -822,7 +849,7 @@ export function NoteDetail({
                       disabled={detailBodyPending}
                       aria-label={copied ? t("note.copied") : t("note.copy")}
                       title={copied ? t("note.copied") : t("note.copy")}
-                      className="stitch-btn h-9 w-9 sm:h-11 sm:w-11 justify-center border border-transparent p-0 transition-colors hover:bg-[var(--surface-2)] disabled:cursor-progress disabled:opacity-45"
+                      className="stitch-btn h-10 w-10 sm:h-11 sm:w-11 justify-center border border-transparent p-0 transition-colors hover:bg-[var(--surface-2)] disabled:cursor-progress disabled:opacity-45"
                       style={{ color: "var(--muted)" }}
                     >
                       {copied ? <Check className="size-4 text-[var(--success-text)]" /> : <Copy className="size-4" />}
@@ -836,7 +863,7 @@ export function NoteDetail({
                       disabled={detailBodyPending}
                       aria-label={t("note.copyHtml")}
                       title={t("note.copyHtml")}
-                      className="stitch-btn h-9 w-9 sm:h-11 sm:w-11 justify-center border border-transparent p-0 transition-colors hover:bg-[var(--surface-2)] disabled:cursor-progress disabled:opacity-45"
+                      className="stitch-btn h-10 w-10 sm:h-11 sm:w-11 justify-center border border-transparent p-0 transition-colors hover:bg-[var(--surface-2)] disabled:cursor-progress disabled:opacity-45"
                       style={{ color: "var(--muted)" }}
                     >
                       <Code2 className="size-4" />
@@ -857,7 +884,7 @@ export function NoteDetail({
                       aria-pressed={editing}
                       aria-label={t("note.edit")}
                       title={writeLocked ? t("note.editDemoNote") : t("note.edit")}
-                      className="stitch-btn h-9 w-9 sm:h-11 sm:w-11 justify-center border border-transparent p-0 transition-colors hover:bg-[var(--surface-2)] disabled:cursor-not-allowed disabled:opacity-45 disabled:hover:bg-transparent"
+                      className="stitch-btn h-10 w-10 sm:h-11 sm:w-11 justify-center border border-transparent p-0 transition-colors hover:bg-[var(--surface-2)] disabled:cursor-not-allowed disabled:opacity-45 disabled:hover:bg-transparent"
                       style={editing ? { backgroundColor: "var(--accent-soft)", color: "var(--accent-soft-text)" } : { color: "var(--muted)" }}
                     >
                       <Pencil className="size-4" />
@@ -870,7 +897,7 @@ export function NoteDetail({
                       aria-label={shareLabel + blogLabel}
                       title={t(detailShareState === "public" ? "share.toolbarOnTitle" : detailShareState === "unknown" ? "share.toolbarUnknownTitle" : "share.button") + blogLabel}
                       data-share-state={detailShareState}
-                      className="relative stitch-btn h-9 w-9 sm:h-11 sm:w-11 justify-center border border-transparent p-0 transition-colors hover:bg-[var(--surface-2)]"
+                      className="relative stitch-btn h-10 w-10 sm:h-11 sm:w-11 justify-center border border-transparent p-0 transition-colors hover:bg-[var(--surface-2)]"
                       style={{ color: detailShareState === "public" ? "var(--success-text)" : "var(--muted)" }}
                     >
                       <Share2 className="size-4" />
@@ -886,7 +913,7 @@ export function NoteDetail({
                       aria-pressed={detail.status === "archived"}
                       aria-label={detail.status === "archived" ? t("note.unarchive") : t("note.archive")}
                       title={detail.status === "archived" ? t("note.unarchive") : t("note.archive")}
-                      className="stitch-btn h-9 w-9 sm:h-11 sm:w-11 justify-center border border-transparent p-0 transition-colors hover:bg-[var(--surface-2)] disabled:cursor-not-allowed disabled:opacity-45 disabled:hover:bg-transparent"
+                      className="stitch-btn h-10 w-10 sm:h-11 sm:w-11 justify-center border border-transparent p-0 transition-colors hover:bg-[var(--surface-2)] disabled:cursor-not-allowed disabled:opacity-45 disabled:hover:bg-transparent"
                       style={
                         detail.status === "archived"
                           ? { backgroundColor: "var(--accent-soft)", color: "var(--accent-soft-text)", borderColor: "var(--accent)" }
@@ -900,7 +927,7 @@ export function NoteDetail({
                       onClick={() => void openHistory()}
                       aria-label={t("history.title")}
                       title={t("history.title")}
-                      className="stitch-btn h-9 w-9 sm:h-11 sm:w-11 justify-center border border-transparent p-0 transition-colors hover:bg-[var(--surface-2)]"
+                      className="stitch-btn h-10 w-10 sm:h-11 sm:w-11 justify-center border border-transparent p-0 transition-colors hover:bg-[var(--surface-2)]"
                       style={{ color: "var(--muted)" }}
                     >
                       <History className="size-4" />
@@ -911,7 +938,7 @@ export function NoteDetail({
                       disabled={writeLocked || insightLoading || detailBodyPending}
                       aria-label={t("note.insightRun")}
                       title={demoMode ? t("note.insightDemoNote") : t("note.insightRun")}
-                      className="stitch-btn h-9 w-9 sm:h-11 sm:w-11 justify-center border border-transparent p-0 transition-colors hover:bg-[var(--accent-soft)] disabled:opacity-50 disabled:hover:bg-transparent"
+                      className="stitch-btn h-10 w-10 sm:h-11 sm:w-11 justify-center border border-transparent p-0 transition-colors hover:bg-[var(--accent-soft)] disabled:opacity-50 disabled:hover:bg-transparent"
                       style={{ color: "var(--accent-soft-text)" }}
                     >
                       <Sparkles className="size-4" />
@@ -923,11 +950,29 @@ export function NoteDetail({
                       disabled={writeLocked}
                       aria-label={t("note.delete")}
                       title={writeLocked ? t("note.deleteDemoNote") : t("note.delete")}
-                      className="stitch-btn h-9 w-9 sm:h-11 sm:w-11 justify-center border border-transparent p-0 text-[var(--error-text)] transition-colors hover:bg-[var(--surface-2)] disabled:cursor-not-allowed disabled:text-[var(--muted)] disabled:opacity-45 disabled:hover:bg-transparent"
+                      className="stitch-btn h-10 w-10 sm:h-11 sm:w-11 justify-center border border-transparent p-0 text-[var(--error-text)] transition-colors hover:bg-[var(--surface-2)] disabled:cursor-not-allowed disabled:text-[var(--muted)] disabled:opacity-45 disabled:hover:bg-transparent"
                     >
                       <Trash2 className="size-4" />
                     </button>
                   </div>
+                </div>
+
+                <div className="mb-3 lg:hidden">
+                  <div className="flex gap-2 text-[13px]">
+                    {headings.length > 0 && (
+                      <button type="button" className="stitch-btn stitch-accent-soft h-11 px-3"
+                        aria-expanded={outlineOpen} onClick={() => setOutlineOpen(!outlineOpen)}>
+                        {t("note.outline")} {outlineOpen ? "▴" : "▾"}
+                      </button>
+                    )}
+                    <button type="button" className="stitch-btn stitch-accent-soft h-11 px-3"
+                      onClick={() => commentsFadeRef.current?.scrollIntoView({ behavior: "smooth", block: "start" })}>
+                      {t("comments.title")} ↓
+                    </button>
+                  </div>
+                  {outlineOpen && headings.length > 0 && (
+                    <div className="max-h-64 overflow-y-auto">{outline}</div>
+                  )}
                 </div>
 
                 {detailError === "error" && (
@@ -965,7 +1010,7 @@ export function NoteDetail({
                   >
                     <div className={`flex items-center justify-between gap-2 ${insightExpanded ? "mb-2" : ""}`}>
                       <div className="flex min-w-0 flex-wrap items-center gap-2">
-                        <span className="text-xs font-bold" style={{ color: "var(--accent)" }}>
+                        <span className="text-xs font-bold" style={{ color: "var(--accent-soft-text)" }}>
                           ✨ {t("note.insight")}
                           {insightVersion !== null && (
                             <span className="ml-1.5 font-normal" style={{ color: "var(--muted)" }}>
@@ -982,7 +1027,7 @@ export function NoteDetail({
                               type="button"
                               onClick={() => void handleInsight()}
                               disabled={writeLocked || insightLoading}
-                              className="stitch-btn h-7 px-2 text-[11px] font-semibold disabled:opacity-45"
+                              className="stitch-btn h-11 px-2 text-[11px] font-semibold disabled:opacity-45"
                               style={{ backgroundColor: "var(--surface)", color: "var(--accent-soft-text)" }}
                             >
                               {insightLoading ? t("common.loadingMore") : t("note.insightRegenerate")}
@@ -998,7 +1043,7 @@ export function NoteDetail({
                             disabled={insightLoading}
                             aria-label={t("note.insightDelete")}
                             title={t("note.insightDelete")}
-                            className="stitch-btn grid size-7 place-items-center text-[var(--error-text)] hover:bg-white/10 disabled:opacity-40"
+                            className="stitch-btn grid size-11 place-items-center text-[var(--error-text)] hover:bg-white/10 disabled:opacity-40"
                           >
                             <Trash2 className="size-3.5" />
                           </button>
@@ -1009,7 +1054,7 @@ export function NoteDetail({
                           aria-expanded={insightExpanded}
                           aria-label={insightExpanded ? t("note.insightCollapse") : t("note.insightExpand")}
                           title={insightExpanded ? t("note.insightCollapse") : t("note.insightExpand")}
-                          className="stitch-btn grid size-7 place-items-center hover:bg-white/10"
+                          className="stitch-btn grid size-11 place-items-center hover:bg-white/10"
                           style={{ color: "var(--muted)" }}
                         >
                           <ChevronDown className={`size-4 transition-transform ${insightExpanded ? "rotate-180" : ""}`} />
@@ -1425,29 +1470,7 @@ export function NoteDetail({
                     {t("note.noOutline")}
                   </div>
                 ) : (
-                  <ul className="flex flex-col gap-1 text-xs">
-                    {headings.map((h, idx) => (
-                      <li key={idx}>
-                        <button
-                          type="button"
-                          onClick={() => {
-                            const hs = mainRef.current?.querySelectorAll("h1, h2, h3");
-                            if (!hs) return;
-                            for (const el of hs) {
-                              if ((el.textContent ?? "").trim() === h.trim()) {
-                                el.scrollIntoView({ behavior: "smooth", block: "start" });
-                                break;
-                              }
-                            }
-                          }}
-                          className="w-full truncate rounded px-1.5 py-1 text-left hover:opacity-80"
-                          style={{ color: "var(--muted)" }}
-                        >
-                          {h}
-                        </button>
-                      </li>
-                    ))}
-                  </ul>
+                  outline
                 )}
               </aside>
             </div>

@@ -8,7 +8,8 @@
  */
 
 import { lazy, Suspense, useEffect, useRef, useState, useSyncExternalStore } from "react";
-import { ArrowLeft, Home, LayoutGrid, Menu, Palette, Search } from "lucide-react";
+import { ArrowLeft, Home, LayoutGrid, Menu, Palette, Search, X } from "lucide-react";
+import { dismissUpdateFor } from "./lib/app-update";
 import { roleLabel, stripImageMarks } from "./lib/note-utils";
 import {
   loadedNoteDetail,
@@ -177,7 +178,7 @@ export function App() {
     setTrashOpen, trashRows, trashBusy, historyOpen, setHistoryOpen, historyRows, historyCurrent, historyPick,
     selectHistory, historyBusy, comments, commentsLoading, commentsError, commentDraft, setCommentDraft,
     commentReplyTo, setCommentReplyTo,
-    updateReady, reloadForUpdate,
+    updateReady, setUpdateReady, reloadForUpdate, missingNoteNotice, setMissingNoteNotice,
     commentBusy, commentFileRef, toast, draftRef, editRef, toolbarFileRef, composerFull, setComposerFull,
     editorFull, setEditorFull, showToast, loadList, loadActivity, loadMore, signIn, signOut, changePassword,
     dropTargetProps, trashDropProps, folderActions, hideEmptyUncategorized, toggleHideEmptyUncategorized, moveMemoToFolder, trashMemoById, openShare, setShareEnabled, setShareExpiry, shareUrl, attachCommentFiles, detailId,
@@ -375,6 +376,30 @@ export function App() {
     window.setTimeout(() => draftRef.current?.focus(), 60);
   };
 
+  const sidebarProps = {
+    showViewerTest: import.meta.env.DEV || viewerTestRoute,
+    t, locale, setLocale, theme,
+    setTheme, motion, setMotion, accountMenuOpen,
+    setAccountMenuOpen, accountSub, setAccountSub, myName,
+    myActorId, myRole, signOut, setPwOpen,
+    setPwMsg, setPwCurrent, setPwNext, setPwConfirm,
+    openAvatars: () => setAvatarsOpen(true),
+    writeBudget: summary?.write_budget ?? null, openInvite,
+    openTrash, exportObsidian, setImportOpen, workspaceTotal,
+    totalNotes, agentCount, humanCount, allTags,
+    tagCounts, scope, selectedId, closeDetail,
+    setSearch, setSearchText, setTagFilter, setFolderFilter,
+    setActorFilter, setScope, loadList, applyScope,
+    openStats, goHome, openViewerTest, setStatsOpen,
+    statsOpen, folders, foldersLoaded, folderPaths,
+    folderFilter, selectFolder, collapsedFolders, toggleFolderCollapse,
+    dropTargetProps, dropFolder, dragMemoId, readOnly,
+    folderActions: readOnly ? undefined : folderActions, hideEmptyUncategorized,
+    onToggleHideEmptyUncategorized: toggleHideEmptyUncategorized, actorOptions,
+    actorFilter, selectActor, tagFilter, toggleTag,
+    trashDropProps, dropTrash,
+  };
+
   return (
     <div key={sessionKey} className="flex h-dvh w-full overflow-hidden">
       <input
@@ -392,79 +417,11 @@ export function App() {
           style={{ backgroundColor: "var(--sidebar)", borderColor: "var(--border)", width: sidebar.width }}
         >
           <Sidebar
-            t={t}
-            locale={locale}
-            setLocale={setLocale}
-            theme={theme}
-            setTheme={setTheme}
-            motion={motion}
-            setMotion={setMotion}
-            accountMenuOpen={accountMenuOpen}
-            setAccountMenuOpen={setAccountMenuOpen}
-            accountSub={accountSub}
-            setAccountSub={setAccountSub}
-            myName={myName}
-            myActorId={myActorId}
-            myRole={myRole}
-            signOut={signOut}
-            setPwOpen={setPwOpen}
-            setPwMsg={setPwMsg}
-            setPwCurrent={setPwCurrent}
-            setPwNext={setPwNext}
-            setPwConfirm={setPwConfirm}
-            openAvatars={() => setAvatarsOpen(true)}
-            openNotifications={() => setPushOpen(true)}
-            writeBudget={summary?.write_budget ?? null}
-            openInvite={openInvite}
-            openTrash={openTrash}
-            exportObsidian={exportObsidian}
-            setImportOpen={setImportOpen}
-            workspaceTotal={workspaceTotal}
-            totalNotes={totalNotes}
+            {...sidebarProps}
             summaryNotes={summaryLoaded ? (summary?.notes ?? null) : null}
+            openNotifications={() => setPushOpen(true)}
             trashCount={summaryLoaded ? (summary?.trashed ?? null) : null}
-            agentCount={agentCount}
-            humanCount={humanCount}
             tagsKnown={summaryLoaded || tagsLoaded}
-            allTags={allTags}
-            tagCounts={tagCounts}
-            scope={scope}
-            selectedId={selectedId}
-            closeDetail={closeDetail}
-            setSearch={setSearch}
-            setSearchText={setSearchText}
-            setTagFilter={setTagFilter}
-            setFolderFilter={setFolderFilter}
-            setActorFilter={setActorFilter}
-            setScope={setScope}
-            loadList={loadList}
-            applyScope={applyScope}
-            openStats={openStats}
-            goHome={goHome}
-            openViewerTest={openViewerTest}
-            setStatsOpen={setStatsOpen}
-            statsOpen={statsOpen}
-            folders={folders}
-            foldersLoaded={foldersLoaded}
-            folderPaths={folderPaths}
-            folderFilter={folderFilter}
-            selectFolder={selectFolder}
-            collapsedFolders={collapsedFolders}
-            toggleFolderCollapse={toggleFolderCollapse}
-            dropTargetProps={dropTargetProps}
-            dropFolder={dropFolder}
-            dragMemoId={dragMemoId}
-            readOnly={readOnly}
-            folderActions={readOnly ? undefined : folderActions}
-            hideEmptyUncategorized={hideEmptyUncategorized}
-            onToggleHideEmptyUncategorized={toggleHideEmptyUncategorized}
-            actorOptions={actorOptions}
-            actorFilter={actorFilter}
-            selectActor={selectActor}
-            tagFilter={tagFilter}
-            toggleTag={toggleTag}
-            trashDropProps={trashDropProps}
-            dropTrash={dropTrash}
           />
           {/* Drag handle: 12px of grab area on the border, invisible until you reach for it. */}
           <div
@@ -539,77 +496,9 @@ export function App() {
             }}
           >
             <Sidebar
-              t={t}
-              locale={locale}
-              setLocale={setLocale}
-              theme={theme}
-              setTheme={setTheme}
-              motion={motion}
-              setMotion={setMotion}
-              accountMenuOpen={accountMenuOpen}
-              setAccountMenuOpen={setAccountMenuOpen}
-              accountSub={accountSub}
-              setAccountSub={setAccountSub}
-              myName={myName}
-              myActorId={myActorId}
-              myRole={myRole}
-              signOut={signOut}
-              setPwOpen={setPwOpen}
-              setPwMsg={setPwMsg}
-              setPwCurrent={setPwCurrent}
-              setPwNext={setPwNext}
-              setPwConfirm={setPwConfirm}
-              openAvatars={() => setAvatarsOpen(true)}
-            openNotifications={() => setPushOpen(true)}
-            writeBudget={summary?.write_budget ?? null}
-              openInvite={openInvite}
-              openTrash={openTrash}
-              exportObsidian={exportObsidian}
-              setImportOpen={setImportOpen}
-              workspaceTotal={workspaceTotal}
-              totalNotes={totalNotes}
-              agentCount={agentCount}
-              humanCount={humanCount}
+              {...sidebarProps}
+              openNotifications={() => setPushOpen(true)}
               trashCount={summaryLoaded ? (summary?.trashed ?? null) : null}
-              allTags={allTags}
-              tagCounts={tagCounts}
-              scope={scope}
-              selectedId={selectedId}
-              closeDetail={closeDetail}
-              setSearch={setSearch}
-              setSearchText={setSearchText}
-              setTagFilter={setTagFilter}
-              setFolderFilter={setFolderFilter}
-              setActorFilter={setActorFilter}
-              setScope={setScope}
-              loadList={loadList}
-              applyScope={applyScope}
-              openStats={openStats}
-              goHome={goHome}
-              openViewerTest={openViewerTest}
-          setStatsOpen={setStatsOpen}
-              statsOpen={statsOpen}
-              folders={folders}
-          foldersLoaded={foldersLoaded}
-              folderPaths={folderPaths}
-              folderFilter={folderFilter}
-              selectFolder={selectFolder}
-              collapsedFolders={collapsedFolders}
-              toggleFolderCollapse={toggleFolderCollapse}
-              dropTargetProps={dropTargetProps}
-              dropFolder={dropFolder}
-              dragMemoId={dragMemoId}
-              readOnly={readOnly}
-              folderActions={readOnly ? undefined : folderActions}
-              hideEmptyUncategorized={hideEmptyUncategorized}
-              onToggleHideEmptyUncategorized={toggleHideEmptyUncategorized}
-              actorOptions={actorOptions}
-              actorFilter={actorFilter}
-              selectActor={selectActor}
-              tagFilter={tagFilter}
-              toggleTag={toggleTag}
-              trashDropProps={trashDropProps}
-              dropTrash={dropTrash}
               onClose={() => setDrawerOpen(false)}
             />
           </div>
@@ -746,6 +635,26 @@ export function App() {
             </div>
           </div>
         </header>
+        {updateReady && (
+          <div role="status" aria-live="polite" className="flex shrink-0 items-center justify-center gap-2 border-b px-3 text-xs"
+            style={{ backgroundColor: "var(--surface-2)", borderColor: "var(--border)", color: "var(--text)" }}>
+            {t("update.available")}
+            <button className="stitch-btn h-11 px-2 stitch-accent-soft" onClick={reloadForUpdate}>{t("update.action")}</button>
+            <button className="stitch-btn h-11 w-11 shrink-0" aria-label={t("common.close")}
+              onClick={() => { dismissUpdateFor(updateReady); setUpdateReady(null); }}>
+              <X className="size-4" />
+            </button>
+          </div>
+        )}
+        {feedVisible && missingNoteNotice && (
+          <div role="status" className="flex shrink-0 items-center justify-center gap-2 px-3 text-sm">
+            {t(missingNoteNotice)}
+            <button className="stitch-btn min-h-11 shrink-0 px-2 stitch-accent-soft" onClick={() => {
+              setMissingNoteNotice(null);
+              mainRef.current?.scrollTo({ top: 0 });
+            }}>{t("note.backToList")}</button>
+          </div>
+        )}
 
         {/* Edge to edge on a phone (the memo fills the screen), a comfortable gutter from `sm` up. */}
         <main ref={mainRef} className="min-h-0 flex-1 overflow-y-auto px-0 py-3 pb-[calc(0.75rem+env(safe-area-inset-bottom,0px))] sm:px-6 sm:py-5 sm:pb-[calc(1.25rem+env(safe-area-inset-bottom,0px))]">
@@ -755,7 +664,7 @@ export function App() {
               again (Batch 8-C: 뒤로 2.7–3.6 s at CPU 4x). Its own paint is skipped while it is
               hidden, and its window stays where it was. */}
           {feedMounted ? (
-            <div style={{ display: feedVisible ? undefined : "none" }}>
+            <div className="pb-24" style={{ display: feedVisible ? undefined : "none" }}>
               <NoteFeed
                 t={t}
                 locale={locale}
@@ -1195,19 +1104,6 @@ export function App() {
           dismissToast={dismissToast}
         />
       </Suspense>
-
-      {updateReady && (
-        <div role="status" aria-live="polite" className="pointer-events-none fixed inset-x-0 top-[calc(3.5rem+env(safe-area-inset-top,0px)+0.5rem)] z-[70] flex justify-center px-3">
-          <button
-            type="button"
-            onClick={reloadForUpdate}
-            className="pointer-events-auto inline-flex max-w-full items-center gap-1.5 rounded-full border px-3 py-1.5 text-xs font-medium shadow-lg"
-            style={{ backgroundColor: "var(--surface)", borderColor: "var(--border)", color: "var(--text)" }}
-          >
-            {t("update.available")} · {t("update.action")}
-          </button>
-        </div>
-      )}
 
       <FabMenu
         t={t}
