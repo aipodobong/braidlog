@@ -14,7 +14,6 @@ html.skin-minrock {
   --text: #292524; --muted: #57534e; --accent: #92400e; --hover: #78350f;
   --on-accent: #fffdf8; --code-bg: #292524; --code-text: #f5f5f4; --selection: #fde68a;
   --quote: var(--surface); --radius: 8px; --control: 6px; --masthead: 68rem; --index: 47.5rem;
-  --serif: "Noto Serif KR", "Iowan Old Style", Georgia, "AppleMyungjo", "Batang", "Times New Roman", serif;
 }
 @media (prefers-color-scheme: dark) {
   html.skin-minrock:not([data-theme="light"]) { ${dark} }
@@ -24,7 +23,6 @@ html.skin-minrock[data-theme="dark"] { ${dark} }
 .skin-minrock ::selection { background: var(--selection); color: var(--text); }
 .skin-minrock body { letter-spacing: -.01em; }
 .skin-minrock .braidlog-header-inner { padding-block: .6rem; }
-.skin-minrock .braidlog-header .braidlog-brand { font-family: var(--serif); font-weight: 700; }
 .skin-minrock .braidlog-nav { margin-left: auto; }
 .skin-minrock .braidlog-index-header { padding: clamp(3rem,6vw,5.5rem) 0 clamp(2.3rem,4vw,3.5rem); border-bottom: 1px solid var(--border); }
 .skin-minrock .braidlog-index-header h1 { max-width: 23ch; font: 700 clamp(2.3rem,4.5vw,3.35rem)/1.18 var(--serif); }
@@ -43,13 +41,12 @@ html.skin-minrock[data-theme="dark"] { ${dark} }
 .skin-minrock .braidlog-card-body { gap: .7rem; }
 .skin-minrock .braidlog-card-meta { order: -1; }
 .skin-minrock time { font: .8125rem/1.6 var(--mono); letter-spacing: .015em; text-transform: uppercase; }
-.skin-minrock .braidlog-card-title { font-size: clamp(1.32rem,2.35vw,1.65rem); line-height: 1.4; }
+.skin-minrock .braidlog-card-title { font: 700 clamp(1.32rem,2.35vw,1.65rem)/1.4 var(--serif); }
 .skin-minrock .braidlog-card-title a:hover { color: var(--hover); text-decoration-thickness: 1px; }
 .skin-minrock .braidlog-card-excerpt { font-size: 1.05rem; line-height: 1.75; }
 .skin-minrock .braidlog-card-body .braidlog-series-badge { order: 1; }
 .skin-minrock .braidlog-series-badge::before { content: "#"; }
 .skin-minrock section .braidlog-card-body { gap: 0; }
-.skin-minrock section .braidlog-card-title { font-family: var(--serif); }
 @media (min-width: 40rem) {
   .skin-minrock section.braidlog-post-card .braidlog-card-body { display: grid; grid-template-columns: 1fr auto; text-align: left; padding-inline: 0; }
   .skin-minrock .braidlog-empty-art { grid-area: 1 / 2 / 4; width: 9rem; height: auto; align-self: center; margin: 0 1.5rem; }

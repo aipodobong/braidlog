@@ -15,6 +15,7 @@ import {
   ensurePublicBlogSchema,
   DEFAULT_BLOG_SETTINGS,
   isBlogSkin,
+  isPreviewBlogSkin,
   resolveBlogSkin,
   type BlogSettingsRow,
   type PublicPostRow,
@@ -593,7 +594,7 @@ export function registerPublicBlogRoutes(app: App, prefix: ApiPrefix, ctx: AppCo
       return c.json({ ok: false, error: "ERR|invalid_skin" }, 400);
     }
     // These skins are render-only until the blog_settings CHECK supports them.
-    const preview = body.skin === "quire" || body.skin === "minrock"
+    const preview = isPreviewBlogSkin(body.skin)
       ? { preview_url: `/blog?skin=${body.skin}` } : null;
 
     // Validate boolean fields

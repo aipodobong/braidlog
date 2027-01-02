@@ -64,28 +64,22 @@ export function extractSummaryL0(md: string, maxChars = 200): string {
   const source = stripFrontmatter(md);
   const title = extractTitle(source);
   const lines = source.split(/\r?\n/);
-  let dropIndex = -1;
-  for (let i = 0; i < lines.length; i += 1) {
-    const trimmed = lines[i].trim();
-    if (!trimmed) continue;
-    const heading = /^#\s+(.+)$/.exec(trimmed);
-    if (heading && heading[1].trim() === title) dropIndex = i;
-    break;
-  }
-  const body = dropIndex >= 0 ? [...lines.slice(0, dropIndex), ...lines.slice(dropIndex + 1)].join("\n") : source;
-  const clean = body
-    .replace(/!\[[^\]]*\]\([^)]*\)/g, " ")
-    // A Markdown table's alignment row (`|:---|---:|:---:|`) is layout, not prose: leave it out
-    // of the L0 summary instead of letting the now-preserved hyphens print `|:---` in a meta tag.
-    .replace(/^\s*\|?\s*:?-{2,}:?\s*(\|\s*:?-{2,}:?\s*)*\|?\s*$/gm, " ")
-    .replace(/\[([^\]]*)\]\([^)]*\)/g, "$1")
-    .replace(/\[\[([^\]|]*)(?:\|([^\]]*))?\]\]/g, (_m, a: string, b?: string) => b || a)
-    .replace(/<[^>]+>/g, " ")
-    .replace(/^#{1,6}\s+/gm, "")
-    // Hyphens and backticks are kept: an L0 summary is what an agent reads first, and eating the
-    // `-` of a URL/date/handle (`braidlog-staging`, `2026-12-19`, `@zz-unknown`) or the backticks
-    // around an inline identifier changed the spelling of what it was summarising.
-    .replace(/[*_>#]/g, " ")
+  const first = lines.findIndex(line => line.trim() !== "");
+  const heading = lines[first]?.trim().match(/^#\s+(.+)$/);
+  if (heading && heading[1].trim() === title) lines[first] = "";
+  const clean = stripCodeFromMarkdown(lines, true)
+    // Limit table alignment matches to one line, even across thousands of blanked code lines.
+    .replace(/^[ \t]*(?:\|[ \t]*)?:?-{2,}:?[ \t]*(\|[ \t]*:?-{2,}:?[ \t]*)*\|?[ \t]*$/gm, " ")
+    // Preserve inline code verbatim, including underscores and link-like syntax.
+    .split(/(`[^`\n]+`)/)
+    .map((part, i) => i % 2 ? part : part
+      .replace(/!\[[^\]]*\]\([^)]*\)/g, " ")
+      .replace(/\[([^\]]*)\]\([^)]*\)/g, (match, label, offset, text) =>
+        text[offset + match.length] === "[" ? label + " " : label)
+      .replace(/\[\[([^\]|]*)(?:\|([^\]]*))?\]\]/g, (_m, a: string, b?: string) => b || a)
+      .replace(/<[^>]+>/g, " ")
+      .replace(/[*_>#]/g, " "))
+    .join("")
     .replace(/\s+/g, " ")
     .trim();
   return clean.slice(0, maxChars);
@@ -227,30 +221,25 @@ export function isJunkTag(tag: string): boolean {
 }
 
 /**
- * The source with fenced code blocks and inline code spans blanked out.
+ * Blank fenced blocks, keeping inline spans only for summaries.
  *
  * A `#E2E8F0` in a CSS snippet, or a `` `#hashtag` `` inside inline code, is text about code —
  * extracting it as a workspace tag put colours and examples in the sidebar (live PC report).
  * Line breaks are preserved so the line-oriented matchers keep their positions.
  */
-function stripCodeFromMarkdown(md: string): string {
-  let inFence = false;
+function stripCodeFromMarkdown(lines: string[], keepInline = false): string {
   let fenceMarker = "";
-  const lines = md.split(/\r?\n/);
   const out = lines.map((line) => {
-    const fence = /^\s*(```+|~~~+)/.exec(line);
-    if (fence) {
-      const marker = fence[1][0];
-      if (!inFence) {
-        inFence = true;
-        fenceMarker = marker;
-      } else if (marker === fenceMarker) {
-        inFence = false;
-        fenceMarker = "";
-      }
+    const marker = /^\s*(```+|~~~+)/.exec(line)?.[1];
+    if (fenceMarker) {
+      if (marker?.startsWith(fenceMarker) && line.trim() === marker) fenceMarker = "";
       return "";
     }
-    if (inFence) return "";
+    if (marker) {
+      fenceMarker = marker;
+      return "";
+    }
+    if (keepInline) return line;
     // Inline code: `` `a` ``, `` ``b`` `` and any run of the same backtick length.
     return line.replace(/(`+)([\s\S]*?)\1/g, " ");
   });
@@ -261,7 +250,7 @@ export function extractTags(md: string): string[] {
   const tags = new Set<string>();
   // Preserve middle-dot (`·`) and slash (`/`) inside hierarchical/compound tags (e.g. `#프로젝트·개발/etfrush`).
   const re = /(?:^|\s)#([A-Za-z0-9_\-가-힣]+(?:[·/][A-Za-z0-9_\-가-힣]+)*)/g;
-  for (const m of stripCodeFromMarkdown(md).matchAll(re)) {
+  for (const m of stripCodeFromMarkdown(md.split(/\r?\n/)).matchAll(re)) {
     const tag = m[1];
     if (!tag) continue;
     // A bare hex colour (`#E2E8F0`) is a style value, not a tag, and a pure number (`#548`) names

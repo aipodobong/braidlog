@@ -1,8 +1,9 @@
 /** Shared reading and navigation rules, emitted only under the selected skin. */
-export function commonCss(s: ".skin-quire" | ".skin-minrock"): string {
+export function commonCss(s: ".skin-quire" | ".skin-minrock" | ".skin-sotd"): string {
   return `
 ${s} { color-scheme: light; background: var(--bg); -webkit-text-size-adjust: 100%;
   --mono: ui-monospace, "SFMono-Regular", "JetBrains Mono", Menlo, Consolas, monospace;
+  --serif: "Noto Serif KR", "Iowan Old Style", Georgia, "AppleMyungjo", "Batang", "Times New Roman", serif;
   --gutter: clamp(1.125rem, 4vw, 2.5rem);
 }
 ${s} *, ${s} *::before, ${s} *::after { box-sizing: border-box; margin: 0; padding: 0; }
@@ -19,7 +20,7 @@ ${s} :is(img,video,iframe) { max-width: 100%; border: 0; display: block; }
 ${s} .braidlog-header { background: var(--bg); border-bottom: 1px solid var(--border); }
 ${s} .braidlog-header-inner { max-width: var(--masthead); margin: auto; display: flex; align-items: center; gap: clamp(.8rem,2vw,2rem); padding: .75rem var(--gutter); font-size: .875rem; }
 ${s} .braidlog-header a, ${s} .braidlog-rss { display: inline-flex; gap: .55rem; align-items: center; min-height: 38px; white-space: nowrap; color: var(--muted); }
-${s} .braidlog-header .braidlog-brand { font-size: 1.25rem; font-weight: 800; letter-spacing: -.025em; min-width: 0; color: var(--text); text-decoration: none; }
+${s} .braidlog-header .braidlog-brand { font: 700 1.25rem/1.3 var(--serif); letter-spacing: -.025em; min-width: 0; color: var(--text); text-decoration: none; }
 ${s} .braidlog-brand svg { flex: none; }
 ${s} .braidlog-brand span { overflow: hidden; text-overflow: ellipsis; }
 ${s} .braidlog-header .active { font-weight: 700; color: var(--text); }
@@ -104,7 +105,10 @@ ${s} .braidlog-footer { margin-top: auto; padding: 2rem var(--gutter); text-alig
   ${s} .braidlog-skin-switch a { padding: 0 .58rem; }
 }
 @media (max-width: 30rem) {
-  ${s} .braidlog-header-inner { gap: .55rem; font-size: .8125rem; }
+  ${s} .braidlog-header-inner { flex-wrap: wrap; gap: .25rem .85rem; font-size: .8125rem; }
+  ${s} .braidlog-header .braidlog-brand { flex: 1; }
+  ${s} .braidlog-skin-switch { order: 1; width: 100%; }
+  ${s} .braidlog-skin-switch a { flex: 1; justify-content: center; padding: 0 .3rem; }
   ${s} .braidlog-series-nav { flex-direction: column; align-items: flex-start; }
   ${s} .braidlog-newsletter > * { padding-inline: .75rem; }
 }

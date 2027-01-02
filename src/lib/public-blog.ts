@@ -7,7 +7,7 @@
  */
 import { extractTitle, extractSummaryL0, stripFrontmatter } from "./note-utils.js";
 import { autolinkHtmlText } from "./autolink.js";
-import { MINROCK_CSS, QUIRE_CSS, resolveBlogSkin, type BlogSkin } from "./blog-skins/index.js";
+import { MINROCK_CSS, QUIRE_CSS, SOTD_CSS, isPreviewBlogSkin, resolveBlogSkin, type BlogSkin } from "./blog-skins/index.js";
 import type { StorageAdapter } from "../storage/adapter.js";
 import { BLOG_DDL, BLOG_SQL, ensurePublicBlogSchema as ensurePublicBlogSchemaStorage } from "../storage/schema.js";
 
@@ -293,7 +293,7 @@ function extractYtId(url: string): string | null {
  *  3. DATABASE SCHEMA (DDL)
  *  ============================================================ */
 
-export { BLOG_SKINS, isBlogSkin, resolveBlogSkin, type BlogSkin } from "./blog-skins/index.js";
+export { BLOG_SKINS, isBlogSkin, isPreviewBlogSkin, resolveBlogSkin, type BlogSkin } from "./blog-skins/index.js";
 
 export interface BlogSettingsRow {
   id: number;
@@ -346,9 +346,15 @@ export interface PublicPostRow {
   schedule_status?: string | null;
 }
 
+const BLOG_FONTS = `<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link rel="stylesheet" href="https://cdn.jsdelivr.net/gh/orioncactus/pretendard@v1.3.9/dist/web/variable/pretendardvariable-dynamic-subset.min.css">
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Noto+Serif+KR:wght@500;700;900&amp;display=swap">`;
+
 function themeColors(skin: BlogSkin): string {
-  return `<meta name="theme-color" content="${skin === "minrock" ? "#f7f4ea" : "#ffffff"}" media="(prefers-color-scheme: light)">
-  <meta name="theme-color" content="${skin === "quire" ? "#0a0a0a" : "#0f172a"}" media="(prefers-color-scheme: dark)">`;
+  const light = skin === "sotd" ? "#FAFAF5" : skin === "minrock" ? "#f7f4ea" : "#ffffff";
+  const dark = skin === "sotd" ? "#0B0B0C" : skin === "quire" ? "#0a0a0a" : "#0f172a";
+  return `<meta name="theme-color" content="${light}" media="(prefers-color-scheme: light)">
+  <meta name="theme-color" content="${dark}" media="(prefers-color-scheme: dark)">`;
 }
 
 function renderBlogHeader(settings: BlogSettingsRow, baseUrl: string, isEn: boolean, skin: BlogSkin, path: string, preview: string): string {
@@ -359,7 +365,9 @@ function renderBlogHeader(settings: BlogSettingsRow, baseUrl: string, isEn: bool
     ? `<svg aria-hidden="true" viewBox="0 0 30 32" width="30" height="32"><rect width="30" height="32" rx="8" fill="currentColor"/><path fill="none" stroke="var(--bg)" stroke-width="2.6" d="M9 24V8h8a4 4 0 0 1 0 8h-4m0 0h5a4 4 0 0 1 0 8h-5"/></svg>`
     : skin === "minrock"
       ? `<svg aria-hidden="true" viewBox="0 0 28 28" width="28" height="28" stroke="var(--accent)" stroke-width="1.7" stroke-linejoin="round" fill="none"><path d="M14 8Q10 5 2 6v15q7-1 12 2 5-3 12-2V6q-8-1-12 2v15M20 4v11l-2-2-2 2V5" /></svg>`
-      : "";
+      : skin === "sotd"
+        ? `<svg aria-hidden="true" width="30" height="30" viewBox="0 0 32 32" fill="none" stroke-width="1.8"><path stroke="currentColor" d="M16 1v30M1 16h30M5 5l22 22M5 27 27 5"/><path stroke="var(--accent)" stroke-width="3" d="M16 1v15L27 5"/></svg>`
+        : "";
   return `<header class="braidlog-header">
     <div class="braidlog-header-inner">
       <a class="braidlog-brand" href="${escapeHtml(baseUrl)}/">${mark}<span>${escapeHtml(settings.site_title?.trim() || "Braidlog")}</span></a>
@@ -372,6 +380,7 @@ function renderBlogHeader(settings: BlogSettingsRow, baseUrl: string, isEn: bool
       <nav class="braidlog-skin-switch" aria-label="${isEn ? "Blog style" : "블로그 스타일"}">
         <a href="${switchUrl}quire"${skin === "quire" ? ' aria-current="true"' : ""}>${isEn ? "Magazine" : "매거진"}</a>
         <a href="${switchUrl}minrock"${skin === "minrock" ? ' aria-current="true"' : ""}>${isEn ? "Paper" : "종이"}</a>
+        <a href="${switchUrl}sotd"${skin === "sotd" ? ' aria-current="true"' : ""}>${isEn ? "Award" : "어워드"}</a>
       </nav>
       <div class="braidlog-lang-switch">
         <a href="${escapeHtml(baseUrl + koPath)}" class="${!isEn ? "active" : ""}" hreflang="ko">한국어</a>
@@ -501,6 +510,7 @@ export function renderBlogPostHtml(
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   ${themeColors(skin)}
+  ${BLOG_FONTS}
   <title>${escapeHtml(post.title)} · ${escapeHtml(settings.site_title)}</title>
   <meta name="description" content="${escapeHtml(excerpt)}">
   <link rel="canonical" href="${escapeHtml(canonicalUrl)}">
@@ -533,7 +543,7 @@ export function renderBlogPostHtml(
         <h1 class="braidlog-article-title">${escapeHtml(post.title)}</h1>
         <div class="braidlog-article-meta">
           <time datetime="${publishedDate}" class="braidlog-published-date">
-            ${formatDate(post.published_at, isEn)}
+            ${formatDate(post.published_at, isEn, skin)}
           </time>
           ${settings.author_name ? `<span class="braidlog-author">by ${escapeHtml(settings.author_name)}</span>` : ""}
         </div>
@@ -606,14 +616,14 @@ export function renderBlogIndexHtml(
   // was scanned twice for the same first picture on every index render.
   const ogMediaOf = posts.map((post) => extractOgMedia(post.content_md));
 
-  const modern = skin === "quire" || skin === "minrock";
+  const modern = isPreviewBlogSkin(skin);
   const rss = `<a class="braidlog-rss" href="${isEn ? "/en" : ""}/rss.xml" type="application/rss+xml">
     <svg aria-hidden="true" width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"><circle cx="3" cy="13" r="1" fill="currentColor"/><path d="M2 7a7 7 0 0 1 7 7M2 2a12 12 0 0 1 12 12"/></svg>RSS</a>`;
   const postsHtml = posts.map((post, index) => {
     const excerpt = post.excerpt_md ?? extractSummaryL0(post.content_md, 200);
     const ogMedia = ogMediaOf[index];
     const postUrl = `${baseUrl}/${isEn ? "en/p/" : "p/"}${encodeURIComponent(post.slug)}${preview}`;
-    const publishedDate = formatDate(post.published_at, isEn);
+    const publishedDate = formatDate(post.published_at, isEn, skin);
     const featured = skin === "quire" && index === 0;
     const minutes = Math.max(1, Math.ceil(post.content_md.length / (isEn ? 1100 : 500)));
 
@@ -632,7 +642,7 @@ export function renderBlogIndexHtml(
             ${featured && settings.author_name && settings.author_avatar_url ? `<img src="${escapeHtml(blogImageSrc(settings.author_avatar_url))}" alt="" width="32" height="32" loading="lazy">` : ""}
             <time datetime="${new Date(post.published_at).toISOString()}">${publishedDate}</time>
             ${settings.author_name ? `<span>by ${escapeHtml(settings.author_name)}</span>` : ""}
-            ${featured ? `<span>${isEn ? `${minutes} min read` : `약 ${minutes}분`}</span>` : ""}
+            ${featured || skin === "sotd" ? `<span>${isEn ? `${minutes} min read` : `약 ${minutes}분`}</span>` : ""}
           </div>
         </div>
       </article>
@@ -653,6 +663,7 @@ export function renderBlogIndexHtml(
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   ${themeColors(skin)}
+  ${BLOG_FONTS}
   <title>${escapeHtml(settings.site_title)} ${isEn ? "· Blog" : "· 블로그"}</title>
   <meta name="description" content="${escapeHtml(settings.site_description)}">
   <link rel="canonical" href="${escapeHtml(canonicalUrl)}">
@@ -684,7 +695,7 @@ export function renderBlogIndexHtml(
     ${modern && posts.length ? `<div class="braidlog-latest" id="posts">
       <h2>${skin === "quire" ? `<small>${isEn ? "Journal" : "Latest"}</small>` : ""}${isEn ? "Latest articles" : "최근 글"}</h2>
       <span>${isEn ? `${totalPosts} ${totalPosts === 1 ? "post" : "posts"}` : `전체 ${totalPosts}편`}</span>
-      ${skin === "quire" ? rss : ""}
+      ${skin === "quire" || skin === "sotd" ? rss : ""}
     </div>` : ""}
     ${posts.length ? `<div class="braidlog-posts-grid">${postsHtml}</div>` : `
       <section class="braidlog-post-card">
@@ -1159,8 +1170,9 @@ function renderPagination(page: number, totalPages: number, baseUrl: string, isE
   return `<nav class="braidlog-pagination" aria-label="${isEn ? "Pagination" : "페이지네이션"}">${links.join("")}</nav>`;
 }
 
-function formatDate(iso: string, isEn: boolean): string {
+function formatDate(iso: string, isEn: boolean, skin: BlogSkin): string {
   const date = new Date(iso);
+  if (skin === "sotd") return date.toLocaleDateString("sv-SE", { timeZone: "Asia/Seoul" });
   if (isEn) {
     return date.toLocaleDateString("en-US", { year: "numeric", month: "long", day: "numeric", timeZone: "Asia/Seoul" });
   }
@@ -1412,6 +1424,7 @@ const BLOG_INDEX_LAYOUT_CSS = `
 function getSkinCss(skin: BlogSkin): string {
   if (skin === "quire") return QUIRE_CSS;
   if (skin === "minrock") return MINROCK_CSS;
+  if (skin === "sotd") return SOTD_CSS;
   return skinCssOnly(skin) + BLOG_INDEX_LAYOUT_CSS + `
     .braidlog-skin-switch { display: flex; font-size: .875rem; }
     .braidlog-skin-switch a { display: inline-flex; align-items: center; min-height: 40px; padding: 0 .7rem; color: inherit; }
