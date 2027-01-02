@@ -311,7 +311,7 @@ export function useNoteDetail({ state, loadList, loadSummary, beginEdit, readSha
 
     // 0ms: paint what we already know — the cached body, or the list row's title/actor/folder —
     // before the network is asked anything. Only a note we have never seen waits for a fetch.
-    const cached = cache.detailOf(id);
+    const cached = cache.detailOf(id) ?? (detail?.id === id && !detailBodyPending ? detail : null);
     const shell = cached ?? shellFor(id);
     // The discussion rides along in the same frame: a cached list is painted with the body (0ms),
     // and a note we have never opened fetches body and comments in parallel, so the section never

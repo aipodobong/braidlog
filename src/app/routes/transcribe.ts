@@ -1,3 +1,4 @@
+import { sanitizeLogDetail } from "../http/log-redact.js";
 import { MAX_UPLOAD_BYTES, MULTIPART_OVERHEAD_BYTES } from "../constants.js";
 import { readFormDataCapped } from "../http/body.js";
 import { mimeFromKey } from "../http/keys.js";
@@ -68,7 +69,7 @@ export function registerTranscribeRoute(app: App, prefix: ApiPrefix, ctx: AppCon
       return c.json({ ok: true, text: (result.text ?? "").trim(), model: result.model, language: "ko" });
     } catch (err) {
       const detail = err instanceof Error ? `${err.name}: ${err.message}` : String(err);
-      console.error(`transcribe_failed ${detail}`);
+      console.error(`transcribe_failed ${sanitizeLogDetail(detail)}`);
       if (err instanceof TranscribeError && err.code === "rate_limited") {
         return c.json({ ok: false, error: "ERR|ai_rate_limited", message: MSG_RATE_LIMITED }, 429);
       }

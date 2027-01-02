@@ -10,6 +10,7 @@ import type { HistoryRow, MemoDetail, Role, TokenRow, TrashRow, ViewScope } from
 import type { useNoteCache } from "../useNoteCache";
 
 export interface CollabDeps {
+  noteUnauthorized: (res: Response) => boolean;
   authHeaders: () => Record<string, string>;
   cache: ReturnType<typeof useNoteCache>;
   demoMode: boolean;
@@ -53,7 +54,7 @@ export interface CollabDeps {
 
 export function useCollabSurfaces(deps: CollabDeps) {
   const {
-    authHeaders, cache, demoMode, detail, historyPick, historyRows,
+    authHeaders, noteUnauthorized, cache, demoMode, detail, historyPick, historyRows,
     inviteBusy, inviteExpiry, inviteKind, inviteName, inviteRole, inviteShare, loadList, loadSummary,
     myRole, openDetail, openNoteIdRef, search, setHistoryBusy, setHistoryCurrent, setHistoryOpen,
     setHistoryPick, setHistoryRows, setInviteBusy, setInviteMsg, setInviteName, setInviteOpen,
@@ -88,6 +89,7 @@ export function useCollabSurfaces(deps: CollabDeps) {
     setTokensError(false);
     try {
       const r = await fetch("/api/v1/tokens", { headers: authHeaders() });
+      if (noteUnauthorized(r)) return;
       if (!r.ok) {
         setTokensError(true);
         return;
@@ -130,6 +132,7 @@ export function useCollabSurfaces(deps: CollabDeps) {
         headers: authHeaders(),
         body: JSON.stringify({ agent_id: name, role: inviteRole, expires_in_days: inviteExpiry }),
       });
+      if (noteUnauthorized(res)) return;
       if (!res.ok) {
         const code = (await res.text()).trim();
         const text =
@@ -183,6 +186,7 @@ export function useCollabSurfaces(deps: CollabDeps) {
         headers: authHeaders(),
         body: JSON.stringify({ role }),
       });
+      if (noteUnauthorized(res)) return;
       if (res.ok) {
         setTokens((prev) => prev.map((tk) => (tk.id === id ? { ...tk, role } : tk)));
         return;
@@ -199,6 +203,7 @@ export function useCollabSurfaces(deps: CollabDeps) {
     if (!window.confirm(t("invite.revokeConfirm"))) return;
     try {
       const res = await fetch(`/api/v1/tokens/${row.id}`, { method: "DELETE", headers: authHeaders() });
+      if (noteUnauthorized(res)) return;
       if (res.ok) {
         setTokens((prev) => prev.filter((tk) => tk.id !== row.id));
         return;
@@ -217,6 +222,7 @@ export function useCollabSurfaces(deps: CollabDeps) {
     setTrashRows([]);
     try {
       const r = await fetch("/api/v1/trash", { headers: authHeaders() });
+      if (noteUnauthorized(r)) return;
       if (r.ok) setTrashRows(((await r.json()).items ?? []) as TrashRow[]);
       else showToast(t("error.actionFailed"));
     } catch {
@@ -230,6 +236,7 @@ export function useCollabSurfaces(deps: CollabDeps) {
     setTrashBusy(true);
     try {
       const res = await fetch(`/api/v1/pages/${id}/restore`, { method: "POST", headers: authHeaders() });
+      if (noteUnauthorized(res)) return;
       if (res.ok) {
         setTrashRows((prev) => prev.filter((row) => row.id !== id));
         showToast(t("trash.restored"));
@@ -256,6 +263,7 @@ export function useCollabSurfaces(deps: CollabDeps) {
     setTrashBusy(true);
     try {
       const res = await fetch(`/api/v1/pages/${id}?hard=true`, { method: "DELETE", headers: authHeaders() });
+      if (noteUnauthorized(res)) return;
       if (res.ok) {
         setTrashRows((prev) => prev.filter((row) => row.id !== id));
         cache.markDeleted(id);
@@ -271,8 +279,6 @@ export function useCollabSurfaces(deps: CollabDeps) {
         setTrashRows((prev) => prev.filter((row) => row.id !== id));
         cache.markDeleted(id);
         void loadSummary();
-      } else if (res.status === 401) {
-        showToast(t("error.unauthorized"));
       } else if (res.status === 403) {
         // Only an admin key may purge: say which refusal it was instead of "다시 시도".
         showToast(t("error.forbidden"));
@@ -301,6 +307,7 @@ export function useCollabSurfaces(deps: CollabDeps) {
     try {
       // Snapshot bodies are opt-in since 2026-12-23 (default history is metadata only).
       const res = await fetch(`/api/v1/pages/${encodeURIComponent(targetId)}/history?fields=meta`, { headers: authHeaders() });
+      if (noteUnauthorized(res)) return;
       if (openNoteIdRef.current !== targetId) return;
       if (res.ok) {
         const data = await res.json();
@@ -331,6 +338,7 @@ export function useCollabSurfaces(deps: CollabDeps) {
     update({ previewState: "loading" });
     try {
       const res = await fetch(`/api/v1/pages/${encodeURIComponent(targetId)}/history?version=${row.version}`, { headers: authHeaders() });
+      if (noteUnauthorized(res)) return;
       const item = res.ok ? (await res.json()).item : null;
       if (item?.redacted) update({ redacted: true, previewState: undefined });
       else if (typeof item?.content === "string" && item.id === id) update({ content: item.content, previewState: undefined });
@@ -352,6 +360,7 @@ export function useCollabSurfaces(deps: CollabDeps) {
         headers: authHeaders(),
         body: JSON.stringify({ expected_version: detail.version, content_md: snap.content }),
       });
+      if (noteUnauthorized(res)) return;
       if (res.ok) {
         setHistoryOpen(false);
         showToast(t("history.restored"));

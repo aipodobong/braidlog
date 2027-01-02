@@ -31,6 +31,7 @@ export interface MemoSummary {
   /** True when a public share link exists (public_shares row). */
   shared?: boolean | null;
   share_state?: ShareState;
+  expires_at?: string | null;
   status: string;
   /** `LENGTH(content)` hint from the list endpoint: the client skips warming oversized notes. */
   content_chars?: number;

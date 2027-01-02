@@ -523,6 +523,11 @@ function lcsMatch(a: string[], b: string[]): number[] {
 
 // History needs only counts. Strip common edges before matching, especially for a
 // single insertion near the top of a long note. Avoid allocating full diff rows.
+export function snapshotMeta(content: string, next = content) {
+  const { lines_added, lines_removed } = lineChangeSummary(content, next);
+  return [extractTitle(content), new TextEncoder().encode(content).byteLength, lines_added, lines_removed] as const;
+}
+
 export function lineChangeSummary(before: string, after: string) {
   if (before === after) return { lines_added: 0, lines_removed: 0 };
   const a = before ? before.split(/\r?\n/) : [];

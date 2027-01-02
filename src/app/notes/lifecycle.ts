@@ -1,3 +1,4 @@
+import { snapshotMeta } from "../../lib/note-utils.js";
 import { blogTransition } from "../../lib/blog-lifecycle.js";
 import { isJunkTag, normalizeTags } from "../../lib/note-utils.js";
 import type { StatementSpec } from "../../storage/adapter.js";
@@ -58,11 +59,11 @@ export async function prepareLifecycle(
   // A stale restore then aborts the entire batch, including unrelated inserts.
   const join = options.atomicImport ? "LEFT JOIN" : "JOIN";
   statements.push({
-    sql: `INSERT INTO memo_snapshots (id, memo_id, version, content, reason, actor, created_at)
-          SELECT ?, m.id, ?, ?, ?, ?, ? FROM (SELECT 1) AS request
+    sql: `INSERT INTO memo_snapshots (id, memo_id, version, content, reason, actor, created_at, title, content_bytes, lines_added, lines_removed)
+          SELECT ?, m.id, ?, ?, ?, ?, ?, ?, ?, ?, ? FROM (SELECT 1) AS request
           ${join} memos m ON m.id = ? AND m.version = ? AND m.mutation_id = ?
           WHERE NOT EXISTS (SELECT 1 FROM memo_snapshots WHERE memo_id = m.id AND version = ?)`,
-    params: [crypto.randomUUID(), row.version, row.content, reason, auth.agentId, now, id, version, mutation, row.version],
+    params: [crypto.randomUUID(), row.version, row.content, reason, auth.agentId, now, ...snapshotMeta(row.content), id, version, mutation, row.version],
   });
   if (options.link) statements.push({
     sql: `SELECT 1 FROM public_shares WHERE memo_id = ? AND suspended_at IS NULL

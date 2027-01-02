@@ -1,3 +1,4 @@
+import { snapshotMeta } from "../../lib/note-utils.js";
 import { isAgentActor } from "./guardrails.js";
 import { blogTransition } from "../../lib/blog-lifecycle.js";
 import { MAX_TAGS } from "../constants.js";
@@ -60,11 +61,11 @@ export async function organizeNote(input: {
     },
     ...(status === "archived" ? await blogTransition(storage, id, "archived", nextVersion) : []),
     {
-      sql: `INSERT INTO memo_snapshots (id, memo_id, version, content, reason, actor, created_at)
-            SELECT ?, ?, ?, ?, 'organize', ?, ?
+      sql: `INSERT INTO memo_snapshots (id, memo_id, version, content, reason, actor, created_at, title, content_bytes, lines_added, lines_removed)
+            SELECT ?, ?, ?, ?, 'organize', ?, ?, ?, ?, ?, ?
             WHERE EXISTS (SELECT 1 FROM memos WHERE id = ? AND version = ? AND content = ? AND mutation_id = ? AND status != 'trashed')
               AND NOT EXISTS (SELECT 1 FROM memo_snapshots WHERE memo_id = ? AND version = ?)`,
-      params: [snapshotId, id, row.version, row.content, auth.agentId, now, id, nextVersion, row.content, mutationId, id, row.version],
+      params: [snapshotId, id, row.version, row.content, auth.agentId, now, ...snapshotMeta(row.content), id, nextVersion, row.content, mutationId, id, row.version],
     },
   ]);
   if (batchChanges(res[0]) !== 1) {

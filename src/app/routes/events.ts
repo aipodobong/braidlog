@@ -1,3 +1,4 @@
+import { sanitizeLogDetail } from "../http/log-redact.js";
 import { isTransientStorageError, withStorageRetry } from "../../storage/transient.js";
 // Realtime: the change feed, the SSE stream and admin webhooks.
 import { TOKEN_PREFIX } from "../constants.js";
@@ -165,7 +166,7 @@ export function registerChangesRoute(app: App, prefix: ApiPrefix, ctx: AppContex
       const answerStorageFailure = (error: unknown): Response => {
         console.error(
           "changes_read_failed",
-          error instanceof Error ? `${error.name}: ${error.message}` : String(error),
+          sanitizeLogDetail(error),
         );
         if (!isTransientStorageError(error)) throw error;
         return c.text(errText("storage_unavailable", 503).body, 503, { "Retry-After": "2" });

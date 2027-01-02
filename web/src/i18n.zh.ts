@@ -152,6 +152,7 @@ export const ZH: LocaleTable = {
   "merge.manual": "手动编辑",
   "merge.ready": "可以自动合并。应用后请检查并保存。",
   "merge.conflict": "冲突",
+  "merge.unresolved": "???????????????????",
   "merge.apply": "应用合并",
   "note.conflictHint": "编辑器里已是他人保存的最新版本。请与自己的草稿比较后选择保留哪一份。",
   "note.conflictMine": "我的草稿",

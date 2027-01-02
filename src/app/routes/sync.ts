@@ -1,3 +1,4 @@
+import { sanitizeLogDetail } from "../http/log-redact.js";
 // `GET /{prefix}/sync?cursor=…` — the one-second poll a browser or an agent runs to stay current.
 //
 // It is deliberately smaller than `/changes`: no summaries, no actor classification, no
@@ -57,7 +58,7 @@ export function registerSyncRoute(app: App, prefix: ApiPrefix, ctx: AppContext):
 
   app.get(`${prefix}/sync`, async (c) => {
     const answerStorageFailure = (event: string, error: unknown) => {
-      console.error(event, error instanceof Error ? error.name : "unknown");
+      console.error(event, sanitizeLogDetail(error));
       if (!isTransientStorageError(error)) throw error;
       return c.text(errText("storage_unavailable", 503).body, 503, { "Retry-After": "2" });
     };
@@ -153,7 +154,7 @@ export function registerSyncRoute(app: App, prefix: ApiPrefix, ctx: AppContext):
       }
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
-      console.error("sync_read_failed", message);
+      console.error("sync_read_failed", sanitizeLogDetail(error));
       if (!/D1_ERROR|database is locked|SQLITE_BUSY|Network connection lost|internal error|timed out|too many subrequests/i.test(message)) {
         throw error;
       }

@@ -140,11 +140,11 @@ it.each(["PUT", "PATCH", "trash", "restore", "pin", "reindex", "MCP"])("rechecks
 it("a stale republish request cannot reopen a privately restored note", async () => {
   const t = await fixture();
   await t.api(t.path + "/share", {});
-  await t.publish(t.id);
+  const human = await t.publish(t.id);
   await t.api(t.path, {}, "DELETE");
   t.events.mockClear();
   t.race(async () => { await t.api(t.path + "/restore", {}); });
-  const res = await t.request(t.path + "/restore", "POST", { republish_blog: true, republish_link: true });
+  const res = await t.request(t.path + "/restore", "POST", { republish_blog: true, republish_link: true }, human);
   expect(res.status).toBe(409);
   expect(await t.storage.first("SELECT suspended_at FROM public_shares")).toEqual({ suspended_at: expect.any(String) });
   expect(await t.storage.first("SELECT status FROM public_posts")).toEqual({ status: "deleted" });

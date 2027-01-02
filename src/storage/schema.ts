@@ -222,6 +222,10 @@ export const GUARDRAIL_COLUMNS: Array<{ table: string; column: string; ddl: stri
   { table: "memos", column: "locked", ddl: "ALTER TABLE memos ADD COLUMN locked INTEGER NOT NULL DEFAULT 0" },
   { table: "memos", column: "locked_by", ddl: "ALTER TABLE memos ADD COLUMN locked_by TEXT NULL" },
   { table: "memos", column: "locked_at", ddl: "ALTER TABLE memos ADD COLUMN locked_at TEXT NULL" },
+  { table: "memo_snapshots", column: "title", ddl: "ALTER TABLE memo_snapshots ADD COLUMN title TEXT NULL" },
+  { table: "memo_snapshots", column: "content_bytes", ddl: "ALTER TABLE memo_snapshots ADD COLUMN content_bytes INTEGER NULL" },
+  { table: "memo_snapshots", column: "lines_added", ddl: "ALTER TABLE memo_snapshots ADD COLUMN lines_added INTEGER NULL" },
+  { table: "memo_snapshots", column: "lines_removed", ddl: "ALTER TABLE memo_snapshots ADD COLUMN lines_removed INTEGER NULL" },
   { table: "memo_snapshots", column: "edit_reason", ddl: "ALTER TABLE memo_snapshots ADD COLUMN edit_reason TEXT NULL" },
   { table: "agent_tokens", column: "allowed_folders", ddl: "ALTER TABLE agent_tokens ADD COLUMN allowed_folders TEXT NULL" },
   { table: "agent_tokens", column: "comment_only", ddl: "ALTER TABLE agent_tokens ADD COLUMN comment_only INTEGER NOT NULL DEFAULT 0" },
@@ -289,9 +293,8 @@ export function ensureCollabSchema(db: DatabaseSync): void {
   }
 
   const snapshotColumns = tableColumns("memo_snapshots");
-  const editReason = GUARDRAIL_COLUMNS.find((c) => c.table === "memo_snapshots");
-  if (snapshotColumns.length > 0 && editReason && !snapshotColumns.includes(editReason.column)) {
-    db.exec(editReason.ddl);
+  for (const extra of GUARDRAIL_COLUMNS) {
+    if (extra.table === "memo_snapshots" && snapshotColumns.length && !snapshotColumns.includes(extra.column)) db.exec(extra.ddl);
   }
 
   // 0015: one-level replies on comments (NULL = a top-level comment).

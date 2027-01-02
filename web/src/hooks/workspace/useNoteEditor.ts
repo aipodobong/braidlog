@@ -1,3 +1,4 @@
+import { hasMergeMarkers } from "../../lib/merge3";
 import { useRef, useState } from "react";
 import { clearEditRecovery, recoveryForNote } from "../../lib/edit-recovery";
 import { getDraftText } from "../../lib/draft-store";
@@ -40,6 +41,7 @@ export function useNoteEditor({ state, forgetBootFeed, loadList }: Dependencies)
     // Read once, at the press: the textarea is no longer React state at this level.
     const body = getDraftText("edit");
     if (!detail || editConflict || !body.trim() || demoMode) return;
+    if (hasMergeMarkers(body) && !window.confirm(t("merge.unresolved"))) return;
     editSavingRef.current = true;
     setEditSaving(true);
     setEditError(null);

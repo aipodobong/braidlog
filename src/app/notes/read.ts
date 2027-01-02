@@ -36,10 +36,17 @@ type ReadResult =
   | { ok: true; wire: string; mode: ReadMode }
   | { ok: false; code: string; status: 400 | 404; hint: string; extra: Record<string, unknown> };
 
+export function readShareState({ deps }: AppContext, row: MemoRow, { withShare, regularMode, sinceVersion }: ReadOptions) {
+  if (withShare || (sinceVersion === null && (regularMode === "status" || regularMode === "meta"))) {
+    return noteShareState(deps.storage, row, Date.now(), withShare);
+  }
+}
+
 export async function readNoteCore(
-  { deps, actorSet }: AppContext, row: MemoRow,
+  ctx: AppContext, row: MemoRow,
   options: ReadOptions & { state?: Awaited<ReturnType<typeof noteShareState>>; contentAlias?: boolean },
 ): Promise<ReadResult> {
+  const { deps, actorSet } = ctx;
   const { format, fallback, sinceVersion, maxBytes, include, regularMode, withShare,
     foldRequested, foldSvg, foldCode, fieldsParam, unknownParams, sectionParam, depth, occurrence,
     fromParam, countParam, todoFilter } = options;
@@ -52,7 +59,7 @@ export async function readNoteCore(
   }
   const view = sinceVersion === null ? options.view : "full";
   const hasState = sinceVersion === null && (regularMode === "status" || regularMode === "meta");
-  const state = options.state ?? (hasState || withShare ? await noteShareState(deps.storage, row) : undefined);
+  const state = options.state ?? await readShareState(ctx, row, options);
   const share = withShare && !hasState ? state : undefined;
   let mode: ReadMode = sinceVersion === null ? regularMode : "diff";
   const readError = (code: string, status: 400 | 404, hint: string, extra: Record<string, unknown>): ReadResult =>

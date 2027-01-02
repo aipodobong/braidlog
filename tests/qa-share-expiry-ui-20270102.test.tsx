@@ -1,5 +1,7 @@
 // @vitest-environment jsdom
-import { act, type ComponentProps } from "react";
+import { listCacheFor } from "../web/src/hooks/useListCache";
+import { useShare } from "../web/src/hooks/workspace/useShare";
+import { act, useState, type ComponentProps } from "react";
 import { createRoot } from "react-dom/client";
 import { expect, it, onTestFinished, vi } from "vitest";
 import { Modals } from "../web/src/components/Modals";
@@ -38,4 +40,39 @@ it("renders expiry presets, custom time and expired recovery independently of th
   act(() => expired[0].click());
   expect(setShareExpiry).toHaveBeenLastCalledWith({ expires_at: null });
   expect(setShareEnabled).not.toHaveBeenCalled();
+});
+
+it.each(["timer", "visibilitychange", "pageshow", "online"])("expires a list without a detail via %s", trigger => {
+  vi.useFakeTimers();
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  const root = createRoot(document.createElement("div"));
+  onTestFinished(() => {
+    act(() => root.unmount());
+    vi.useRealTimers();
+    vi.unstubAllGlobals();
+  });
+  const listCache = listCacheFor(crypto.randomUUID())!;
+  const row = { id: "n", shared: true, expires_at: new Date(Date.now() + 1000).toISOString(), visibility: { link: "live" } };
+  listCache.put("surface=query", { items: [row] }, "old");
+  let rows: unknown[];
+  function List() {
+    const [items, setItems] = useState([row]);
+    const [allItems, setAllItems] = useState([row]);
+    rows = [...items, ...allItems];
+    useShare({ state: { items, allItems, setItems, setAllItems, openNoteIdRef: { current: null },
+      setDetail: vi.fn(), cache: { detailOf: () => null }, listCache } as never });
+    return null;
+  }
+  act(() => root.render(<List />));
+  expect(vi.getTimerCount()).toBeGreaterThan(0);
+  act(() => {
+    if (trigger === "timer") vi.advanceTimersByTime(1000);
+    else {
+      vi.setSystemTime(Date.now() + 2000);
+      (trigger === "visibilitychange" ? document : window).dispatchEvent(new Event(trigger));
+    }
+  });
+  for (const item of rows!) expect(item).toMatchObject({ shared: false, share_state: "private", visibility: { link: "expired" } });
+  expect(listCache.peek("surface=query")).toMatchObject({ etag: null, body: { items: [{ shared: false, visibility: { link: "expired" } }] } });
+  listCache.forget("surface=query");
 });

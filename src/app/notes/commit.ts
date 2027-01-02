@@ -13,7 +13,7 @@ import { mergeTags, tagsTooLong } from "./meta.js";
 import { type GuardFailure, isAgentActor, checkNoteWrite, knownMentionActors, syncMentions } from "./guardrails.js";
 import { runDerivedStep, scheduleWriteTail, type WriteTimer } from "./after-write.js";
 import { batchChanges } from "../errors.js";
-import { classifyActor, diffBlocks, extractSummaryL0, extractTitle, publicBlocks } from "../../lib/note-utils.js";
+import { snapshotMeta, classifyActor, diffBlocks, extractSummaryL0, extractTitle, publicBlocks } from "../../lib/note-utils.js";
 import type { AppContext } from "../context.js";
 import type { AuthIdentity, MemoRow } from "../types.js";
 
@@ -236,8 +236,8 @@ export async function commitNoteContent(input: CommitNoteInput): Promise<CommitN
         ],
       },
       {
-        sql: `INSERT INTO memo_snapshots (id, memo_id, version, content, reason, actor, created_at, edit_reason)
-              SELECT ?, ?, ?, ?, ?, ?, ?, ?
+        sql: `INSERT INTO memo_snapshots (id, memo_id, version, content, reason, actor, created_at, edit_reason, title, content_bytes, lines_added, lines_removed)
+              SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
               WHERE EXISTS (SELECT 1 FROM memos WHERE id = ? AND version = ? AND content = ? AND mutation_id = ? AND status != 'trashed')
                 AND NOT EXISTS (SELECT 1 FROM memo_snapshots WHERE memo_id = ? AND version = ?)`,
         params: [
@@ -249,6 +249,7 @@ export async function commitNoteContent(input: CommitNoteInput): Promise<CommitN
           auth.agentId,
           now,
           editReason,
+          ...snapshotMeta(row.content, nextContent),
           id,
           nextVersion,
           nextContent,
@@ -288,12 +289,13 @@ export async function commitNoteContent(input: CommitNoteInput): Promise<CommitN
 export async function scheduleNoteTail(
   c: unknown, ctx: CommitNoteInput["ctx"], route: string, timer: WriteTimer,
   note: Pick<MemoRow, "id" | "version" | "title" | "content" | "status" | "last_actor">,
-  renamed: boolean,
+  renamed: boolean, content = note.content, guardContent = note.content,
 ): Promise<void> {
-  const { id, version, title, content, status, last_actor } = note;
+  const { id, title, last_actor } = note;
   const { deps } = ctx;
-  const step = (name: string, work: () => Promise<unknown>): [string, () => Promise<void>] =>
-    ["tail." + name, () => runDerivedStep(deps.storage, id, version, name, work)];
+  const guard = { ...note, content, guardContent };
+  const step = (name: string, work: (current: { status: string; version: number }) => Promise<unknown>): [string, () => Promise<void>] =>
+    ["tail." + name, () => runDerivedStep(deps.storage, guard, name, work)];
   await scheduleWriteTail(c, route, id, timer, [
     step("wikilinks", () => ctx.safeSyncWikilinkEdges(id, content, true)),
     step("inbound", async () => {
@@ -301,7 +303,7 @@ export async function scheduleNoteTail(
       else await ctx.syncInboundWikilinks(title, id, true);
     }),
     step("mentions", () => syncNoteMentions(deps, ctx.actorSet, id, content, last_actor, true)),
-    deps.vector ? step("vector", () => deps.vector!.upsert(id, title + "\n" + content, {
+    deps.vector ? step("vector", ({ status, version }) => deps.vector!.upsert(id, title + "\n" + content, {
       status, title, version: String(version),
     })) : ["tail.vector", null],
   ]);

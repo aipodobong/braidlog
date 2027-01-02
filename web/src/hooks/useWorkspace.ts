@@ -145,6 +145,7 @@ export function useWorkspace() {
   const pageGone = async (id: string): Promise<boolean> => {
     try {
       const res = await fetch(`/api/v1/pages/${encodeURIComponent(id)}`, { headers: authHeaders() });
+      if (noteUnauthorized(res)) return false;
       // 404 is the server's "not here". A network error or a 5xx is not evidence that it left,
       // so the caller keeps the note on screen and says what failed instead.
       return res.status === 404;
@@ -607,6 +608,7 @@ export function useWorkspace() {
       const res = await fetch(`/api/v1/query?${params.toString()}`, {
         headers: authHeaders(),
       });
+      if (noteUnauthorized(res)) return;
       if (reqId !== listReqRef.current) return;
       if (!res.ok) {
         // A page-2 failure must not throw away page 1 that is already on screen.
@@ -673,6 +675,7 @@ export function useWorkspace() {
         headers: authHeaders(),
         body: JSON.stringify({ folder }),
       });
+      if (noteUnauthorized(res)) return false;
       if (!res.ok) {
         showToast(t("folder.failed"));
         return false;
@@ -693,6 +696,7 @@ export function useWorkspace() {
         headers: authHeaders(),
         body: JSON.stringify({ from, to }),
       });
+      if (noteUnauthorized(res)) return false;
       if (!res.ok) {
         showToast(t("folder.failed"));
         return false;
@@ -719,6 +723,7 @@ export function useWorkspace() {
         `/api/v1/folders?path=${encodeURIComponent(path)}&mode=${encodeURIComponent(mode)}`,
         { method: "DELETE", headers: authHeaders() },
       );
+      if (noteUnauthorized(res)) return false;
       if (!res.ok) {
         showToast(t("folder.failed"));
         return false;
@@ -746,6 +751,7 @@ export function useWorkspace() {
         headers: authHeaders(),
         body: JSON.stringify({ from: "", to: target }),
       });
+      if (noteUnauthorized(res)) return false;
       if (!res.ok) {
         showToast(t("folder.failed"));
         return false;
@@ -783,6 +789,7 @@ export function useWorkspace() {
         headers: authHeaders(),
         body: JSON.stringify({ folder }),
       });
+      if (noteUnauthorized(res)) return;
       if (!res.ok) {
         showToast(t("drag.failed"));
         return;
@@ -815,6 +822,7 @@ export function useWorkspace() {
   const trashMemoById = async (id: string) => {
     try {
       const res = await fetch(`/api/v1/pages/${encodeURIComponent(id)}`, { method: "DELETE", headers: authHeaders() });
+      if (noteUnauthorized(res)) return;
       // A refused delete is still a delete when the note is gone (the same false 409 the button
       // meets); a note that is really still there keeps its card and says why.
       if (!res.ok && res.status !== 404 && !(await pageGone(id))) {
@@ -1079,7 +1087,7 @@ export function useWorkspace() {
       el.removeEventListener("wheel", cancel);
       el.removeEventListener("touchstart", cancel);
     };
-  }, [selectedId, items.length]);
+  }, [selectedId, selectedId ? 0 : items.length]);
 
   const goHome = () => {
     leaveViewerTest();
@@ -1255,6 +1263,7 @@ export function useWorkspace() {
         method: "POST",
         headers: authHeaders(),
       });
+      if (noteUnauthorized(res)) return;
       if (!res.ok) {
         showToast(statusMessage(res.status));
         return;
@@ -1267,14 +1276,15 @@ export function useWorkspace() {
         status?: string;
         updated_at?: string;
       };
-      cache.patchDetail(targetId, (prev) => ({
+      const patch = (prev: typeof detail) => saved.version && saved.version < prev.version ? prev : ({
         ...prev,
         version: typeof saved.version === "number" ? saved.version : prev.version,
         pinned: saved.pinned ?? prev.pinned,
         status: saved.status ?? prev.status,
         updated_at: saved.updated_at ?? prev.updated_at,
-      }));
-      if (openNoteIdRef.current === targetId) await openDetail(targetId);
+      });
+      cache.patchDetail(targetId, patch);
+      setDetail(prev => prev?.id === targetId ? patch(prev) : prev);
       await loadList(searchTermRef.current);
     } catch {
       showToast(t("error.actionFailed"));
@@ -1313,6 +1323,7 @@ export function useWorkspace() {
         headers: authHeaders(),
         body: JSON.stringify({ expected_version: detail.version, content_md: nextContent }),
       });
+      if (noteUnauthorized(res)) return;
       if (res.ok) {
         const saved = (await res.json().catch(() => ({}))) as { version?: number; updated_at?: string };
         cache.patchDetail(targetId, (prev) => ({
@@ -1349,6 +1360,7 @@ export function useWorkspace() {
         headers: authHeaders(),
         body: JSON.stringify({ content, ...(composerFolder.trim() ? { folder: composerFolder.trim() } : {}) }),
       });
+      if (noteUnauthorized(res)) return;
       if (res.ok) {
         const created = (await res.json().catch(() => ({}))) as { id?: string; title?: string; warnings?: unknown };
         setDraft("", "reset");
@@ -1403,6 +1415,7 @@ export function useWorkspace() {
     };
     try {
       const res = await fetch(`/api/v1/pages/${targetId}`, { method: "DELETE", headers: authHeaders() });
+      if (noteUnauthorized(res)) return;
       if (res.ok) {
         const saved = (await res.json().catch(() => ({}))) as { version?: number; deleted_at?: string };
         await trashed(saved.version);
@@ -1432,6 +1445,7 @@ export function useWorkspace() {
         // can say whether it still matches the body after an edit.
         body: JSON.stringify({ memo_id: targetId }),
       });
+      if (noteUnauthorized(res)) return;
       if (res.ok) {
         const j = await res.json();
         // The reader may have opened another note while the model was thinking; its insight
@@ -1482,6 +1496,7 @@ export function useWorkspace() {
         method: "DELETE",
         headers: authHeaders(),
       });
+      if (noteUnauthorized(res)) return;
       if (!res.ok) {
         showToast(t("error.actionFailed"));
         return;
@@ -1510,6 +1525,7 @@ export function useWorkspace() {
 
   const handleWikiClick = async (title: string) => {
     const res = await fetch(`/api/v1/query?q=${encodeURIComponent(title)}&limit=1`, { headers: authHeaders() });
+    if (noteUnauthorized(res)) return;
     if (!res.ok) return;
     const j = await res.json();
     const hit = j.items?.[0];
@@ -1545,6 +1561,7 @@ export function useWorkspace() {
         headers: authHeaders(),
         body: JSON.stringify({ files }),
       });
+      if (noteUnauthorized(res)) return false;
       if (res.ok) {
         setImportOpen(false);
         await loadList(searchTermRef.current);
@@ -1562,6 +1579,7 @@ export function useWorkspace() {
     const res = await fetch("/api/v1/export/obsidian", {
       headers: token ? { Authorization: `Bearer ${token}` } : {},
     });
+    if (noteUnauthorized(res)) return;
     if (!res.ok) return;
     const blob = await res.blob();
     const a = document.createElement("a");
@@ -1580,6 +1598,7 @@ export function useWorkspace() {
     setStatsLoading(true);
     try {
       const r = await fetch("/api/v1/agent/stats", { headers: authHeaders() });
+      if (noteUnauthorized(r)) return;
       if (r.ok) {
         setStatsRows((await r.json().catch(() => ({}))).agents ?? []);
         return;
@@ -1600,7 +1619,7 @@ export function useWorkspace() {
   // their own hook so the file keeps one owner for that state.
   const { copyText, loadTokens, openInvite, createInvite, shareInvite, changeTokenRole, revokeToken,
     openTrash, restoreTrashed, purgeTrashed, openHistory, selectHistory, restoreVersion } = useCollabSurfaces({
-    authHeaders, cache, demoMode, detail, historyPick, historyRows,
+    authHeaders, noteUnauthorized, cache, demoMode, detail, historyPick, historyRows,
     inviteBusy, inviteExpiry, inviteKind, inviteName, inviteRole, inviteShare, loadList, loadSummary,
     myRole, openDetail, openNoteIdRef, search, setHistoryBusy, setHistoryCurrent, setHistoryOpen,
     setHistoryPick, setHistoryRows, setInviteBusy, setInviteMsg, setInviteName, setInviteOpen,
@@ -1629,6 +1648,7 @@ export function useWorkspace() {
         // flattens a reply to a reply onto the thread root and @mentions the targeted author).
         body: JSON.stringify({ content: text, ...(commentReplyTo ? { parent_id: commentReplyTo.id } : {}) }),
       });
+      if (noteUnauthorized(res)) return;
       if (res.ok) {
         const data = (await res.json()) as { comment: CommentRow };
         // What we just wrote is the note's discussion now: keep the cache honest so reopening the
@@ -1667,6 +1687,7 @@ export function useWorkspace() {
         headers: authHeaders(),
         body: JSON.stringify({ content: content.trim() }),
       });
+      if (noteUnauthorized(res)) return false;
       if (!res.ok) {
         showToast(statusMessage(res.status));
         return false;
@@ -1692,6 +1713,7 @@ export function useWorkspace() {
         method: "DELETE",
         headers: authHeaders(),
       });
+      if (noteUnauthorized(res)) return false;
       if (!res.ok && res.status !== 404) {
         showToast(statusMessage(res.status));
         return false;

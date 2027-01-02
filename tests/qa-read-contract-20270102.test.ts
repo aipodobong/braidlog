@@ -103,3 +103,23 @@ it("publishes matching tool names, read schemas and expiry options", async () =>
   expect(paths[base + "/share"].post.requestBody.content["application/json"].schema.properties).toHaveProperty("expires_in_days");
   expect(paths[base + "/restore"].post.requestBody.content["application/json"].schema.properties).toHaveProperty("republish_link");
 });
+
+it("returns the same bounded share metadata before and after expiry over REST and MCP", async () => {
+  const { request, page, call, storage } = await setup();
+  expect((await request(page + "/share", "POST", {})).ok).toBe(true);
+  for (const live of [true, false]) {
+    const expires_at = new Date(live ? Date.now() + 60000 : 0).toISOString();
+    await storage.execute("UPDATE public_shares SET expires_at=?", [expires_at]);
+    const expected = { expires_at, shared: live, share_state: live ? "public" : "private", visibility: { link: live ? "live" : "expired" } };
+    expect(await (await request("/query")).json()).toMatchObject({ items: [expected] });
+    expect(await (await request("/query?format=toon")).text()).toContain(expires_at);
+    for (const view of ["full", "meta", "status"]) {
+      const rest = await (await request(page + "?with_share=1&max_bytes=1024&view=" + view)).text();
+      const mcp = (await call("read_note", { view, with_share: true, max_bytes: 1024 })).result.content[0].text;
+      for (const wire of [rest, mcp]) {
+        expect(Buffer.byteLength(wire)).toBeLessThanOrEqual(1024);
+        expect(JSON.parse(wire)).toMatchObject(expected);
+      }
+    }
+  }
+});

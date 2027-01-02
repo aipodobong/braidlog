@@ -1,3 +1,5 @@
+import { routePath } from "hono/route";
+import { redactLogPath, sanitizeLogDetail } from "./app/http/log-redact.js";
 import { isTransientStorageError } from "./storage/transient.js";
 import { wantsJson } from "./app/http/respond.js";
 // The composition root: one Hono app, the per-app context and the two mounting
@@ -57,16 +59,16 @@ export function createBraidlogApp(deps: AppDeps) {
   // A thrown storage/internal exception must still answer in the documented wire format
   // instead of Hono's plain-text "Internal Server Error" (audit N2).
   app.onError((err, c) => {
-    // The log keeps the message ("D1_ERROR: database is locked" is what tells a transient D1
-    // refusal apart from a bug) while the client only ever sees the short ERR| code.
-    const detail = err instanceof Error ? `${err.name}: ${err.message}` : String(err);
+    const detail = sanitizeLogDetail(err);
+    const template = routePath(c, -1);
+    const path = template && template !== "*" ? template : redactLogPath(c.req.path);
     if (c.req.path.startsWith("/api/") && isTransientStorageError(err)) {
-      console.error("braidlog storage error", c.req.method, c.req.path, detail);
+      console.error("braidlog storage error", c.req.method, path, detail);
       const error = "ERR|storage_unavailable";
       const headers = { "Retry-After": "2", "Cache-Control": "no-store" };
       return wantsJson(c) ? c.json({ ok: false, error }, 503, headers) : c.text(error, 503, headers);
     }
-    console.error("braidlog internal error", c.req.method, c.req.path, detail);
+    console.error("braidlog internal error", c.req.method, path, detail);
     if (c.req.path.startsWith("/api")) {
       return c.json({ ok: false, error: "ERR|internal_error" }, 500);
     }

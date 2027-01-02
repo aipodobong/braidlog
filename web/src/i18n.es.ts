@@ -152,6 +152,7 @@ export const ES: LocaleTable = {
   "merge.manual": "Editar a mano",
   "merge.ready": "Se pueden combinar los cambios. Revisa antes de guardar.",
   "merge.conflict": "Conflicto",
+  "merge.unresolved": "Quedan marcadores de conflicto sin resolver. ?Guardarlos tal cual?",
   "merge.apply": "Aplicar combinación",
   "note.conflictHint": "La última versión ya está en el editor. Compárela con su borrador y elija cuál conservar.",
   "note.conflictMine": "Mi borrador",

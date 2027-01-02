@@ -1,3 +1,4 @@
+import { canPublishBlog } from "../auth-policy.js";
 import { LIVE_POST_SQL } from "../notes/visibility.js";
 import { readPublicShare } from "../../lib/public-share.js";
 import { scanPublicHtml } from "../../lib/public-html.js";
@@ -246,7 +247,7 @@ export function registerPublicBlogRoutes(app: App, prefix: ApiPrefix, ctx: AppCo
     if (!auth) {
       return c.text(errText("unauthorized", 401).body, 401);
     }
-    if (auth.kind !== "human") {
+    if (!canPublishBlog(auth)) {
       return c.text(errText("public_blog_forbidden", 403).body, 403);
     }
     return null;

@@ -21,7 +21,7 @@ it("renders metadata first and loads only the chosen snapshot with retry", async
   const noop = () => {};
   const detail = { id: "n", version: 3, content_md: "now" };
   const actions = () => useCollabSurfaces({
-    t, detail, historyRows: rows, historyPick: pick, authHeaders: () => ({}), openNoteIdRef: { current: "n" },
+    t, detail, noteUnauthorized: () => false, historyRows: rows, historyPick: pick, authHeaders: () => ({}), openNoteIdRef: { current: "n" },
     setHistoryPick: id => { pick = id; }, setHistoryRows: value => { rows = typeof value === "function" ? value(rows) : value; },
     setHistoryBusy: noop, setHistoryOpen: noop, setHistoryCurrent: noop, showToast: noop,
   } as never);

@@ -56,9 +56,9 @@ export function useShare({ state }: Dependencies) {
 
   // Patch both list views and the offline detail without copying link credentials.
   function patchVisibility(id: string, info?: ShareInfo, published?: boolean) {
-    if (openNoteIdRef.current !== id) return;
+    if (!info?.expired && openNoteIdRef.current !== id) return;
     const patch = (row: MemoSummary | MemoDetail) => {
-      const previous = info?.visibility ?? row.visibility ?? detail?.visibility;
+      const previous = info?.visibility ?? row.visibility ?? (detail?.id === id ? detail.visibility : undefined);
       const visibility: NonNullable<MemoSummary["visibility"]> = previous ? { ...previous } : {
         link: row.shared ? "live" : row.shared === false ? "none" : "unknown",
         blog: "unknown", current_version: row.version, published_version: null, modified: false,
@@ -66,20 +66,23 @@ export function useShare({ state }: Dependencies) {
       if (published !== undefined) visibility.blog = published ? "published" : "none";
       if (!info) return { visibility };
       visibility.link = info.shared ? "live" : info.expired ? "expired" : "none";
-      return { visibility, shared: info.shared, share_state: shareStateOf(info.shared) };
+      return { visibility, expires_at: info.expires_at ?? null, shared: info.shared, share_state: shareStateOf(info.shared) };
     };
     const rows = (list: MemoSummary[]) => list.map(row => row.id === id ? { ...row, ...patch(row) } : row);
     setItems(rows);
     setAllItems(rows);
-    const update = (row: MemoDetail) => ({ ...row, ...patch(row),
-      expires_at: info ? info.expires_at ?? null : row.expires_at });
+    const update = (row: MemoDetail) => ({ ...row, ...patch(row) });
     setDetail(row => row?.id === id ? update(row) : row);
     const cached = cache.detailOf(id);
     // Opening the panel with unchanged metadata must preserve the server ETag.
     if (cached && !sameDetail(cached, update(cached))) cache.patchDetail(id, update);
+    if (info?.expired) {
+      listCache.patchQueryRows(id, row => ({ ...row, ...patch(row) }));
+      return;
+    }
     const current = items.find(row => row.id === id) ?? allItems.find(row => row.id === id);
     const nextVisibility = current && patch(current).visibility;
-    if (published !== undefined || !current || current.shared !== info?.shared ||
+    if (published !== undefined || !current || current.shared !== info?.shared || current.expires_at !== info?.expires_at ||
         current.visibility?.link !== nextVisibility?.link ||
         current.visibility?.blog !== nextVisibility?.blog) listCache.clear();
   }
@@ -93,12 +96,38 @@ export function useShare({ state }: Dependencies) {
 
   const expiresAt = shareInfo ? shareInfo.expires_at : detail?.expires_at;
   useEffect(() => {
-    if (!detail || detailShareState !== "public" || !expiresAt) return;
-    return atExpiry(expiresAt, () => {
-      applyShare(detail.id, { shared: false, expired: true, expires_at: expiresAt });
-      setShareCopied(false);
-    });
-  }, [detail?.id, detailShareState, expiresAt]);
+    const deadlines = new Map<string, string>();
+    for (const row of [...allItems, ...items]) {
+      if (row.shared && row.expires_at && Number.isFinite(Date.parse(row.expires_at))) deadlines.set(row.id, row.expires_at);
+      else deadlines.delete(row.id);
+    }
+    if (detail && detailShareState !== "unknown") {
+      if (detailShareState === "public" && expiresAt && Number.isFinite(Date.parse(expiresAt))) deadlines.set(detail.id, expiresAt);
+      else deadlines.delete(detail.id);
+    }
+    if (!deadlines.size) return;
+    const check = () => {
+      for (const [id, expires_at] of deadlines) {
+        if (Date.parse(expires_at) > Date.now()) continue;
+        const info = { shared: false, expired: true, expires_at };
+        if (openNoteIdRef.current === id) {
+          applyShare(id, info);
+          setShareCopied(false);
+        } else patchVisibility(id, info);
+      }
+    };
+    const nearest = Math.min(...Array.from(deadlines.values(), Date.parse));
+    const cancel = atExpiry(new Date(nearest).toISOString(), check);
+    document.addEventListener("visibilitychange", check);
+    window.addEventListener("pageshow", check);
+    window.addEventListener("online", check);
+    return () => {
+      cancel?.();
+      document.removeEventListener("visibilitychange", check);
+      window.removeEventListener("pageshow", check);
+      window.removeEventListener("online", check);
+    };
+  }, [items, allItems, detail?.id, detailShareState, expiresAt]);
 
   const openShare = async () => {
     if (!detail) return;

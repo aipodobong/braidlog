@@ -1,3 +1,4 @@
+import { canPublishBlog } from "../auth-policy.js";
 import { prepareLifecycle } from "../notes/lifecycle.js";
 import { indexedHeadings } from "../notes/incremental.js";
 import { blogTransition } from "../../lib/blog-lifecycle.js";
@@ -87,15 +88,16 @@ export function registerNoteDeleteRoutes(app: App, prefix: ApiPrefix, ctx: AppCo
       const id = (await resolveMemoId(deps.storage, c.req.param("id"))).id;
       const row = await deps.storage.first<MemoRow>("SELECT * FROM memos WHERE id = ? AND status = 'trashed'", [id]);
       if (!row) return c.text(errText("trashed_page_not_found", 404).body, 404);
+      const body = await c.req.json<unknown>().catch(() => null);
+      const options = body && typeof body === "object" ? body as Record<string, unknown> : {};
+      const { republish_link: link = false, republish_blog: blog = false } = options;
+      if (typeof link !== "boolean" || typeof blog !== "boolean") return c.text("ERR|invalid_republish", 400);
+      if (blog && !canPublishBlog(auth)) return c.text(errText("public_blog_forbidden", 403).body, 403);
       // Restoring is a write like trashing: the same lock and folder scope decide it, so a scoped
       // token cannot pull a note out of the trash outside its folders (QA muse P2).
       const restoreGuard = guardResponse(c, checkNoteWrite(auth, row));
       if (restoreGuard) return restoreGuard;
 
-      const body = await c.req.json<unknown>().catch(() => null);
-      const options = body && typeof body === "object" ? body as Record<string, unknown> : {};
-      const { republish_link: link = false, republish_blog: blog = false } = options;
-      if (typeof link !== "boolean" || typeof blog !== "boolean") return c.text("ERR|invalid_republish", 400);
       if (link && carriesScope(auth)) return c.text("ERR|folder_scope_denied", 403);
       if ((link || blog) && sharePiiCount(row)) return c.text("ERR|pii_detected", 400);
 
@@ -137,8 +139,8 @@ export function registerNoteDeleteRoutes(app: App, prefix: ApiPrefix, ctx: AppCo
       const result = await plan.finish(await deps.storage.batch(plan.statements));
       if (!result) return raceConflictResponse(c, deps, actorSet, id, row.version);
       await scheduleNoteTail(null, ctx, "reindex", createWriteTimer(), {
-        ...row, title: nextTitle, content: clean, version: result.version,
-      }, true);
+        ...row, title: nextTitle, version: result.version,
+      }, true, clean, row.content);
       return c.json({ ok: true, id, version: result.version, unchanged: 0 });
     });
 

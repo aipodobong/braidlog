@@ -60,13 +60,14 @@ it("expires public JSON, Markdown, attachments and all link visibility together"
     ((await get("/api/v1/query?" + filter)).items as unknown[]).length));
   expect(await statuses()).toEqual([200, 200, 200]);
   expect(await counts()).toEqual([1, 1, 1]);
+  expect((await get("/api/v1/query")).items).toMatchObject([{ expires_at, shared: true }]);
   await expire();
   expect(await statuses()).toEqual([404, 404, 401]);
   expect(await counts()).toEqual([0, 0, 0]);
   const privateState = { shared: false, share_state: "private", visibility: { link: "expired" } };
   expect(await get(path + "?with_share=1")).toMatchObject(privateState);
   expect(await get(path + "?view=status")).toMatchObject(privateState);
-  expect((await get("/api/v1/query")).items).toMatchObject([privateState]);
+  expect((await get("/api/v1/query")).items).toMatchObject([{ ...privateState, expires_at: past }]);
   const info = await get();
   expect("token" in info || "path" in info).toBe(false);
   expect(info).toMatchObject({ ...privateState, expired: true, expires_at: past });

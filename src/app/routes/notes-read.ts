@@ -1,7 +1,6 @@
 import { withReadTiming } from "../http/timing.js";
-import { noteShareState } from "../notes/status.js";
 import { parseReadOptionsFromQuery } from "../notes/read-options.js";
-import { readNoteCore, readColumns } from "../notes/read.js";
+import { readNoteCore, readColumns, readShareState } from "../notes/read.js";
 import { errText, errWithHint, hintsWanted } from "../errors.js";
 import { etagMatches, weakEtagOf } from "../http/respond.js";
 import type { AppContext } from "../context.js";
@@ -24,11 +23,12 @@ export function registerNoteReadRoute(app: App, prefix: ApiPrefix, ctx: AppConte
     `"v${row.version}-${row.updated_at}-${row.insight_updated_at ?? ""}${row.locked ? `-L${row.locked_at ?? ""}` : ""}${workTag(row)}-${representation}-${format}"`;
 
   // HEAD /pages/:id — metadata only: ETag + X-Current-Version, no body (item #9).
-  app.on("HEAD", `${prefix}/pages/:id`, async (c) => {
+  app.get(`${prefix}/pages/:id`, async (c, next) => {
+    if (c.req.method !== "HEAD") return next();
     const resolved = await resolveMemoId(deps.storage, c.req.param("id") ?? "");
     const [authErr, row] = await Promise.all([
       authenticate(c, false),
-      deps.storage.first<MemoRow>("SELECT * FROM memos WHERE id = ?", [resolved.id]),
+      deps.storage.first<MemoRow>("SELECT id, version, updated_at, status, insight_updated_at, locked, locked_at, work_state, work_actor, work_until, work_at, work_note FROM memos WHERE id = ?", [resolved.id]),
     ]);
     if (authErr) return authErr;
     if (!row) return c.body(null, 404);
@@ -72,7 +72,7 @@ export function registerNoteReadRoute(app: App, prefix: ApiPrefix, ctx: AppConte
       if (!parsed.ok) return c.text("ERR|" + parsed.code, 400);
       const { view, format, sinceVersion, fallback, maxBytes, foldRequested, foldRaw, hasSection,
         sectionParam, depth, occurrence, hasFrom, fromParam, countParam, hasTodos, todoFilter,
-        regularMode, fieldsParam, include, withShare } = parsed.options;
+        regularMode, fieldsParam, include } = parsed.options;
       c.set("readMode", sinceVersion !== null ? "diff" : regularMode);
 
       // The ETag names the representation a caller is asking for, not just the row: `view`
@@ -92,8 +92,7 @@ export function registerNoteReadRoute(app: App, prefix: ApiPrefix, ctx: AppConte
       if (fallback) representation += `-fb${fallback}`;
       if (maxBytes !== undefined) representation += `-mb${maxBytes}`;
       // Link and publication changes do not bump the memo version.
-      const hasState = sinceVersion === null && (regularMode === "status" || regularMode === "meta");
-      const state = hasState || withShare ? await noteShareState(deps.storage, row, Date.now(), withShare && !hasState) : undefined;
+      const state = await readShareState(ctx, row, parsed.options);
       if (state) {
         representation += `-ws-${repToken(JSON.stringify(state))}`;
       }

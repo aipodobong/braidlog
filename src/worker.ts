@@ -1,3 +1,4 @@
+import { sanitizeLogDetail } from "./app/http/log-redact.js";
 import { ensureFileReferences } from "./app/files/references.js";
 import { createBraidlogApp, withSecurityHeaders } from "./app.js";
 import { GENERATED_BUILD_SHA, GENERATED_DEPLOYED_AT } from "./generated-build-info.js";
@@ -117,13 +118,13 @@ async function runWorkersAi(env: Env, purpose: string, input: WorkersAiChatInput
       );
     } catch (err) {
       const detail = err instanceof Error ? `${err.name}: ${err.message}` : String(err);
-      console.error(`workers_ai_failed ${JSON.stringify({ model: WORKERS_AI_MODEL, purpose, attempt, detail })}`);
+      console.error(`workers_ai_failed ${JSON.stringify({ model: WORKERS_AI_MODEL, purpose, attempt, detail: sanitizeLogDetail(detail) })}`);
       throw new Error(`${purpose}: ${WORKERS_AI_MODEL} — ${detail}`);
     }
     const text = normalizeInsightText(aiAnswerText(answer));
     if (text) return text;
     lastKeys = answer && typeof answer === "object" ? Object.keys(answer as object).join(",") : typeof answer;
-    console.error(`workers_ai_empty ${JSON.stringify({ model: WORKERS_AI_MODEL, purpose, attempt, keys: lastKeys })}`);
+    console.error(`workers_ai_empty ${JSON.stringify({ model: WORKERS_AI_MODEL, purpose, attempt, fieldCount: lastKeys.split(",").filter(Boolean).length })}`);
   }
   // Answering with "" would store an empty insight over the last good one.
   throw new Error(`${purpose}: ${WORKERS_AI_MODEL} — empty answer (fields: ${lastKeys})`);
@@ -232,7 +233,7 @@ function createWorkerAi(env: Env): AiAdapter | undefined {
         return { text: transcribeTextOf(answer), model: TRANSCRIBE_MODEL };
       } catch (err) {
         const detail = err instanceof Error ? `${err.name}: ${err.message}` : String(err);
-        console.error(`workers_ai_transcribe_failed ${JSON.stringify({ model: TRANSCRIBE_MODEL, detail })}`);
+        console.error(`workers_ai_transcribe_failed ${JSON.stringify({ model: TRANSCRIBE_MODEL, detail: sanitizeLogDetail(detail) })}`);
         if (TRANSCRIBE_RATE_LIMIT_RE.test(detail)) throw new TranscribeError("rate_limited", detail);
         // Model unavailable / input-shape difference → try the legacy Whisper once (it takes byte arrays).
         try {
@@ -243,7 +244,7 @@ function createWorkerAi(env: Env): AiAdapter | undefined {
           return { text: transcribeTextOf(answer), model: TRANSCRIBE_FALLBACK_MODEL };
         } catch (err2) {
           const detail2 = err2 instanceof Error ? `${err2.name}: ${err2.message}` : String(err2);
-          console.error(`workers_ai_transcribe_failed ${JSON.stringify({ model: TRANSCRIBE_FALLBACK_MODEL, detail: detail2 })}`);
+          console.error(`workers_ai_transcribe_failed ${JSON.stringify({ model: TRANSCRIBE_FALLBACK_MODEL, detail: sanitizeLogDetail(detail2) })}`);
           if (TRANSCRIBE_RATE_LIMIT_RE.test(detail2)) throw new TranscribeError("rate_limited", detail2);
           throw new TranscribeError("model_failed", detail2);
         }
@@ -270,7 +271,7 @@ async function ensureCursorIndex(db: D1Database): Promise<void> {
     cursorIndexDone = true;
   } catch (err) {
     // Best effort: logged, never fails a request, and the next request tries again.
-    console.error("cursor_index_failed", err instanceof Error ? err.message : String(err));
+    console.error("cursor_index_failed", sanitizeLogDetail(err));
   }
 }
 
@@ -286,7 +287,7 @@ async function ensureHumanSchema(db: D1Database): Promise<void> {
     extraSchemaDone = true;
   } catch (err) {
     if (isSchemaRaceError(err)) { extraSchemaDone = true; return; }
-    console.error("human_auth_schema_failed", err instanceof Error ? err.message : String(err));
+    console.error("human_auth_schema_failed", sanitizeLogDetail(err));
     throw err;
   }
 }
@@ -306,7 +307,7 @@ async function ensureFilesSchema(db: D1Database): Promise<void> {
     filesSchemaDone = true;
   } catch (err) {
     if (isSchemaRaceError(err)) { filesSchemaDone = true; return; }
-    console.error("files_schema_failed", err instanceof Error ? err.message : String(err));
+    console.error("files_schema_failed", sanitizeLogDetail(err));
     throw err;
   }
 }
@@ -344,7 +345,7 @@ async function ensureGuardrailSchema(db: D1Database): Promise<void> {
     guardrailSchemaDone = true;
   } catch (err) {
     if (isSchemaRaceError(err)) { guardrailSchemaDone = true; return; }
-    console.error("guardrail_schema_failed", err instanceof Error ? err.message : String(err));
+    console.error("guardrail_schema_failed", sanitizeLogDetail(err));
     throw err;
   }
 }
@@ -375,7 +376,7 @@ async function ensureBlogSchema(db: D1Database): Promise<void> {
     await ensureBlogColumnsSafe(db);
     blogSchemaDone = true;
   } catch (err) {
-    console.error("public_blog_schema_failed", err instanceof Error ? err.message : String(err));
+    console.error("public_blog_schema_failed", sanitizeLogDetail(err));
     throw err;
   }
 }
@@ -400,7 +401,7 @@ async function runScheduledPublish(env: Env, ctx: ExecutionContext): Promise<voi
   await ensureBlogSchema(env.DB).catch(() => undefined);
   await ensureBlogColumnsSafe(env.DB).catch(() => undefined);
   const result = await flipDuePosts(storage).catch((err) => {
-    console.error("scheduled_publish_failed", err instanceof Error ? err.message : String(err));
+    console.error("scheduled_publish_failed", sanitizeLogDetail(err));
     return { flipped: 0, fallback: 0, ids: [] as string[] };
   });
   if (result.flipped > 0) {
@@ -421,7 +422,7 @@ async function ensureBlogColumnsSafe(db: D1Database): Promise<void> {
     await ensureBlogColumnsStorage(new D1StorageAdapter(db));
     blogColumnsDone = true;
   } catch (err) {
-    console.error("blog_columns_failed", err instanceof Error ? err.message : String(err));
+    console.error("blog_columns_failed", sanitizeLogDetail(err));
     throw err;
   }
 }
@@ -442,7 +443,7 @@ async function ensureCommentColumnsSafe(db: D1Database): Promise<void> {
     await ensureCommentColumnsStorage(new D1StorageAdapter(db));
     commentColumnsDone = true;
   } catch (err) {
-    console.error("comment_columns_failed", err instanceof Error ? err.message : String(err));
+    console.error("comment_columns_failed", sanitizeLogDetail(err));
     throw err;
   }
 }
@@ -455,7 +456,7 @@ async function ensureNoteColumnsSafe(db: D1Database): Promise<void> {
     await ensureNoteColumnsStorage(new D1StorageAdapter(db));
     noteColumnsDone = true;
   } catch (err) {
-    console.error("note_columns_failed", err instanceof Error ? err.message : String(err));
+    console.error("note_columns_failed", sanitizeLogDetail(err));
     throw err;
   }
 }
@@ -476,7 +477,7 @@ async function ensureOpsTablesSafe(db: D1Database): Promise<void> {
     await ensureOpsSchema(new D1StorageAdapter(db));
     opsSchemaDone = true;
   } catch (err) {
-    console.error("ops_schema_failed", err instanceof Error ? err.message : String(err));
+    console.error("ops_schema_failed", sanitizeLogDetail(err));
     throw err;
   }
 }
@@ -605,7 +606,7 @@ export default {
       await ensureNoteColumnsSafe(env.DB);
       await ensureOpsTablesSafe(env.DB);
     } catch (error) {
-      console.error("schema_ensure_failed", error instanceof Error ? `${error.name}: ${error.message}` : String(error));
+      console.error("schema_ensure_failed", sanitizeLogDetail(error));
       return withSecurityHeaders(
         new Response("ERR|storage_unavailable", {
           status: 503,

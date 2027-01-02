@@ -1,3 +1,4 @@
+import { sanitizeLogDetail } from "../http/log-redact.js";
 import type { StorageAdapter } from "../../storage/adapter.js";
 import { isTransientStorageError } from "../../storage/transient.js";
 // What a write does *after* the row is committed: the wikilink graph, the mention inbox and the
@@ -73,7 +74,7 @@ export function logWriteTiming(route: string, id: string | null, timer: WriteTim
  */
 export async function afterResponse(c: unknown, work: Promise<unknown>): Promise<void> {
   const run = work.catch((err) => {
-    console.error(JSON.stringify({ evt: "write.tail_failed", error: err instanceof Error ? err.message : String(err) }));
+    console.error(JSON.stringify({ evt: "write.tail_failed", error: sanitizeLogDetail(err) }));
   });
   try {
     const ctx = (c as { executionCtx?: { waitUntil?: (p: Promise<unknown>) => void } }).executionCtx;
@@ -113,14 +114,18 @@ export async function scheduleWriteTail(
 // Each step checks independently so a slow graph pass cannot enqueue an old embedding.
 // Persist only a classification: provider errors may contain note text or credentials.
 export async function runDerivedStep(
-  storage: StorageAdapter, id: string, version: number, step: string, run: () => Promise<unknown>,
+  storage: StorageAdapter,
+  { id, version, content, guardContent }: { id: string; version: number; content: string; guardContent?: string },
+  step: string,
+  run: (current: { version: number; status: string }) => Promise<unknown>,
 ): Promise<void> {
   try {
-    const current = await storage.first<{ version: number }>(
-      "SELECT version FROM memos WHERE id = ? AND status != 'trashed'", [id],
+    const current = await storage.first<{ version: number; status: string }>(
+      "SELECT version, status FROM memos WHERE id = ? AND status != 'trashed' AND content = ?", [id, guardContent ?? content],
     );
-    if (current?.version !== version) return;
-    await run();
+    if (!current) return;
+    version = current.version;
+    await run(current);
   } catch (error) {
     const category = isTransientStorageError(error) ? "storage_unavailable" : "derived_step_failed";
     console.error("braidlog derived failure", step, version, category);

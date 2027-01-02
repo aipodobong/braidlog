@@ -42,9 +42,9 @@ it("suspends links in trash and keeps both channels private on empty restore", a
 
 it("approves the restored version on the original link independently of the blog", async () => {
   const { storage, statuses, trash, restore, publish, id, app } = await fixture();
-  await publish(id);
+  const human = bearer(await publish(id));
   await trash();
-  expect(await (await restore({ republish_link: true })).json()).toMatchObject({ link_republished: true, blog_republished: false });
+  expect(await (await restore({ republish_link: true, republish_blog: false }, human)).json()).toMatchObject({ link_republished: true, blog_republished: false });
   expect(await storage.first("SELECT approved_version, suspended_at FROM public_shares"))
     .toEqual({ approved_version: 3, suspended_at: null });
   expect(await statuses()).toEqual([200, 200, 200]);
@@ -53,22 +53,23 @@ it("approves the restored version on the original link independently of the blog
 
 it("only revives a blog copy on explicit request", async () => {
   const { trash, restore, publish, id, app, statuses } = await fixture();
-  await publish(id);
+  const human = bearer(await publish(id));
   await trash();
   expect(await (await restore()).json()).toMatchObject({ blog_republished: false });
   expect((await app.request("/p/garden")).status).toBe(404);
   await trash();
-  expect(await (await restore({ republish_blog: true })).json()).toMatchObject({ link_republished: false, blog_republished: true });
+  expect(await (await restore({ republish_blog: true }, human)).json()).toMatchObject({ link_republished: false, blog_republished: true });
   expect((await app.request("/p/garden")).status).toBe(200);
   expect(await statuses()).toEqual([404, 404, 200]);
 });
 
 it("rejects PII before changing the memo or publishing either channel", async () => {
-  const { trash, restore, storage, sensitive, statuses } = await fixture();
+  const { trash, restore, storage, sensitive, statuses, publish, id } = await fixture();
+  const human = bearer(await publish(id));
   await sensitive();
   await trash();
   for (const option of ["republish_link", "republish_blog"]) {
-    const res = await restore({ [option]: true });
+    const res = await restore({ [option]: true }, human);
     expect(res.status).toBe(400);
     expect(await res.text()).toBe("ERR|pii_detected");
   }
@@ -150,18 +151,21 @@ it("rejects scoped link publication and invalid flags before a private restore",
 });
 
 it("does not create missing shares or publications", async () => {
-  const { request, trash, restore } = await fixture();
+  const { request, trash, restore, api } = await fixture();
+  const login = { username: "author", password: crypto.randomUUID() };
+  await api("/auth/users", { ...login, agent_id: "author", role: "admin" });
+  const human = bearer((await api("/auth/login", login)).token);
   await request("/share", "DELETE");
   await trash();
-  expect(await (await restore({ republish_link: true, republish_blog: true })).json())
+  expect(await (await restore({ republish_link: true, republish_blog: true }, human)).json())
     .toMatchObject({ link_republished: false, blog_republished: false });
 });
 
 it("can restore both channels together", async () => {
   const { trash, restore, publish, id, app, statuses } = await fixture();
-  await publish(id);
+  const human = bearer(await publish(id));
   await trash();
-  expect(await (await restore({ republish_link: true, republish_blog: true })).json())
+  expect(await (await restore({ republish_link: true, republish_blog: true }, human)).json())
     .toMatchObject({ link_republished: true, blog_republished: true });
   expect((await app.request("/p/garden")).status).toBe(200);
   expect(await statuses()).toEqual([200, 200, 200]);
@@ -174,4 +178,17 @@ it("keeps clean legacy links available when promotion cannot be written", async 
     BEGIN SELECT RAISE(ABORT, 'backfill unavailable'); END;`);
   expect(await statuses()).toEqual([200, 200, 200]);
   expect(await state()).toMatchObject({ needs_reapproval: true, shared: true });
+});
+
+it("refuses agent republication before any lifecycle mutation", async () => {
+  const { trash, restore, storage, publish, id } = await fixture();
+  await publish(id);
+  await trash();
+  const rows = () => Promise.all(["memos", "public_shares", "public_posts"].map(table => storage.query("SELECT * FROM " + table)));
+  const before = await rows();
+  const response = await restore({ republish_blog: true });
+  expect(response.status).toBe(403);
+  expect(await response.text()).toBe("ERR|public_blog_forbidden");
+  expect(await rows()).toEqual(before);
+  expect(await (await restore({})).json()).toMatchObject({ link_republished: false, blog_republished: false });
 });

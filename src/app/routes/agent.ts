@@ -1,3 +1,4 @@
+import { sanitizeLogDetail } from "../http/log-redact.js";
 import { AGENT_GUIDE, QUICK_GUIDE } from "../constants.js";
 import { errText } from "../errors.js";
 import { readTextWithLimit } from "../http/body.js";
@@ -225,7 +226,7 @@ export function registerInsightRoute(app: App, prefix: ApiPrefix, ctx: AppContex
               // message, instead of the generic `ERR|internal_error` a thrown exception becomes:
               // the reader can then see which model was called and why it gave nothing.
               const detail = (err instanceof Error ? err.message : String(err)).slice(0, 400);
-              console.error("insight_failed", detail);
+              console.error("insight_failed", sanitizeLogDetail(err));
               return { error: detail };
             })
         : { model: "deterministic-l0", summary: buildLocalInsight(content) };
@@ -461,7 +462,7 @@ export function registerMcpRoute(app: App, prefix: ApiPrefix, ctx: AppContext): 
         }
         return rpcError(-32601, "Method not found");
       } catch (err) {
-        console.error("braidlog mcp error", err instanceof Error ? err.name : "unknown");
+        console.error("braidlog mcp error", sanitizeLogDetail(err));
         return c.json(
           { jsonrpc: "2.0", id: rpcId, error: { code: -32603, message: "Internal error", data: "ERR|internal_error" } },
           200,

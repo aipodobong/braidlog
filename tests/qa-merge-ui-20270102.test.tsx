@@ -5,6 +5,7 @@ import { afterEach, expect, it, vi } from "vitest";
 import { detailProps } from "./qa-note-detail-fixture";
 import { useWorkspace } from "../web/src/hooks/useWorkspace";
 import { NoteDetail } from "../web/src/components/NoteDetail";
+import { merge3, hasMergeMarkers } from "../web/src/lib/merge3";
 import { getDraftText, setDraftText } from "../web/src/lib/draft-store";
 import { createTranslator } from "../web/src/i18n";
 
@@ -127,4 +128,33 @@ it("re-reads the winning note on consecutive PUT conflicts and advances expected
   await act(async () => button(t("note.editSave")).click());
   expect(events).toEqual(["put1", "get2", "base1", "put2", "get3", "base2"]);
   expect(host.textContent).toContain("winner3");
+});
+
+it("requires confirmation for a manual conflict and ignores Markdown examples", async () => {
+  const draft = merge3("base", "mine", "theirs").merged;
+  expect(hasMergeMarkers(draft)).toBe(true);
+  for (const wrapper of ["```", "~~~", "`"]) {
+    expect(hasMergeMarkers(wrapper + "\n" + draft + "\n" + wrapper)).toBe(false);
+  }
+  expect(hasMergeMarkers("Example <<<<<<< mine\n=======\n>>>>>>> theirs")).toBe(false);
+  let ws: ReturnType<typeof useWorkspace>;
+  function Workspace() { ws = useWorkspace(); return null; }
+  const note = detailProps().detail;
+  sessionStorage.setItem("sn2.token", token);
+  const put = vi.fn();
+  vi.stubGlobal("fetch", async (url: string, init?: RequestInit) => {
+    if (init?.method === "PUT") put();
+    return Response.json(url.includes("/pages/") ? note : { items: [], paths: [], tags: [], actors: [], total: 0 });
+  });
+  const confirm = vi.fn().mockReturnValueOnce(false).mockReturnValueOnce(true);
+  vi.stubGlobal("confirm", confirm);
+  root = createRoot(host);
+  await act(async () => root.render(<Workspace />));
+  await act(async () => { await ws.openDetail(note.id); });
+  act(() => setDraftText("edit", draft));
+  await act(async () => { await ws.handleSaveEdit(); });
+  expect(confirm).toHaveBeenCalledWith(t("merge.unresolved"));
+  expect(put).not.toHaveBeenCalled();
+  await act(async () => { await ws.handleSaveEdit(); });
+  expect(put).toHaveBeenCalledTimes(1);
 });

@@ -538,7 +538,8 @@ export function NoteDetail({
   // one-task yield, so the press still settles at the painted pane (INP gate) and the body follows.
   const SHORT_BODY_CHARS = 8000;
   const bodyChars = (detail.content_md ?? "").length;
-  const bodyKey = detailBodyPending ? "" : `${detail.id}#${detail.version}#${bodyChars}`;
+  const bodyKey = useMemo(() => detailBodyPending ? "" : `${detail.id}#${detail.content_md}`,
+    [detailBodyPending, detail.id, detail.content_md]);
   const paintBodyImmediately = bodyKey !== "" && bodyChars <= SHORT_BODY_CHARS;
   const [paintedBodyKey, setPaintedBodyKey] = useState("");
   useEffect(() => {

@@ -132,3 +132,28 @@ export function merge3(base: string | null, mine: string, theirs: string) {
   }
   return { merged: resolve({}), conflicts, autoMerged: conflicts.length === 0, resolve };
 }
+
+export function hasMergeMarkers(body: string): boolean {
+  if (!body.includes("<<<<<<< mine")) return false;
+  let fence = "", span = 0, stage = 0;
+  for (const line of body.split(/\r?\n/)) {
+    const marker = /^ {0,3}(`{3,}|~{3,})(.*)$/.exec(line);
+    if (fence) {
+      if (marker && marker[1].startsWith(fence) && !marker[2].trim()) fence = "";
+      continue;
+    }
+    if (marker && !span) {
+      fence = marker[1];
+      continue;
+    }
+    for (const tick of line.match(/`+/g) ?? []) {
+      if (!span) span = tick.length;
+      else if (span === tick.length) span = 0;
+    }
+    if (span) continue;
+    if (line === "<<<<<<< mine") stage = 1;
+    if (stage === 1 && line === "=======") stage = 2;
+    if (stage === 2 && line === ">>>>>>> theirs") return true;
+  }
+  return false;
+}

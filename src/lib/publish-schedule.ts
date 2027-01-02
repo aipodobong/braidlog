@@ -1,3 +1,4 @@
+import { sanitizeLogDetail } from "../app/http/log-redact.js";
 /**
  * Scheduled publishing: the minute a bake becomes the live page.
  *
@@ -95,7 +96,7 @@ export async function flipDuePosts(storage: StorageAdapter, now: Date = new Date
     } catch (err) {
       console.error(
         "scheduled_flip_failed",
-        JSON.stringify({ id: row.id, error: err instanceof Error ? err.message : String(err) }),
+        JSON.stringify({ id: row.id, error: sanitizeLogDetail(err) }),
       );
     }
   }

@@ -1,3 +1,4 @@
+import type { MemoSummary } from "../types";
 import { browserStorage, sessionCredential } from "../lib/session-store";
 /**
  * Persistent stale-while-revalidate snapshot cache for list surfaces (notes, folder tree, tag
@@ -29,6 +30,7 @@ export interface ListCache {
   peek<T>(key: string): ListSnapshot<T> | null;
   put<T>(key: string, body: T, etag: string | null): void;
   forget(key: string): void;
+  patchQueryRows(id: string, update: (row: MemoSummary) => MemoSummary): void;
   clear(): void;
 }
 
@@ -183,7 +185,26 @@ function createNamespacedCache(namespace: string): ListCache {
     }
   };
 
-  return { peek, put, forget, clear };
+  const patchQueryRows: ListCache["patchQueryRows"] = (id, update) => {
+    const storage = getStorage();
+    if (!storage) return;
+    const prefix = storageKey("");
+    try {
+      for (let i = storage.length - 1; i >= 0; i--) {
+        const key = storage.key(i);
+        if (!key?.startsWith(prefix) || !key.includes("surface=query")) continue;
+        const snapshot = peek<{ items: MemoSummary[] }>(key.slice(prefix.length));
+        const rows = snapshot?.body?.items;
+        if (!snapshot || !Array.isArray(rows) || !rows.some(row => row?.id === id)) continue;
+        snapshot.body.items = rows.map(row => row?.id === id ? update(row) : row);
+        snapshot.etag = null;
+        storage.setItem(key, JSON.stringify(snapshot));
+      }
+    } catch {
+      // The in-memory list remains authoritative when browser storage is unavailable.
+    }
+  };
+  return { peek, put, forget, patchQueryRows, clear };
 }
 
 /**
@@ -216,6 +237,7 @@ const NULL_CACHE: ListCache = {
   peek: () => null,
   put: () => undefined,
   forget: () => undefined,
+  patchQueryRows: () => undefined,
   clear: () => undefined,
 };
 

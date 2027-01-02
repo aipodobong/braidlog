@@ -4,7 +4,7 @@ import { errText, errWithHint, hintsWanted, receivedFields, batchChanges } from 
 import { readJsonBody } from "../http/body.js";
 import { noteWebUrl } from "../http/note-url.js";
 import { parseExplicitTags, parseMemoMeta } from "../notes/meta.js";
-import { stripFrontmatter } from "../../lib/note-utils.js";
+import { snapshotMeta, stripFrontmatter } from "../../lib/note-utils.js";
 import { BLOCK_OPS, applyBlockOps, type BlockOp } from "../../lib/note-edit.js";
 import { isAgentActor, checkNoteWrite } from "../notes/guardrails.js";
 import { createWriteTimer, logWriteTiming, nowMs } from "../notes/after-write.js";
@@ -255,8 +255,8 @@ export function registerNoteWriteRoutes(app: App, prefix: ApiPrefix, ctx: AppCon
         {
           // The snapshot of the note as it was before the flag change, so `history` shows why the
           // version moved. Inserted only when this request's own guarded UPDATE landed.
-          sql: `INSERT INTO memo_snapshots (id, memo_id, version, content, reason, actor, created_at)
-                SELECT ?, ?, ?, ?, 'organize', ?, ?
+          sql: `INSERT INTO memo_snapshots (id, memo_id, version, content, reason, actor, created_at, title, content_bytes, lines_added, lines_removed)
+                SELECT ?, ?, ?, ?, 'organize', ?, ?, ?, ?, ?, ?
                 WHERE EXISTS (SELECT 1 FROM memos WHERE id = ? AND version = ? AND content = ? AND mutation_id = ? AND status != 'trashed')
                   AND NOT EXISTS (SELECT 1 FROM memo_snapshots WHERE memo_id = ? AND version = ?)`,
           params: [
@@ -266,6 +266,7 @@ export function registerNoteWriteRoutes(app: App, prefix: ApiPrefix, ctx: AppCon
             current.content,
             auth.agentId,
             now,
+            ...snapshotMeta(current.content),
             id,
             nextVersion,
             current.content,

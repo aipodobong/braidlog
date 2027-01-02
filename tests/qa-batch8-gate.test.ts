@@ -24,7 +24,8 @@ describe("batch8 gate fixes", () => {
       expect(res.status).toBe(200);
       expect(res.headers.get("content-type")).toContain("text/html");
       const html = await res.text();
-      expect(html).toContain(expected);
+      expect(html).toContain(`<h1>${expected}</h1>`);
+      expect(html).not.toContain('id="root"');
     }
   });
 

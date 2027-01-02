@@ -68,7 +68,7 @@ it("skips a delayed vector step after a newer save", async () => {
   const { request, page, storage, id } = await setup();
   expect((await request(page, "PUT", edit)).status).toBe(200);
   const upsert = vi.fn(async () => {});
-  await runDerivedStep(storage, id, 1, "vector", upsert);
+  await runDerivedStep(storage, { id, version: 1, content: "# Before" }, "vector", upsert);
   expect(upsert).not.toHaveBeenCalled();
 });
 
@@ -139,4 +139,30 @@ it("handles a real interleaving after both surfaces read the same base version",
     expect(JSON.parse(mcp.result.content[0].text)).toMatchObject({ version: 2 });
   }
   expect(await storage.query("SELECT version FROM memo_snapshots WHERE memo_id = ?", [id])).toEqual([{ version: 1 }]);
+});
+
+it("finishes a delayed body tail across a pin and skips obsolete content", async () => {
+  const vector = vectors();
+  const { request, page, storage, id } = await setup(vector);
+  await request("/ingest", "POST", { content: "# Target" });
+  vector.upsert.mockClear();
+  const first = storage.first.bind(storage);
+  let delayed = true;
+  storage.first = async (sql, params) => {
+    if (delayed && sql.startsWith("SELECT version, status FROM memos") && params?.[1] === edit.content) {
+      delayed = false;
+      expect(await (await request(page + "/pin", "POST")).json()).toMatchObject({ version: 3 });
+    }
+    return first(sql, params);
+  };
+  expect((await request(page, "PUT", edit)).status).toBe(200);
+  expect(await storage.query("SELECT target_actor FROM mentions WHERE memo_id=?", [id])).toEqual([{ target_actor: "alice" }]);
+  expect(await storage.query("SELECT dst_id FROM edges WHERE src_id=? AND rel='wikilink'", [id])).toHaveLength(1);
+  expect(vector.upsert).toHaveBeenCalledExactlyOnceWith(id, "After\n" + edit.content, expect.objectContaining({ version: "3" }));
+  expect(await (await request(page + "/archive", "POST")).json()).toMatchObject({ version: 4 });
+  expect(vector.upsert).toHaveBeenCalledTimes(1);
+  await request(page, "PUT", { expected_version: 4, content: "# New" });
+  expect(vector.upsert).toHaveBeenLastCalledWith(id, "New\n# New", expect.objectContaining({ version: "5" }));
+  expect(await storage.query("SELECT target_actor FROM mentions WHERE memo_id=?", [id])).toEqual([]);
+  expect(await storage.query("SELECT dst_id FROM edges WHERE src_id=? AND rel='wikilink'", [id])).toEqual([]);
 });

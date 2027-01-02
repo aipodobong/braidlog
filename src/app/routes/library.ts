@@ -2,7 +2,7 @@
 import { errText } from "../errors.js";
 import { escapeLike, parseCursor } from "../http/keys.js";
 import { respondJsonWithEtag, shapePage } from "../http/respond.js";
-import { classifyActor, diffBlocks, extractTitle, lineChangeSummary, normalizeFolder, publicBlocks } from "../../lib/note-utils.js";
+import { classifyActor, diffBlocks, extractTitle, snapshotMeta, normalizeFolder, publicBlocks } from "../../lib/note-utils.js";
 import { resolveMemoId } from "./notes.js";
 import { carriesScope } from "../notes/guardrails.js";
 import { intParam, intParamClamped } from "../../lib/params.js";
@@ -469,7 +469,13 @@ export function registerLibraryRoutes(app: App, prefix: ApiPrefix, ctx: AppConte
       if (authErr) return authErr;
       const resolved = await resolveMemoId(deps.storage, c.req.param("id"));
       const id = resolved.id;
-      const row = await deps.storage.first<MemoRow>("SELECT * FROM memos WHERE id = ? AND status != 'trashed'", [id]);
+      // Arbitrary two-version diff: `?diff=from..to` (or `since=from&to=to`).
+      const diffRaw = (c.req.query("diff") ?? "").trim();
+      const sinceRaw = (c.req.query("since") ?? "").trim();
+      const toRaw = (c.req.query("to") ?? "").trim();
+      const diffSpec = diffRaw || (sinceRaw && toRaw ? `${sinceRaw}..${toRaw}` : "");
+      const row = await deps.storage.first<MemoRow>(`SELECT version, title, updated_at, last_actor${diffSpec ? ", content" : ""}
+        FROM memos WHERE id = ? AND status != 'trashed'`, [id]);
       if (!row) return c.text(errText("page_not_found", 404).body, 404);
       c.header("X-Current-Version", String(row.version));
       // A public demo should not hand an anonymous visitor text that was deliberately
@@ -534,11 +540,6 @@ export function registerLibraryRoutes(app: App, prefix: ApiPrefix, ctx: AppConte
         });
       }
 
-      // Arbitrary two-version diff: `?diff=from..to` (or `since=from&to=to`).
-      const diffRaw = (c.req.query("diff") ?? "").trim();
-      const sinceRaw = (c.req.query("since") ?? "").trim();
-      const toRaw = (c.req.query("to") ?? "").trim();
-      const diffSpec = diffRaw || (sinceRaw && toRaw ? `${sinceRaw}..${toRaw}` : "");
       if (diffSpec) {
         const m = /^(current|head|now|\d+)\.\.(current|head|now|\d+)$/i.exec(diffSpec);
         if (!m) return c.text(errText("invalid_diff", 400).body, 400);
@@ -611,16 +612,39 @@ export function registerLibraryRoutes(app: App, prefix: ApiPrefix, ctx: AppConte
         return c.text(errText("invalid_fields", 400).body, 400);
       }
       const fields = fieldsRaw === "full" ? "full" : "meta";
+      const full = fields === "full" && !redact;
+      const columns = full ? "content" : "title, content_bytes, lines_added, lines_removed";
       const [countRows, items] = (await deps.storage.batch([
         { sql: "SELECT COUNT(*) AS c FROM memo_snapshots WHERE memo_id = ?", params: [id] },
         {
-          sql: `SELECT id, version, content, reason, actor, created_at, edit_reason FROM memo_snapshots
+          sql: `SELECT id, version, ${columns}, reason, actor, created_at, edit_reason FROM memo_snapshots
                 WHERE memo_id = ? ORDER BY version DESC, created_at DESC LIMIT ?`,
           params: [id, limit],
         },
       ])) as [Array<{ c: number }>, Array<Record<string, unknown>>];
-      const rows = items.map((item, index) => {
-        const content = String(item.content ?? "");
+      if (!full) {
+        const missing = items.filter(item => item.title == null || item.content_bytes == null ||
+          item.lines_added == null || item.lines_removed == null);
+        if (missing.length) {
+          // Only legacy snapshots need their body and the immediately following revision.
+          const bodies = await deps.storage.query<{ id: string; content: string; next: string }>(
+            `SELECT s.id, s.content, COALESCE(
+              (SELECT content FROM memo_snapshots WHERE memo_id = s.memo_id AND version > s.version ORDER BY version LIMIT 1),
+              (SELECT content FROM memos WHERE id = s.memo_id)) AS next
+             FROM memo_snapshots s WHERE s.memo_id = ? AND s.id IN (SELECT value FROM json_each(?))`,
+            [id, JSON.stringify(missing.map(item => item.id))]);
+          const byId = new Map(missing.map(item => [item.id, item]));
+          if (bodies.length) await deps.storage.batch(bodies.map(({ id, content, next }) => {
+            const [title, content_bytes, lines_added, lines_removed] = snapshotMeta(content, next);
+            Object.assign(byId.get(id)!, { title, content_bytes, lines_added, lines_removed });
+            return {
+              sql: "UPDATE memo_snapshots SET title=?, content_bytes=?, lines_added=?, lines_removed=? WHERE id=?",
+              params: [title, content_bytes, lines_added, lines_removed, id],
+            };
+          }));
+        }
+      }
+      const rows = items.map(item => {
         const base = {
           id: item.id,
           version: item.version,
@@ -630,13 +654,12 @@ export function registerLibraryRoutes(app: App, prefix: ApiPrefix, ctx: AppConte
           created_at: item.created_at,
           edit_reason: item.edit_reason ?? null,
         };
-        if (fields === "full" && !redact) return { ...base, content };
-        const next = index ? String(items[index - 1].content ?? "") : row.content;
+        if (full) return { ...base, content: item.content };
         return {
           ...base,
-          change_summary: lineChangeSummary(content, next),
-          title: extractTitle(content),
-          content_bytes: bytesOf(content),
+          change_summary: { lines_added: item.lines_added, lines_removed: item.lines_removed },
+          title: item.title,
+          content_bytes: item.content_bytes,
           ...(redact ? { redacted: true } : {}),
         };
       });

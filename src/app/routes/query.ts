@@ -226,7 +226,7 @@ export async function executeNoteQuery(ctx: AppContext, input: QueryInput): Prom
       const link = linkVisibility(byId ? byId.get(String(r.id)) ?? null : undefined, now);
       const shared = link === "unknown" ? null : link === "live";
       return {
-        ...r, shared, share_state: shared === null ? "unknown" : shared ? "public" : "private",
+        ...r, expires_at: byId?.get(String(r.id))?.expires_at ?? null, shared, share_state: shared === null ? "unknown" : shared ? "public" : "private",
         visibility: noteVisibility(r, link, posts, now),
       };
     });
@@ -237,7 +237,7 @@ export async function executeNoteQuery(ctx: AppContext, input: QueryInput): Prom
       header,
       ...rows.map(
         (it) =>
-          `${cleanCell(it.id)}|${cleanCell(it.title)}|${cleanCell(it.summary_l0)}${wantsSnippet ? `|${cleanCell(it.snippet ?? "")}` : ""}`,
+          `${cleanCell(it.id)}|${cleanCell(it.title)}|${cleanCell(it.summary_l0)}${wantsSnippet ? `|${cleanCell(it.snippet ?? "")}` : ""}${it.expires_at ? `|${cleanCell(it.expires_at)}` : ""}`,
       ),
     ].join("\n");
   };
