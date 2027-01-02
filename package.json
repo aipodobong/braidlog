@@ -23,7 +23,9 @@
     "probe": "node scripts/live-probe.mjs",
     "perf:gate": "node scripts/perf-gate.mjs",
     "inp:gate": "node scripts/inp-gate.mjs",
-    "gate": "npm run build:server && npm run e2e && npm run perf:gate"
+    "gate": "npm run build:server && npm run e2e && npm run perf:gate",
+    "licenses:report": "node scripts/license-report.mjs",
+    "licenses:check": "node scripts/license-report.mjs --check"
   },
   "dependencies": {
     "@hono/node-server": "^2.1.11",
@@ -42,6 +44,7 @@
     "@types/node": "^22.15.29",
     "js-tiktoken": "^1.0.21",
     "jsdom": "^29.1.1",
+    "playwright": "^1.66.0",
     "typescript": "^5.8.3",
     "vitest": "^5.1.2"
   }

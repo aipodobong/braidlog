@@ -171,7 +171,7 @@ describe("batch 8-B — write path, summary and the list shell", () => {
     // Node/test hosts await the tail instead of dropping it.
     expect(src).toContain("await run;");
 
-    const notes = read("src/app/routes/notes.ts");
+    const notes = read("src/app/routes/notes-write.ts");
     const commit = read("src/app/notes/commit.ts");
     expect(notes).toContain("await commitNoteContent(");
     expect(commit).toContain("scheduleWriteTail");

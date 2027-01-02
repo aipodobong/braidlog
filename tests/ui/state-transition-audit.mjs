@@ -77,11 +77,10 @@ async function visibleAside(page, mobile) {
   return page.locator('aside:visible').last();
 }
 async function section(aside, heading) {
-  const sections = aside.locator('div.mt-3.flex.shrink-0.flex-col');
-  // Sidebar summary also uses “에이전트” and “태그”; select the actual lower
-  // filter sections instead of matching those summary labels.
-  const index = heading === '폴더' ? 0 : heading === '에이전트' ? 1 : 2;
-  const el = sections.nth(index);
+  // The actor section is optional. Identify each filter by its heading, independent of spacing.
+  const el = aside.locator('div.flex.shrink-0.flex-col').filter({
+    has: aside.page().getByText(heading, { exact: true }),
+  }).last();
   // A scope with no tag/actor rows draws no section at all. That is an absent control, not a
   // slow one — waiting seconds for it made the detail pass take minutes.
   if (await el.count() === 0) throw new MissingControl(heading);
@@ -113,7 +112,7 @@ async function clickAction(page, action, mobile) {
     const leaf = action.path.split('/').at(-1);
     await click(s.getByRole('button').filter({ hasText: new RegExp(`^${leaf.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\s*\\d*$`) }));
   } else if (action.kind === 'actor') {
-    const s = await section(aside, '에이전트');
+    const s = await section(aside, '참여자');
     await click(s.getByRole('button').filter({ hasText: action.name }));
   } else if (action.kind === 'tag') {
     const s = await section(aside, '태그');
@@ -129,13 +128,13 @@ async function getActions(page, mobile = false) {
   const aside = await visibleAside(page, mobile);
   const folders = await api('/api/v1/folders');
   const tags = await api('/api/v1/tags');
-  await aside.locator('.mt-3.flex.shrink-0.flex-col').nth(2).waitFor({ state: 'visible', timeout: 5000 });
+  await aside.getByText('태그', { exact: true }).last().waitFor({ state: 'visible', timeout: 5000 });
   const folderRows = Array.isArray(folders.body?.items) ? folders.body.items : [];
   const folderPaths = Array.isArray(folders.body?.paths) ? folders.body.paths : folderRows.map(x => x.folder);
   const tagRows = Array.isArray(tags.body?.items) ? tags.body.items : [];
   let actors = [];
   try {
-    actors = await (await section(aside, '에이전트')).getByRole('button').allTextContents();
+    actors = await (await section(aside, '참여자')).getByRole('button').allTextContents();
   } catch {
     // No actor filter on this workspace: the matrix simply has no actor targets.
   }
@@ -403,7 +402,7 @@ async function countAudit() {
   const workspace = await api('/api/v1/query?limit=100');
   const summaryCount = Number(await aside.locator('.grid.grid-cols-3 span').first().innerText().catch(() => 'NaN'));
   report.counts.push({ type: 'sidebar-workspace-summary', displayed: summaryCount, apiTotal: workspace.body?.total, matches: summaryCount === Number(workspace.body?.total) });
-  await section(aside, '폴더'); await section(aside, '에이전트'); await section(aside, '태그');
+  await section(aside, '폴더'); await section(aside, '참여자'); await section(aside, '태그');
   for (const name of ['전체 메모', '고정됨', '보관함']) {
     await clickAction(p, { kind: 'scope', name }, false); await p.waitForTimeout(WAIT);
     const main = safeText(await p.locator('main').innerText());
@@ -619,4 +618,4 @@ async function main() {
   const bad = unchanged > 0 || transitionErrors > 0 || report.pageErrors.length > 0 || report.consoleErrors.length > 0 || !pinsOk;
   if (bad) process.exitCode = 1;
 }
-main().catch(e => { console.error(JSON.stringify({ fatal: String(e), report }, null, 2)); process.exitCode = 1; });
+main().catch(e => { console.error(JSON.stringify({ fatal: String(e), report }, null, 2)); process.exit(1); });

@@ -148,7 +148,7 @@ it.each([true, false])("sets the submit lock and spinner for uploading=%s", (upl
 
 it("wires the guards and both replacement entry points", () => {
   const read = (path: string) => readFileSync("web/src/" + path, "utf8");
-  const workspace = read("hooks/useWorkspace.ts");
+  const workspace = read("hooks/useWorkspace.ts") + read("hooks/workspace/useAttachments.ts");
   expect(workspace).toContain("guardInlineImageFile(");
   expect(workspace).toContain("ImageUploadRejected");
   expect(workspace).toContain('t("attach.waitUpload")');

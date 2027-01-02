@@ -145,7 +145,7 @@ describe("clipboard helpers for Google image copy", () => {
   });
 
   it("wires the paste/drop editor to prefer the copied bitmap over a bare <img src> clip", () => {
-    const ws = readFileSync(resolve(process.cwd(), "web/src/hooks/useWorkspace.ts"), "utf8");
+    const ws = readFileSync(resolve(process.cwd(), "web/src/hooks/workspace/useAttachments.ts"), "utf8");
     const paste = ws.slice(ws.indexOf("const handleEditorPaste"), ws.indexOf("const handleEditorDrop"));
     const pref = paste.indexOf("if (imageFiles.length > 0 && !htmlHasProse(html))");
     const rich = paste.indexOf("if (html.trim()) {\n      await insertRichClip");

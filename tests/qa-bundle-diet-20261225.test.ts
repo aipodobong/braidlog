@@ -54,7 +54,7 @@ describe("first-screen bundle diet (2026-12-25)", () => {
 });
 
 describe("sidebar numbers wait for a fresh answer (2026-12-23 gate P2)", () => {
-  const ws = read("../web/src/hooks/useWorkspace.ts");
+  const ws = read("../web/src/hooks/useWorkspace.ts") + read("../web/src/hooks/workspace/useWorkspaceState.ts");
 
   it("does not seed summary / workspaceTotal from the boot cache and does not paint cached summary", () => {
     expect(ws).not.toContain("useState<WorkspaceSummary | null>(() => boot.summary)");
@@ -84,12 +84,12 @@ describe("sidebar numbers wait for a fresh answer (2026-12-23 gate P2)", () => {
 
 describe("smaller 2026-12-23 gate items", () => {
   it("the attach button is optimistic while /health answers", () => {
-    const ws = read("../web/src/hooks/useWorkspace.ts");
+    const ws = read("../web/src/hooks/workspace/useWorkspaceState.ts");
     expect(ws).toContain("const [blobEnabled, setBlobEnabled] = useState(true);");
   });
 
   it("revalidates the list and the chrome when the page returns to the foreground", () => {
-    const ws = read("../web/src/hooks/useWorkspace.ts");
+    const ws = read("../web/src/hooks/workspace/useNoteDetail.ts");
     expect(ws).toContain('document.addEventListener("visibilitychange", onResume)');
     expect(ws).toContain('window.addEventListener("pageshow", onPageShow)');
     expect(ws).toContain("if (event.persisted) onResume();");

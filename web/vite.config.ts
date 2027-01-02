@@ -40,6 +40,8 @@ function stampServiceWorker(buildId: string) {
 // `src/graph3d/` into `/graph3d/braidlog-graph3d.js`, and this build copies it from `public/`.
 export default defineConfig({
   plugins: [react(), tailwindcss(), stampServiceWorker(`${BUILD_SHA}-${BUILD_STAMP}`)],
+  // Retain each distinct license notice once per chunk (many icons share one notice).
+  esbuild: { legalComments: "eof" },
   define: {
     __BRAIDLOG_BUILD__: JSON.stringify(BUILD_STAMP),
     __BRAIDLOG_SHA__: JSON.stringify(BUILD_SHA),
@@ -60,7 +62,7 @@ export default defineConfig({
         manualChunks(id) {
           if (!id.includes("node_modules")) return undefined;
           if (/node_modules\/(react|react-dom|scheduler)\//.test(id)) return "vendor-react";
-          if (/node_modules\/lucide-react\//.test(id)) return "vendor-icons";
+          // Let Rollup keep icons used only by lazy screens in their own chunks.
           if (
             /node_modules\/(react-markdown|remark-[^/]+|rehype-[^/]+|micromark[^/]*|mdast[^/]*|unified|hast[^/]*|dompurify|katex)\//.test(
               id,

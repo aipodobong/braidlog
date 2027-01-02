@@ -66,12 +66,12 @@ describe("Batch 6 — saving a note feels instant", () => {
     const detail = read("../web/src/components/NoteDetail.tsx");
     expect(detail).toContain('editSaving ? t("note.editSaving") : t("note.editSave")');
     expect(detail).toContain("aria-busy={editSaving}");
-    const workspace = read("../web/src/hooks/useWorkspace.ts");
+    const workspace = read("../web/src/hooks/workspace/useNoteEditor.ts");
     expect(workspace).toContain('showToast(t("note.editSaved"))');
   });
 
   it("paints the accepted body and refreshes the list in the background", () => {
-    const workspace = read("../web/src/hooks/useWorkspace.ts");
+    const workspace = read("../web/src/hooks/workspace/useNoteEditor.ts");
     const start = workspace.indexOf("const handleSaveEdit = async () => {");
     expect(start).toBeGreaterThan(-1);
     const end = workspace.indexOf("const reloadLatestEdit", start);
@@ -102,7 +102,7 @@ describe("Batch 6 follow-up — the second QA pass", () => {
   });
 
   it("saves once per press and closes only the editor of the note on screen", () => {
-    const workspace = read("../web/src/hooks/useWorkspace.ts");
+    const workspace = read("../web/src/hooks/workspace/useNoteEditor.ts");
     expect(workspace).toContain("if (editSavingRef.current) return;");
     const start = workspace.indexOf("const handleSaveEdit = async () => {");
     const end = workspace.indexOf("const reloadLatestEdit", start);
@@ -114,7 +114,7 @@ describe("Batch 6 follow-up — the second QA pass", () => {
   });
 
   it("reloads the list with the search term that is on screen now", () => {
-    const workspace = read("../web/src/hooks/useWorkspace.ts");
+    const workspace = read("../web/src/hooks/useWorkspace.ts") + read("../web/src/hooks/workspace/useWorkspaceState.ts") + read("../web/src/hooks/workspace/useNoteEditor.ts") + read("../web/src/hooks/workspace/useAttachments.ts");
     expect(workspace).toContain("const searchTermRef = useRef(search);");
     expect(workspace).toContain("q = searchTermRef.current,");
     // No call site hands `loadList` the term of the render that created the callback.

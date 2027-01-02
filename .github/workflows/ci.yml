@@ -4,6 +4,9 @@ on:
   push:
     branches: [main]
   pull_request:
+  workflow_dispatch:
+  schedule:
+    - cron: "17 3 * * 1"
 
 permissions:
   contents: read
@@ -16,7 +19,7 @@ jobs:
   test:
     name: Typecheck · build · contract tests
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 30
     steps:
       # Actions are pinned to release commits (SHA), not floating major tags: a tag can be moved
       # after an audit, a commit cannot. The comment keeps the human-readable version.
@@ -44,3 +47,59 @@ jobs:
 
       - name: Contract tests
         run: npm test
+
+      - name: Check contrast
+        run: npm run check:contrast
+
+      - name: Workers and D1
+        run: npm run test:workerd
+
+      - name: Check dependency licenses
+        run: npm run licenses:check
+
+      - name: Performance and initial bundle budget
+        run: npm run perf:gate
+
+      - name: Install browser for UI audits
+        run: npx playwright install --with-deps chromium
+
+      - name: Audit 390px transitions on a disposable local workspace
+        env:
+          PORT: "19473"
+          SKIP_WEB: "1"
+          BRAIDLOG_DEMO_WRITABLE: "true"
+          AUDIT_VIEWPORTS: "390"
+          AUDIT_TARGETS: screens
+        run: |
+          set -eu -o pipefail
+          export BRAIDLOG_DEMO_DIR="$(mktemp -d)"
+          export BRAIDLOG_BASE_URL="http://127.0.0.1:$PORT"
+          export BOOTSTRAP_TOKEN="$(openssl rand -hex 32)"
+          export BRAIDLOG_TOKEN="$BOOTSTRAP_TOKEN"
+          node scripts/run-local-demo.mjs >/dev/null 2>&1 &
+          demo=$!
+          trap 'kill "$demo" 2>/dev/null || true' EXIT
+          curl --fail --silent --retry 20 --retry-delay 1 --retry-connrefused "$BRAIDLOG_BASE_URL/api/v1/health" >/dev/null
+          node tests/ui/state-transition-audit.mjs | jq '.summary'
+
+      - name: Audit mobile note actions
+        run: node tests/ui/mobile-390-audit.mjs
+
+  # Advisory weekly/manual measurement. Never runs on pull requests.
+  benchmark:
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Install server dependencies
+        run: npm ci
+
+      - name: Measure token savings
+        run: npm run build:server && node scripts/bench-token-savings.mjs --quick

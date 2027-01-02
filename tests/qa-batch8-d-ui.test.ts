@@ -178,7 +178,7 @@ describe("Batch 8-D — the shell arrives as an immutable asset and the worker k
 
 describe("Batch 8-D — the workspace starts from the boot snapshot", () => {
   it("initialises the list state from the snapshot instead of an empty array", () => {
-    const ws = read("../web/src/hooks/useWorkspace.ts");
+    const ws = read("../web/src/hooks/workspace/useWorkspaceState.ts");
     expect(ws).toContain("const [boot] = useState(() => readBootState(token));");
     expect(ws).toContain("useState<MemoSummary[]>(() => boot.feed?.items ?? [])");
     expect(ws).toContain("useState(() => boot.feed === null)");
@@ -194,7 +194,7 @@ describe("Batch 8-D — the workspace starts from the boot snapshot", () => {
   });
 
   it("keeps the snapshot honest: a write drops it, the answer that follows re-fills it", () => {
-    const ws = read("../web/src/hooks/useWorkspace.ts");
+    const ws = read("../web/src/hooks/useWorkspace.ts") + read("../web/src/hooks/workspace/useNoteEditor.ts") + read("../web/src/hooks/workspace/useAttachments.ts");
     expect(ws).toContain("const forgetBootFeed = () => {");
     expect(ws).toContain("defaultFeedCacheKeys()");
     // Create, save, delete (button and drag) all drop the boot page before re-asking.
@@ -202,7 +202,7 @@ describe("Batch 8-D — the workspace starts from the boot snapshot", () => {
     // The summary writes what it read, so the chrome's numbers survive the next reload too.
     expect(ws).toContain("listCache.put(key, data, res.headers.get(\"ETag\"));");
     // Logging out still clears every surface of the previous reader.
-    expect(ws).toContain("listCache.clear();");
+    expect(read("../web/src/hooks/workspace/useSession.ts")).toContain("listCache.clear();");
   });
 });
 

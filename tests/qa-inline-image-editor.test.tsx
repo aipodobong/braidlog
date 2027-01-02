@@ -356,7 +356,7 @@ describe("NoteDetail edit mode wiring", () => {
   });
 
   it("useWorkspace exposes the inline-image upload and the paste handlers read the bridge", () => {
-    const ws = readFileSync(resolve(process.cwd(), "web/src/hooks/useWorkspace.ts"), "utf8");
+    const ws = readFileSync(resolve(process.cwd(), "web/src/hooks/workspace/useAttachments.ts"), "utf8");
     const actions = readFileSync(resolve(process.cwd(), "web/src/hooks/workspace/useEditorActions.ts"), "utf8");
     expect(ws).toContain("const uploadEditorImageFile = async (file: File)");
     expect(ws).toContain("uploadEditorImageFile,");

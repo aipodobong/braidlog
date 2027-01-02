@@ -144,7 +144,7 @@ describe("draft image strip — pictures appear the moment they are pasted", () 
   });
 
   it("captures the caret before awaits and isolates pasted images into their own paragraph", () => {
-    const ws = readFileSync(resolve(process.cwd(), "web/src/hooks/useWorkspace.ts"), "utf8");
+    const ws = readFileSync(resolve(process.cwd(), "web/src/hooks/workspace/useAttachments.ts"), "utf8");
     expect(ws).toContain("const captureCaret =");
     // The caret is read synchronously in both event handlers, before any conversion/upload await.
     expect(ws).toMatch(/handleEditorPaste[\s\S]*?const caret = captureCaret\(kind\);[\s\S]*?event\.preventDefault\(\)/);
