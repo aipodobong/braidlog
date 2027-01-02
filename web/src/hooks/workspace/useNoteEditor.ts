@@ -1,4 +1,4 @@
-import { hasMergeMarkers } from "../../lib/merge3";
+import { hasMergeMarkers } from "../../lib/merge-markers";
 import { useRef, useState } from "react";
 import { clearEditRecovery, recoveryForNote } from "../../lib/edit-recovery";
 import { getDraftText } from "../../lib/draft-store";

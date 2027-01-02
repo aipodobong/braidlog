@@ -97,35 +97,30 @@ export function useShare({ state }: Dependencies) {
   const expiresAt = shareInfo ? shareInfo.expires_at : detail?.expires_at;
   useEffect(() => {
     const deadlines = new Map<string, string>();
-    for (const row of [...allItems, ...items]) {
-      if (row.shared && row.expires_at && Number.isFinite(Date.parse(row.expires_at))) deadlines.set(row.id, row.expires_at);
-      else deadlines.delete(row.id);
-    }
-    if (detail && detailShareState !== "unknown") {
-      if (detailShareState === "public" && expiresAt && Number.isFinite(Date.parse(expiresAt))) deadlines.set(detail.id, expiresAt);
-      else deadlines.delete(detail.id);
-    }
+    const add = (id: string, shared: boolean | null | undefined, at: string | null | undefined) => {
+      if (shared && at && Number.isFinite(Date.parse(at))) deadlines.set(id, at);
+      else deadlines.delete(id);
+    };
+    for (const row of [...allItems, ...items]) add(row.id, row.shared, row.expires_at);
+    if (detail && detailShareState !== "unknown") add(detail.id, detailShareState === "public", expiresAt);
     if (!deadlines.size) return;
     const check = () => {
-      for (const [id, expires_at] of deadlines) {
-        if (Date.parse(expires_at) > Date.now()) continue;
-        const info = { shared: false, expired: true, expires_at };
+      for (const [id, at] of deadlines) {
+        if (Date.parse(at) > Date.now()) continue;
+        const info = { shared: false, expired: true, expires_at: at };
         if (openNoteIdRef.current === id) {
           applyShare(id, info);
           setShareCopied(false);
         } else patchVisibility(id, info);
       }
     };
-    const nearest = Math.min(...Array.from(deadlines.values(), Date.parse));
-    const cancel = atExpiry(new Date(nearest).toISOString(), check);
-    document.addEventListener("visibilitychange", check);
-    window.addEventListener("pageshow", check);
-    window.addEventListener("online", check);
+    const nearest = new Date(Math.min(...Array.from(deadlines.values(), Date.parse))).toISOString();
+    const cancel = atExpiry(nearest, check);
+    const events: Array<[EventTarget, string]> = [[document, "visibilitychange"], [window, "pageshow"], [window, "online"]];
+    for (const [target, name] of events) target.addEventListener(name, check);
     return () => {
       cancel?.();
-      document.removeEventListener("visibilitychange", check);
-      window.removeEventListener("pageshow", check);
-      window.removeEventListener("online", check);
+      for (const [target, name] of events) target.removeEventListener(name, check);
     };
   }, [items, allItems, detail?.id, detailShareState, expiresAt]);
 

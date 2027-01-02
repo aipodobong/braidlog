@@ -152,7 +152,7 @@ export const JA: LocaleTable = {
   "merge.manual": "手動で編集",
   "merge.ready": "自動で統合できます。適用後に確認して保存してください。",
   "merge.conflict": "競合",
-  "merge.unresolved": "?????????????????????????????",
+  "merge.unresolved": "未解決のマージ表示が残っています。このまま保存しますか？",
   "merge.apply": "統合を適用",
   "note.conflictHint": "最新版を編集欄に開きました。下書きと比べて、残すほうを選んでください。",
   "note.conflictMine": "自分の下書き",

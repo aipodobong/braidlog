@@ -190,19 +190,17 @@ function createNamespacedCache(namespace: string): ListCache {
     if (!storage) return;
     const prefix = storageKey("");
     try {
-      for (let i = storage.length - 1; i >= 0; i--) {
+      for (let i = storage.length; i--;) {
         const key = storage.key(i);
         if (!key?.startsWith(prefix) || !key.includes("surface=query")) continue;
-        const snapshot = peek<{ items: MemoSummary[] }>(key.slice(prefix.length));
-        const rows = snapshot?.body?.items;
-        if (!snapshot || !Array.isArray(rows) || !rows.some(row => row?.id === id)) continue;
-        snapshot.body.items = rows.map(row => row?.id === id ? update(row) : row);
-        snapshot.etag = null;
-        storage.setItem(key, JSON.stringify(snapshot));
+        const snap = peek<{ items: MemoSummary[] }>(key.slice(prefix.length));
+        const rows = snap?.body?.items;
+        if (!snap || !rows?.some(row => row?.id === id)) continue;
+        snap.body.items = rows.map(row => row?.id === id ? update(row) : row);
+        snap.etag = null;
+        storage.setItem(key, JSON.stringify(snap));
       }
-    } catch {
-      // The in-memory list remains authoritative when browser storage is unavailable.
-    }
+    } catch { /* the in-memory list stays authoritative */ }
   };
   return { peek, put, forget, patchQueryRows, clear };
 }
