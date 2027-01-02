@@ -1,4 +1,4 @@
-import { diffBlocks, markdownToBlocks, publicBlocks } from "../../lib/note-utils.js";
+import { extractHeadingsL1, diffBlocks, markdownToBlocks, publicBlocks } from "../../lib/note-utils.js";
 import type { AppContext } from "../context.js";
 import type { MemoRow } from "../types.js";
 
@@ -16,6 +16,12 @@ export function outlineHeadings(
     if (Array.isArray(parsed)) stored = parsed as Array<{ level?: unknown; text?: unknown }>;
   } catch {
     stored = [];
+  }
+  if (row.content === undefined) {
+    return stored.map(h => ({
+      level: Number(h.level) || 1, text: String(h.text ?? ""),
+      block_id: "block_id" in h && typeof h.block_id === "string" ? h.block_id : null,
+    }));
   }
   const headingBlocks = markdownToBlocks(row.content).filter(
     (block) => block.type === "h1" || block.type === "h2" || block.type === "h3",
@@ -36,7 +42,11 @@ export function outlineHeadings(
   });
 }
 
-export type ReadRow = Pick<MemoRow, "id" | "title" | "content" | "headings_json" | "version">;
+export function indexedHeadings(content: string) {
+  return outlineHeadings({ content, headings_json: JSON.stringify(extractHeadingsL1(content)) });
+}
+
+export type ReadRow = Pick<MemoRow, "id" | "title" | "content" | "headings_json" | "version" | "content_bytes">;
 export type Body = Record<string, unknown>;
 
 export interface IncrementalInput {

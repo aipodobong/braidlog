@@ -1,3 +1,4 @@
+import { ensureFileReferences } from "../files/references.js";
 import { buildNoteStatus, cell, metaCounts, noteShareState, noteTags, shareToon } from "./status.js";
 import { computeIncrementalRead, outlineHeadings } from "./incremental.js";
 import { diffToon, outlineToon, readJson, readToon } from "./read-format.js";
@@ -10,6 +11,24 @@ import { workFromRow, workToonCell } from "../../lib/note-work.js";
 import type { AppContext } from "../context.js";
 import type { MemoRow } from "../types.js";
 import type { ReadOptions } from "./read-options.js";
+
+// All selectors that override view (including a missing diff snapshot) need Markdown.
+export function readColumns(options: ReadOptions) {
+  const { regularMode, sinceVersion, maxBytes } = options;
+  const mode = sinceVersion === null ? regularMode : "diff";
+  const needsBody = !["summary", "outline", "status"].includes(mode);
+  const columns = ["id", "title", "version", "status", "updated_at", "last_actor", "superseded_by",
+    "work_state", "work_actor", "work_until", "work_at", "work_note", "locked", "locked_at", "insight_updated_at"];
+  if (needsBody) columns.push("content");
+  if (["status", "meta", "full", "diff"].includes(mode)) columns.push("folder", "pinned", "tags_json");
+  if (["meta", "full", "diff"].includes(mode)) columns.push("created_at", "locked_by", "insight_version");
+  if (mode === "full" || mode === "diff") columns.push("insight_md");
+  if (mode === "summary") columns.push("summary_l0");
+  // Any bounded non-status read may fall back to a compact outline.
+  if (mode === "outline" || mode === "diff" || (mode !== "status" && maxBytes !== undefined)) columns.push("headings_json");
+  if (!needsBody && (mode === "status" || maxBytes !== undefined)) columns.push("length(CAST(content AS BLOB)) AS content_bytes");
+  return columns.join(", ");
+}
 
 type ReadMode = ReadOptions["regularMode"] | "diff";
 
@@ -24,6 +43,13 @@ export async function readNoteCore(
   const { format, fallback, sinceVersion, maxBytes, include, regularMode, withShare,
     foldRequested, foldSvg, foldCode, fieldsParam, unknownParams, sectionParam, depth, occurrence,
     fromParam, countParam, todoFilter } = options;
+  // A legacy database can serve its first outline before the cold-start migration finishes.
+  if (row.content === undefined && row.headings_json && row.headings_json !== "[]" && !row.headings_json.includes('"block_id":')) {
+    await ensureFileReferences(deps.storage);
+    const migrated = await deps.storage.first<{ headings_json: string }>(
+      "SELECT headings_json FROM memos WHERE id = ? AND version = ?", [row.id, row.version]);
+    if (migrated) row.headings_json = migrated.headings_json;
+  }
   const view = sinceVersion === null ? options.view : "full";
   const hasState = sinceVersion === null && (regularMode === "status" || regularMode === "meta");
   const state = options.state ?? (hasState || withShare ? await noteShareState(deps.storage, row) : undefined);
@@ -59,7 +85,7 @@ export async function readNoteCore(
     work,
   };
   const tags = noteTags(row);
-  const contentBytes = new TextEncoder().encode(row.content).byteLength;
+  const contentBytes = row.content_bytes ?? (row.content ? new TextEncoder().encode(row.content).byteLength : 0);
 
   const jsonRead = (body: Record<string, unknown>, mode?: "status" | "meta") =>
     send(readJson(row, body, maxBytes, mode ? undefined : share, mode));

@@ -7,6 +7,7 @@ import { linkVisibility, type LinkRow, noteVisibility, visibilityPosts } from ".
 
 type VisibilityMemo = Pick<MemoRow, "id" | "status" | "version" | "updated_at">;
 type ShareState = {
+  expires_at?: string;
   shared: boolean | null;
   share_state: "public" | "private" | "unknown";
   visibility: ReturnType<typeof noteVisibility> | null;
@@ -14,7 +15,7 @@ type ShareState = {
 
 // Reuse the read snapshot when available. Never select link credentials or post URLs.
 export async function noteShareState(
-  storage: StorageAdapter, memo: VisibilityMemo | string, now = Date.now(),
+  storage: StorageAdapter, memo: VisibilityMemo | string, now = Date.now(), includeExpiry = false,
 ): Promise<ShareState> {
   const id = typeof memo === "string" ? memo : memo.id;
   const [share, posts, row] = await Promise.all([
@@ -28,6 +29,7 @@ export async function noteShareState(
   const link = linkVisibility(share, now);
   const shared = link === "unknown" ? null : link === "live";
   return {
+    ...(includeExpiry && share?.expires_at ? { expires_at: share.expires_at } : {}),
     shared, share_state: shared === null ? "unknown" : shared ? "public" : "private",
     visibility: row ? noteVisibility(row, link, posts, now) : null,
   };
@@ -50,7 +52,7 @@ export function shareToon({ shared, share_state, visibility: v }: ShareState) {
 
 export function buildNoteStatus(
   row: MemoRow, actors: ReadonlySet<string>, share: ShareState,
-  tags = noteTags(row), contentBytes = new TextEncoder().encode(row.content).byteLength, work = workFromRow(row),
+  tags = noteTags(row), contentBytes = row.content_bytes ?? new TextEncoder().encode(row.content).byteLength, work = workFromRow(row),
 ) {
   const body = {
     ok: true, mode: "status", id: row.id, title: row.title, version: row.version, status: row.status,

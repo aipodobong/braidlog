@@ -1,3 +1,4 @@
+import { indexedHeadings } from "../notes/incremental.js";
 import { applyDedup } from "../notes/lifecycle.js";
 // Creating a note from Markdown or TOON (`POST /{prefix}/ingest`).
 import { MAX_TAGS, MAX_INGEST_BYTES } from "../constants.js";
@@ -5,7 +6,7 @@ import { errText, errWithHint, receivedFields } from "../errors.js";
 import { readTextWithLimit } from "../http/body.js";
 import { noteWebUrl } from "../http/note-url.js";
 import { tagsTooLong, parseMemoMeta } from "../notes/meta.js";
-import { extractHeadingsL1, extractSummaryL0, extractTags, extractTitle, normalizeTags, parseToonPayload, sha256Hex, stripFrontmatter } from "../../lib/note-utils.js";
+import { extractSummaryL0, extractTags, extractTitle, normalizeTags, parseToonPayload, sha256Hex, stripFrontmatter } from "../../lib/note-utils.js";
 import { checkNoteWrite, checkTokenWrite } from "../notes/guardrails.js";
 import { validMutationId } from "../notes/write.js";
 import { commitNoteContent, raceConflictResponse, scheduleNoteTail } from "../notes/commit.js";
@@ -199,7 +200,7 @@ export function registerIngestRoute(app: App, prefix: ApiPrefix, ctx: AppContext
       const now = new Date().toISOString();
       const title = extractTitle(cleanContent);
       const summaryL0 = extractSummaryL0(cleanContent);
-      const headings = extractHeadingsL1(cleanContent);
+      const headings = indexedHeadings(cleanContent);
       const tags = [...new Set([...normalizeTags(explicitTags), ...extractTags(cleanContent)])];
       if (tagsTooLong(tags)) return c.text(errText("tag_too_long", 400).body, 400);
       if (tags.length > MAX_TAGS) {

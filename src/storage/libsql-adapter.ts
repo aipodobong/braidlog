@@ -1,5 +1,6 @@
 import type { SqlParam, StatementSpec, StorageAdapter } from "./adapter.js";
-import { AVATAR_DDL, GUARDRAIL_COLUMNS, MENTIONS_DDL, NOTE_COLUMNS } from "./schema.js";
+import { fileReferenceDDL } from "./file-reference-schema.js";
+import { BLOG_DDL, SHARE_DDL, ensureShareColumns, ensureBlogColumns, AVATAR_DDL, GUARDRAIL_COLUMNS, MENTIONS_DDL, NOTE_COLUMNS } from "./schema.js";
 
 /**
  * A third `StorageAdapter`: the same SQL runs on Turso/libsql (a hosted SQLite) instead of D1 or
@@ -196,4 +197,9 @@ export async function applyLibsqlSchema(adapter: LibsqlStorageAdapter, ...script
   }
   for (const sql of MENTIONS_DDL) await adapter.execute(sql).catch(() => undefined);
   for (const sql of AVATAR_DDL) await adapter.execute(sql).catch(() => undefined);
+  // Even a partial set of legacy scripts must have all reference sources before triggers run.
+  for (const sql of [...SHARE_DDL, ...BLOG_DDL]) await adapter.execute(sql);
+  await ensureShareColumns(adapter);
+  await ensureBlogColumns(adapter);
+  for (const sql of fileReferenceDDL) await adapter.execute(sql);
 }

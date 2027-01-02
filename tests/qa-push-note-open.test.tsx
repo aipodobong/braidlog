@@ -235,7 +235,7 @@ describe("상세 공유 상태 동기화", () => {
   });
 });
 
-it("uses the fresh share state without a second request and rechecks on 304", async () => {
+it("uses the validated share state on both 200 and 304 without a second request", async () => {
   window.history.replaceState(null, "", `/?note=${NOTE_ID}`);
   detailResponse = () => json(200, { ...NOTE, share_state: "public" });
   await mountAndSettle();
@@ -251,8 +251,8 @@ it("uses the fresh share state without a second request and rechecks on 304", as
   } finally {
     clock.mockRestore();
   }
-  expect(shareCalls()).toBe(1);
-  expect(latest?.detailShareState).toBe("private");
+  expect(shareCalls()).toBe(0);
+  expect(latest?.detailShareState).toBe("public");
 });
 
 describe("the workspace opens a note named by `/?note=`", () => {

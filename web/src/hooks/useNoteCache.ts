@@ -108,6 +108,36 @@ function bodyPrefix(token: string): string {
   return token ? `${BODY_PREFIX}${tokenHash(token)}.` : "";
 }
 
+type CachedDetail = MemoDetail & Pick<MemoSummary, "shared" | "share_state" | "visibility"> & {
+  expires_at?: string | null;
+};
+
+// Never spread a wire response into device storage. A share panel may also
+// know the link credentials, but the detail cache needs only public flags.
+function cacheFields(row: CachedDetail): CachedDetail {
+  const { id, title, content_md, version, last_actor, actor_kind, updated_at, folder, pinned, status,
+    insight_md, insight_version, insight_updated_at, locked, locked_by, locked_at, work, visibility: v } = row;
+  const state = row.share_state;
+  const share_state = state === "public" || state === "private" || state === "unknown" ? state : undefined;
+  return {
+    id, title, content_md, version, last_actor, actor_kind, updated_at, folder, pinned, status,
+    insight_md, insight_version, insight_updated_at, locked, locked_by, locked_at,
+    work: work && { state: work.state, by: work.by, until: work.until, at: work.at, note: work.note, expired: work.expired },
+    share_state, shared: typeof row.shared === "boolean" ? row.shared : null,
+    expires_at: row.expires_at && Number.isFinite(Date.parse(row.expires_at)) ? new Date(row.expires_at).toISOString() : null,
+    visibility: v ? { link: v.link, blog: v.blog, published_version: v.published_version,
+      current_version: v.current_version, modified: v.modified } : undefined,
+  };
+}
+
+function detailResult(detail: CachedDetail, status: "ok" | "unchanged"): DetailFetch {
+  if (detail.expires_at && Date.parse(detail.expires_at) <= Date.now() && detail.share_state === "public") {
+    return { status, shareState: "private", detail: cacheFields({ ...detail, shared: false, share_state: "private",
+      visibility: detail.visibility && { ...detail.visibility, link: "expired" } }) };
+  }
+  return { status, detail, shareState: detail.share_state };
+}
+
 function loadPersistedBodies(token: string): { details: Map<string, MemoDetail>; etags: Map<string, string> } {
   const details = new Map<string, MemoDetail>();
   const etags = new Map<string, string>();
@@ -130,7 +160,7 @@ function loadPersistedBodies(token: string): { details: Map<string, MemoDetail>;
           localStorage.removeItem(key);
           continue;
         }
-        details.set(parsed.detail.id, parsed.detail);
+        details.set(parsed.detail.id, cacheFields(parsed.detail));
         etags.set(
           parsed.detail.id,
           typeof parsed.etag === "string" && parsed.etag ? parsed.etag : noteDetailEtag(parsed.detail),
@@ -195,7 +225,7 @@ function persistBody(token: string, detail: MemoDetail, etag?: string): void {
   try {
     localStorage.setItem(
       `${prefix}${detail.id}`,
-      JSON.stringify({ at: Date.now(), detail, etag: etag || noteDetailEtag(detail) }),
+      JSON.stringify({ at: Date.now(), detail: cacheFields(detail), etag: etag || noteDetailEtag(detail) }),
     );
     // Enforce the byte budget oldest-first, so a long reading session cannot fill the phone.
     const entries: Array<{ key: string; at: number; size: number }> = [];
@@ -338,7 +368,7 @@ export function useNoteCache(token: string): NoteCache {
             remember(detailCacheRef.current, id, cached);
             persistBody(token, cached, etag);
           }
-          return { detail: cached ?? null, status: "unchanged" };
+          return cached ? detailResult(cached, "unchanged") : { detail: null, status: "unchanged" };
         }
         if (res.status === 404) {
           // A deleted note must not come back from the device on the next offline open.
@@ -352,18 +382,17 @@ export function useNoteCache(token: string): NoteCache {
           return { detail: null, status: code.includes("page_trashed") ? "trashed" : "notfound" };
         }
         if (!res.ok) return { detail: null, status: "error" };
-        const { share_state, shared, visibility, ...loaded } = (await res.json()) as MemoDetail &
-          Pick<MemoSummary, "share_state" | "shared"> & { visibility?: unknown };
+        const loaded = cacheFields(await res.json() as CachedDetail);
         if (!stillCurrent()) return { detail: null, status: "error" };
         const etag = res.headers.get("ETag") || noteDetailEtag(loaded);
         detailEtagRef.current.set(id, etag);
         remember(detailCacheRef.current, id, loaded);
         persistBody(token, loaded, etag);
-        return { detail: loaded, status: "ok", shareState: share_state };
+        return detailResult(loaded, "ok");
       } catch {
         if (!stillCurrent()) return { detail: null, status: "error" };
         // Offline, a note read once still opens: the body the reader already saw is the body.
-        return cached ? { detail: cached, status: "ok" } : { detail: null, status: "error" };
+        return cached ? detailResult(cached, "ok") : { detail: null, status: "error" };
       } finally {
         // Only this request may clear its own slot: a newer request for the same note (issued
         // after `clear()`) must keep its in-flight entry.

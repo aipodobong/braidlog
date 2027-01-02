@@ -1,3 +1,4 @@
+import { indexedHeadings } from "../notes/incremental.js";
 import { prepareLifecycle } from "../notes/lifecycle.js";
 import { raceConflictResponse } from "../notes/commit.js";
 import { checkNoteWrite } from "../notes/guardrails.js";
@@ -8,7 +9,7 @@ import { readImportText, readTextWithLimit } from "../http/body.js";
 import { normalizeManifestTimestamp } from "../http/keys.js";
 import { tagsTooLong, parseMemoMeta } from "../notes/meta.js";
 import { carriesScope } from "../notes/guardrails.js";
-import { buildZip, extractFrontmatterTags, extractHeadingsL1, extractSummaryL0, extractTags, extractTitle, normalizeFolder, normalizeTags, sanitizeZipEntryName, sha256Hex, stripFrontmatter, ZipLimitError, ZIP_LIMITS } from "../../lib/note-utils.js";
+import { buildZip, extractFrontmatterTags, extractSummaryL0, extractTags, extractTitle, normalizeFolder, normalizeTags, sanitizeZipEntryName, sha256Hex, stripFrontmatter, ZipLimitError, ZIP_LIMITS } from "../../lib/note-utils.js";
 import type { StatementSpec } from "../../storage/adapter.js";
 import type { AppContext } from "../context.js";
 import type { ApiPrefix, App, MemoRow } from "../types.js";
@@ -465,7 +466,7 @@ export function registerImportRoute(app: App, prefix: ApiPrefix, ctx: AppContext
             item.clean,
             extractTitle(item.clean),
             extractSummaryL0(item.clean),
-            JSON.stringify(extractHeadingsL1(item.clean)),
+            JSON.stringify(indexedHeadings(item.clean)),
             JSON.stringify(item.tags),
             item.actor,
             item.status,

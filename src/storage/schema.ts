@@ -1,3 +1,4 @@
+import { fileReferenceDDL } from "./file-reference-schema.js";
 ﻿import type { DatabaseSync } from "node:sqlite";
 import type { StorageAdapter } from "./adapter.js";
 
@@ -240,6 +241,10 @@ export const COMMENT_COLUMNS: Array<{ table: string; column: string; ddl: string
  * work_at / work_note), and the last write ID (0020). All NULL on an existing row.
  */
 export const NOTE_COLUMNS: Array<{ table: string; column: string; ddl: string }> = [
+  // Explicit read projections also need 0007 on older libSQL databases.
+  { table: "memos", column: "insight_md", ddl: "ALTER TABLE memos ADD COLUMN insight_md TEXT" },
+  { table: "memos", column: "insight_version", ddl: "ALTER TABLE memos ADD COLUMN insight_version INTEGER" },
+  { table: "memos", column: "insight_updated_at", ddl: "ALTER TABLE memos ADD COLUMN insight_updated_at TEXT" },
   { table: "memos", column: "mutation_id", ddl: "ALTER TABLE memos ADD COLUMN mutation_id TEXT NULL" },
   { table: "memos", column: "superseded_by", ddl: "ALTER TABLE memos ADD COLUMN superseded_by TEXT NULL" },
   { table: "memos", column: "work_state", ddl: "ALTER TABLE memos ADD COLUMN work_state TEXT NULL" },
@@ -278,17 +283,6 @@ export function ensureCollabSchema(db: DatabaseSync): void {
     if (!memoColumns.includes("pinned")) {
       db.exec("ALTER TABLE memos ADD COLUMN pinned INTEGER NOT NULL DEFAULT 0");
     }
-    // 0007: the per-memo AI insight survives a reload and knows which version it describes.
-    if (!memoColumns.includes("insight_md")) {
-      db.exec("ALTER TABLE memos ADD COLUMN insight_md TEXT");
-    }
-    if (!memoColumns.includes("insight_version")) {
-      db.exec("ALTER TABLE memos ADD COLUMN insight_version INTEGER");
-    }
-    if (!memoColumns.includes("insight_updated_at")) {
-      db.exec("ALTER TABLE memos ADD COLUMN insight_updated_at TEXT");
-    }
-    // 0016–0017: the canonical pointer (`superseded_by`) and the work marker columns.
     for (const row of NOTE_COLUMNS) {
       if (!memoColumns.includes(row.column)) db.exec(row.ddl);
     }
@@ -373,6 +367,8 @@ export function ensureCollabSchema(db: DatabaseSync): void {
       if (!existing.includes(extra.column)) db.exec(extra.ddl);
     }
   }
+  // Install triggers only after legacy share and blog columns have been added.
+  db.exec(fileReferenceDDL.join(";\n") + ";");
 }
 
 /** Ensure the public blog tables exist (idempotent, safe to call every isolate). */
@@ -538,7 +534,7 @@ export const OPS_DDL: string[] = [
 
 /** Create the Phase 3/4 tables when they are missing. Idempotent, safe on every isolate. */
 export async function ensureOpsSchema(storage: StorageAdapter): Promise<void> {
-  for (const ddl of OPS_DDL) {
+  for (const ddl of [...OPS_DDL, ...fileReferenceDDL]) {
     try {
       await storage.execute(ddl);
     } catch {

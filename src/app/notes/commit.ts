@@ -1,3 +1,4 @@
+import { indexedHeadings } from "./incremental.js";
 // Shared write helpers: the optimistic-lock conflict answer, edit-reason parsing, mention sync
 // and the one commit path (`commitNoteContent`) every content write shares.
 //
@@ -12,7 +13,7 @@ import { mergeTags, tagsTooLong } from "./meta.js";
 import { type GuardFailure, isAgentActor, checkNoteWrite, knownMentionActors, syncMentions } from "./guardrails.js";
 import { runDerivedStep, scheduleWriteTail, type WriteTimer } from "./after-write.js";
 import { batchChanges } from "../errors.js";
-import { classifyActor, diffBlocks, extractHeadingsL1, extractSummaryL0, extractTitle, publicBlocks } from "../../lib/note-utils.js";
+import { classifyActor, diffBlocks, extractSummaryL0, extractTitle, publicBlocks } from "../../lib/note-utils.js";
 import type { AppContext } from "../context.js";
 import type { AuthIdentity, MemoRow } from "../types.js";
 
@@ -219,7 +220,7 @@ export async function commitNoteContent(input: CommitNoteInput): Promise<CommitN
           nextContent,
           nextTitle,
           extractSummaryL0(nextContent),
-          JSON.stringify(extractHeadingsL1(nextContent)),
+          JSON.stringify(indexedHeadings(nextContent)),
           JSON.stringify(nextTags),
           auth.agentId,
           now,

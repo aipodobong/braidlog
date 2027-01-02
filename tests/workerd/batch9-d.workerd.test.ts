@@ -13,6 +13,8 @@
  */
 import { applyD1Migrations, env, SELF } from "cloudflare:test";
 import { beforeAll, describe, expect, it } from "vitest";
+import { rebuildFileReferences } from "../../src/app/files/references.js";
+import { D1StorageAdapter } from "../../src/storage/d1-adapter.js";
 import { ensureBlogSchemaD1 } from "../../src/worker.js";
 
 // The bare database this suite uses to prove the runtime ensure path; the Worker's own `Env` does
@@ -51,6 +53,20 @@ describe("workerd · the Worker on a real D1", () => {
     // The row really is in the D1 database, read through the binding rather than through the app.
     const row = await env.DB.prepare("SELECT title FROM memos WHERE id = ?").bind(body.id).first<{ title: string }>();
     expect(row?.title).toBe("workerd 노트");
+  });
+
+  it("indexes exact attachment keys on D1 writes and rebuilds the same references", async () => {
+    const response = await SELF.fetch("https://braidlog.test/api/v1/ingest", {
+      method: "POST", headers: AUTH, body: "# D1\n\n![a](/api/v1/files/a.png) [b](/api/files/a.png.bak)",
+    });
+    expect(response.status).toBe(201);
+    const { id } = await response.json() as { id: string };
+    const db = new D1StorageAdapter(env.DB);
+    const keys = async () => db.query("SELECT file_key FROM file_references WHERE source_id=? ORDER BY file_key", [id]);
+    const expected = [{ file_key: "a.png" }, { file_key: "a.png.bak" }];
+    expect(await keys()).toEqual(expected);
+    await rebuildFileReferences(db);
+    expect(await keys()).toEqual(expected);
   });
 
   it("lints a draft without writing a row", async () => {

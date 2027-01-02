@@ -65,7 +65,7 @@ export function readJson(row: ReadRow, body: Body, max?: number, share?: Body, v
     ? { ...body }
     : {
         id: row.id, title: row.title, version: row.version, truncated: true,
-        max_bytes_exceeded: true, content_bytes: bytes(row.content), hint: fullHint,
+        max_bytes_exceeded: true, content_bytes: (row.content_bytes ?? bytes(row.content)), hint: fullHint,
         diff_fallback: body.diff_fallback, ...share,
       };
   delete header.headings;
@@ -105,7 +105,7 @@ export function outlineToon(row: ReadRow, max?: number, fallback?: Partial<Outli
   if (fallback?.diff_fallback) header += "|diff_fallback=snapshot_not_found";
   if (!fallback?.since_version) header += "|truncated=1|max_bytes_exceeded=1";
   const details = [
-    fallback?.since_version ? `|unchanged=${fallback.unchanged_count}` : `|content_bytes=${bytes(row.content)}`,
+    fallback?.since_version ? `|unchanged=${fallback.unchanged_count}` : `|content_bytes=${(row.content_bytes ?? bytes(row.content))}`,
     `|title=${cell(row.title)}`, `|hint=${cell(fallback?.hint ?? fullHint)}`,
   ];
   const render = (n: number) => header + details.join("")

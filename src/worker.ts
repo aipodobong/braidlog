@@ -1,3 +1,4 @@
+import { ensureFileReferences } from "./app/files/references.js";
 import { createBraidlogApp, withSecurityHeaders } from "./app.js";
 import { GENERATED_BUILD_SHA, GENERATED_DEPLOYED_AT } from "./generated-build-info.js";
 import { aiAnswerText, normalizeInsightText } from "./lib/insight-text.js";
@@ -477,6 +478,7 @@ function ensureNoteColumnsSafe(db: D1Database): Promise<void> {
  * this module-level promise instead (the blog columns are already ensured by `ensureBlogSchema`).
  */
 let opsSchemaReady: Promise<void> | null = null;
+let referencesReady: Promise<void> | undefined;
 function ensureOpsTablesSafe(db: D1Database): Promise<void> {
   if (!opsSchemaReady) {
     opsSchemaReady = ensureOpsSchema(new D1StorageAdapter(db)).catch((err) => {
@@ -623,6 +625,10 @@ export default {
     await ensureCursorIndex(env.DB);
     // Phase 3 (9-A): the app wraps this adapter in a write counter, which feeds the day's budget.
     const storage = new D1StorageAdapter(env.DB);
+    if (!referencesReady) {
+      referencesReady = ensureFileReferences(storage).catch(() => { referencesReady = undefined; });
+      ctx.waitUntil(referencesReady);
+    }
     const vector = env.VECTORIZE && env.AI ? new CloudflareVectorAdapter(env.VECTORIZE, env.AI, undefined, storage) : undefined;
     const bootstrapTokens: Record<string, { agentId: string; role: "read" | "write" | "admin" }> = {};
     if (env.BOOTSTRAP_TOKEN) {

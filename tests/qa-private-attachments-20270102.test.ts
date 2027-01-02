@@ -99,14 +99,14 @@ it("serves only live blog copies, including after the source changes", async () 
   expect((await get()).status).toBe(401);
 });
 
-it("uses the parent folder for comment-only embeds", async () => {
+it("requires unscoped access for comment-only embeds", async () => {
   const { storage, note, image, get, scoped, read } = await setup();
   const id = await note("Flowers", "work/sub");
   await storage.execute(`INSERT INTO comments (id,memo_id,content,created_at,updated_at)
     VALUES (?,?,?,datetime('now'),datetime('now'))`, [randomUUID(), id, image]);
   expect((await get()).status).toBe(401);
   checkPrivate(await get(bearer(read)));
-  checkPrivate(await get(await scoped("work")));
+  expect((await get(await scoped("work"))).status).toBe(403);
   expect((await get(await scoped("home"))).status).toBe(403);
 });
 

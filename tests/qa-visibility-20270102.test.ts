@@ -4,7 +4,7 @@ import { expect, it, onTestFinished } from "vitest";
 import { createBraidlogApp } from "../src/app.js";
 import type { SqlParam } from "../src/storage/adapter.js";
 import { NodeSqliteAdapter } from "../src/storage/sqlite-adapter.js";
-import { ensureBlogColumns } from "../src/storage/schema.js";
+import { ensureBlogColumns, ensureOpsSchema } from "../src/storage/schema.js";
 
 const initSql = readFileSync(new URL("../migrations/0001_init.sql", import.meta.url), "utf8");
 
@@ -114,8 +114,11 @@ it("upgrades legacy posts and still reports the blog when the share read fails",
   const { storage, create, list, publish, humanToken } = setup();
   const id = await create();
   await publish(id, await humanToken());
+  // The legacy schema predates the triggers that reference published_version.
+  for (const action of ["insert", "update", "delete"]) await storage.execute("DROP TRIGGER refs_post_" + action);
   await storage.execute("ALTER TABLE public_posts DROP COLUMN published_version");
   await ensureBlogColumns(storage);
+  await ensureOpsSchema(storage);
   await storage.execute("UPDATE public_posts SET published_version = NULL, last_synced_at = '2020-01-01T00:00:00Z'");
   await storage.execute("UPDATE memos SET updated_at = '2021-01-01T00:00:00Z' WHERE id = ?", [id]);
   storage.fail = "FROM public_shares";

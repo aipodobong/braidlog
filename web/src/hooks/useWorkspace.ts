@@ -2253,7 +2253,8 @@ export function useWorkspace() {
     void detailRequest.then(async ({ shareState }) => {
       const current = () => detailReqRef.current === reqId && shareReqRef.current === shareReqId;
       if (!current()) return;
-      if (shareState === "public" || shareState === "private" || shareState === "unknown") {
+      // A 304 validates the same share state. Only legacy responses need /share.
+      if (shareState !== undefined) {
         setDetailShareState(shareState);
         return;
       }

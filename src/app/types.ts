@@ -86,6 +86,7 @@ export interface AppDeps {
 }
 
 interface MemoRow {
+  content_bytes?: number;
   id: string;
   content: string;
   title: string;

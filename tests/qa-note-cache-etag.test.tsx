@@ -146,6 +146,37 @@ describe("useNoteCache — ETag revalidation (2026-12-21)", () => {
     expect(requests[1].ifNoneMatch).toBe(SERVER_ETAG);
   });
 
+  it("keeps only safe share metadata across remount, local expiry and a changed ETag", async () => {
+    const secret = crypto.randomUUID();
+    let visibility = "public";
+    const expires_at = new Date(Date.now() + 60000).toISOString();
+    const fetchSpy = vi.fn(async (_url: string, init: RequestInit) => {
+      if (new Headers(init.headers).get("If-None-Match") === serverEtag) return new Response(null, { status: 304 });
+      return new Response(JSON.stringify({
+        ...detail, shared: visibility === "public", share_state: visibility, expires_at,
+        token: secret, share_url: "/p/" + secret, path: secret, credentials: { secret },
+        visibility: { link: "live", blog: "none", token: secret },
+      }), { headers: { ETag: serverEtag } });
+    });
+    vi.stubGlobal("fetch", fetchSpy);
+    await mount();
+    expect((await cache!.readDetail(NOTE_ID)).shareState).toBe("public");
+    expect(JSON.stringify(localStorage).includes(secret)).toBe(false);
+    await unmount();
+    await mount();
+    expect(await cache!.readDetail(NOTE_ID)).toMatchObject({ status: "unchanged", shareState: "public" });
+    const clock = vi.spyOn(Date, "now").mockReturnValue(Date.parse(expires_at) + 1);
+    try {
+      expect(await cache!.readDetail(NOTE_ID)).toMatchObject({ status: "unchanged", shareState: "private" });
+    } finally {
+      clock.mockRestore();
+    }
+    serverEtag = '"changed"';
+    visibility = "private";
+    expect(await cache!.readDetail(NOTE_ID)).toMatchObject({ status: "ok", shareState: "private" });
+    expect(fetchSpy.mock.calls.filter(([url]) => url.endsWith("/share"))).toHaveLength(0);
+  });
+
   it("a body persisted before ETags were kept still revalidates with the server's -full-json shape", async () => {
     await mount();
     await unmount();

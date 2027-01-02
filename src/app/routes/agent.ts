@@ -1,3 +1,4 @@
+import { indexedHeadings } from "../notes/incremental.js";
 import { applyDedup } from "../notes/lifecycle.js";
 // Agent-facing surfaces: the guide, byte telemetry, insights and the MCP endpoint.
 import { AGENT_GUIDE, QUICK_GUIDE, MAX_COMMENT_BYTES, MAX_TAGS, MAX_TAG_LEN } from "../constants.js";
@@ -7,7 +8,7 @@ import { noteWebUrl } from "../http/note-url.js";
 import { etagMatches, respondJsonWithEtag, respondTextWithEtag, weakEtagOf } from "../http/respond.js";
 import { intParamClamped, isoSinceParam } from "../../lib/params.js";
 import { parseFieldsParam } from "../../lib/search.js";
-import { buildLocalInsight, diffBlocks, extractHeadingsL1, extractSummaryL0, extractTags, extractTitle, normalizeFolder, normalizeTags, publicBlocks, sha256Hex, stripFrontmatter } from "../../lib/note-utils.js";
+import { buildLocalInsight, diffBlocks, extractSummaryL0, extractTags, extractTitle, normalizeFolder, normalizeTags, publicBlocks, sha256Hex, stripFrontmatter } from "../../lib/note-utils.js";
 import { carriesScope, checkNoteScope, checkNoteWrite, checkTokenWrite, knownMentionActors, syncMentions, unknownMentionWarnings } from "../notes/guardrails.js";
 import { parseWorkInput, workFromRow } from "../../lib/note-work.js";
 import { readContextPack } from "../notes/context-pack.js";
@@ -22,7 +23,7 @@ import { toggleTodoInContent } from "../../lib/note-todos.js";
 import { resolveCommentParent, withReplyMention } from "../notes/comment-thread.js";
 import { ackAgentInbox, readAgentInbox } from "./inbox.js";
 import { parseReadOptionsFromMcp, readProperties } from "../notes/read-options.js";
-import { readNoteCore } from "../notes/read.js";
+import { readNoteCore, readColumns } from "../notes/read.js";
 import { resolveMemoId } from "./notes.js";
 import { executeNoteQuery } from "./query.js";
 import { readWorkspaceSummary } from "./summary.js";
@@ -947,14 +948,14 @@ export function registerMcpRoute(app: App, prefix: ApiPrefix, ctx: AppContext): 
             // A short id prefix (`a897fccc`, `a897fccc-487f`, `a897fccc487f`) resolves exactly as
             // `GET /pages/:id` resolves it.
             const resolved = await resolveMemoId(deps.storage, args.id.trim());
+            const parsed = parseReadOptionsFromMcp(args);
+            if (!parsed.ok) return rpcError(-32602, "Invalid params: " + parsed.code, parsed.code);
             // R5: archived notes are readable over REST (`GET /pages/:id`), so MCP reads them too;
             // only trash stays out of reach.
             const row = await deps.storage.first<MemoRow>(
-              "SELECT * FROM memos WHERE id = ? AND status IN ('normal', 'archived')", [resolved.id],
+              `SELECT ${readColumns(parsed.options)} FROM memos WHERE id = ? AND status IN ('normal', 'archived')`, [resolved.id],
             );
             if (!row) return rpcError(-32004, "Note not found");
-            const parsed = parseReadOptionsFromMcp(args);
-            if (!parsed.ok) return rpcError(-32602, "Invalid params: " + parsed.code, parsed.code);
             const result = await readNoteCore(ctx, row, { ...parsed.options, contentAlias: true });
             if (!result.ok) {
               const headings = result.extra.available_headings as { text: string }[] | undefined;
@@ -1019,7 +1020,7 @@ export function registerMcpRoute(app: App, prefix: ApiPrefix, ctx: AppContext): 
             try {
               await deps.storage.execute(
                 "INSERT INTO memos (id, content, title, summary_l0, headings_json, tags_json, version, last_actor, status, ingest_hash, created_at, updated_at, folder, pinned) VALUES (?, ?, ?, ?, ?, ?, 1, ?, 'normal', ?, ?, ?, ?, 0)",
-                [id, content, title, extractSummaryL0(content), JSON.stringify(extractHeadingsL1(content)), JSON.stringify(tags), auth.agentId, hash, now, now, folder],
+                [id, content, title, extractSummaryL0(content), JSON.stringify(indexedHeadings(content)), JSON.stringify(tags), auth.agentId, hash, now, now, folder],
               );
             } catch {
               const race = await deps.storage.first<MemoRow>("SELECT * FROM memos WHERE ingest_hash = ?", [hash]);

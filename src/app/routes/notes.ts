@@ -1,9 +1,9 @@
 import { prepareLifecycle } from "../notes/lifecycle.js";
 import { withReadTiming } from "../http/timing.js";
 import { noteShareState } from "../notes/status.js";
-import { outlineHeadings } from "../notes/incremental.js";
+import { indexedHeadings, outlineHeadings } from "../notes/incremental.js";
 import { parseReadOptionsFromQuery } from "../notes/read-options.js";
-import { readNoteCore } from "../notes/read.js";
+import { readNoteCore, readColumns } from "../notes/read.js";
 import { blogTransition } from "../../lib/blog-lifecycle.js";
 // One note: read, block patch, full replace, organise, delete and restore.
 import { MAX_INGEST_BYTES, FILE_REF_RE } from "../constants.js";
@@ -15,7 +15,7 @@ import { fileReferences } from "../files/access.js";
 import { sharePiiCount } from "../../lib/public-share.js";
 import { parseExplicitTags, parseMemoMeta } from "../notes/meta.js";
 import { canonicalIdPrefix } from "../../lib/note-id.js";
-import { extractHeadingsL1, extractSummaryL0, extractTitle, stripFrontmatter } from "../../lib/note-utils.js";
+import { extractSummaryL0, extractTitle, stripFrontmatter } from "../../lib/note-utils.js";
 import { BLOCK_OPS, applyBlockOps, type BlockOp } from "../../lib/note-edit.js";
 import { isAgentActor, carriesScope, checkNoteWrite, clearMentions, type GuardFailure } from "../notes/guardrails.js";
 import { createWriteTimer, logWriteTiming, nowMs } from "../notes/after-write.js";
@@ -122,12 +122,13 @@ export function registerNoteReadRoute(app: App, prefix: ApiPrefix, ctx: AppConte
       // A short id prefix (`a897fccc`) resolves to its one note before the read below.
       const resolved = await resolveMemoId(deps.storage, c.req.param("id"));
       const id = resolved.id;
+      const parsed = parseReadOptionsFromQuery(new URL(c.req.url).searchParams);
       // The token check and the row read do not depend on each other, and the staging D1 sits a
       // continent away from the edge: running the two together turns what used to be sequential
       // round trips into one. Nothing is returned unless the caller passes the check below.
       const [authErr, row] = await Promise.all([
         authenticate(c, false),
-        deps.storage.first<MemoRow>("SELECT * FROM memos WHERE id = ?", [id]),
+        deps.storage.first<MemoRow>(`SELECT ${parsed.ok ? readColumns(parsed.options) : "id, status"} FROM memos WHERE id = ?`, [id]),
       ]);
       if (authErr) return authErr;
 
@@ -136,7 +137,6 @@ export function registerNoteReadRoute(app: App, prefix: ApiPrefix, ctx: AppConte
       if (!row) return c.text(errText("page_not_found", 404).body, 404);
       if (row.status === "trashed") return c.text(errText("page_trashed", 404).body, 404);
 
-      const parsed = parseReadOptionsFromQuery(new URL(c.req.url).searchParams);
       if (!parsed.ok) return c.text("ERR|" + parsed.code, 400);
       const { view, format, sinceVersion, fallback, maxBytes, foldRequested, foldRaw, hasSection,
         sectionParam, depth, occurrence, hasFrom, fromParam, countParam, hasTodos, todoFilter,
@@ -161,7 +161,7 @@ export function registerNoteReadRoute(app: App, prefix: ApiPrefix, ctx: AppConte
       if (maxBytes !== undefined) representation += `-mb${maxBytes}`;
       // Link and publication changes do not bump the memo version.
       const hasState = sinceVersion === null && (regularMode === "status" || regularMode === "meta");
-      const state = hasState || withShare ? await noteShareState(deps.storage, row) : undefined;
+      const state = hasState || withShare ? await noteShareState(deps.storage, row, Date.now(), withShare && !hasState) : undefined;
       if (state) {
         representation += `-ws-${repToken(JSON.stringify(state))}`;
       }
@@ -700,7 +700,7 @@ export function registerNoteDeleteRoutes(app: App, prefix: ApiPrefix, ctx: AppCo
       const clean = stripFrontmatter(row.content);
       const nextTitle = extractTitle(clean);
       const nextL0 = extractSummaryL0(clean);
-      const nextHeadings = JSON.stringify(extractHeadingsL1(clean));
+      const nextHeadings = JSON.stringify(indexedHeadings(clean));
       const nextTags = computeTags(row.tags_json, row.content, clean);
 
       if (nextTitle === row.title && nextL0 === row.summary_l0 && nextHeadings === row.headings_json && JSON.stringify(nextTags) === row.tags_json) {
