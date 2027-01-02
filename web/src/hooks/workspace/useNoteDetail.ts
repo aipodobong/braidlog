@@ -387,6 +387,13 @@ export function useNoteDetail({ state, loadList, loadSummary, beginEdit, readSha
     }
     if (result.status === "ok" && result.detail) {
       const loaded = result.detail;
+      if (loaded.id && loaded.id !== id && openNoteIdRef.current === id) {
+        // A short id prefix in the address (`/memo/ada08f9e`) resolves to the full id on the
+        // server. Remember the resolved id so the guards that compare `openNoteIdRef.current`
+        // with `detail.id` (history rows, comments) compare like with like.
+        openNoteIdRef.current = loaded.id;
+        setSelectedId(loaded.id);
+      }
       setInsightMd(loaded.insight_md ?? "");
       setInsightVersion(loaded.insight_version ?? null);
       setInsightUpdatedAt(loaded.insight_updated_at ?? null);
