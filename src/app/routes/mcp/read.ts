@@ -1,3 +1,4 @@
+import { ACTIVE_NOTE } from "../../notes/validity.js";
 import { isoSinceParam } from "../../../lib/params.js";
 import { readContextPack } from "../../notes/context-pack.js";
 import { readAgentInbox } from "../inbox.js";
@@ -170,6 +171,7 @@ export async function callReadTool(call: ToolCall): Promise<Response | undefined
       max_tokens: args.max_tokens === undefined ? undefined : String(args.max_tokens),
       format: (format as { value: string | undefined }).value,
       snippet,
+      validity: args.validity,
       work: (workArg as { value: string | undefined }).value,
     });
     if (!outcome.ok) return rpcError(-32602, `Invalid params: ${outcome.error}`, outcome.error);
@@ -206,15 +208,15 @@ export async function callReadTool(call: ToolCall): Promise<Response | undefined
       {
         sql: `SELECT SUM(CASE WHEN status = 'normal' THEN 1 ELSE 0 END) AS notes,
                      SUM(CASE WHEN status = 'archived' THEN 1 ELSE 0 END) AS archived
-                FROM memos WHERE status IN ('normal', 'archived')`,
+                FROM memos m WHERE ${ACTIVE_NOTE} AND status IN ('normal', 'archived')`,
         params: [],
       },
     ]) as [Array<{ notes: number; archived: number | null }>];
     const tagRow = await deps.storage.first<{ tags: number }>(
-      "SELECT COUNT(DISTINCT json_each.value) AS tags FROM memos m, json_each(m.tags_json) WHERE m.status = 'normal'",
+      `SELECT COUNT(DISTINCT json_each.value) AS tags FROM memos m, json_each(m.tags_json) WHERE ${ACTIVE_NOTE} AND m.status = 'normal'`,
     );
     const actors = await deps.storage.query<{ last_actor: string }>(
-      "SELECT DISTINCT last_actor FROM memos WHERE status = 'normal' AND last_actor IS NOT NULL AND last_actor != ''",
+      `SELECT DISTINCT last_actor FROM memos m WHERE ${ACTIVE_NOTE} AND status = 'normal' AND last_actor IS NOT NULL AND last_actor != ''`,
     );
     const budget = writeBudget.snapshot();
     return c.json({

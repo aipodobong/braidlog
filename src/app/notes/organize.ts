@@ -1,3 +1,4 @@
+import { readValidity } from "./validity.js";
 import { snapshotMeta } from "../../lib/note-utils.js";
 import { isAgentActor } from "./guardrails.js";
 import { blogTransition } from "../../lib/blog-lifecycle.js";
@@ -23,6 +24,7 @@ export async function organizeNote(input: {
   row: MemoRow;
   meta: MemoMeta;
   explicitTags?: string[];
+  expiredAt?: string | null;
   supersededBy?: string | null;
   mutationId?: string;
   via: "rest" | "mcp";
@@ -49,23 +51,25 @@ export async function organizeNote(input: {
   }
   const tagsJson = JSON.stringify(tags);
   const nextSupersededBy = supersededBy === undefined ? row.superseded_by ?? null : supersededBy;
+  const supersededAt = nextSupersededBy ? row.superseded_at ?? (supersededBy ? now : null) : null;
+  const expiredAt = input.expiredAt === undefined ? row.expired_at ?? null : input.expiredAt;
   const nextVersion = row.version + 1;
   const mutationId = input.mutationId ?? crypto.randomUUID();
   const snapshotId = crypto.randomUUID();
   const res = await storage.batch([
     {
-      sql: `UPDATE memos SET folder = ?, pinned = ?, status = ?, tags_json = ?, superseded_by = ?,
+      sql: `UPDATE memos SET folder = ?, pinned = ?, status = ?, tags_json = ?, superseded_by = ?, superseded_at = ?, expired_at = ?,
             last_actor = ?, updated_at = ?, version = ?, mutation_id = ?
             WHERE id = ? AND version = ? AND status != 'trashed'${isAgentActor(auth) ? " AND locked = 0" : ""}`,
-      params: [folder, pinned, status, tagsJson, nextSupersededBy, auth.agentId, now, nextVersion, mutationId, id, row.version],
+      params: [folder, pinned, status, tagsJson, nextSupersededBy, supersededAt, expiredAt, auth.agentId, now, nextVersion, mutationId, id, row.version],
     },
     ...(status === "archived" ? await blogTransition(storage, id, "archived", nextVersion) : []),
     {
-      sql: `INSERT INTO memo_snapshots (id, memo_id, version, content, reason, actor, created_at, title, content_bytes, lines_added, lines_removed)
-            SELECT ?, ?, ?, ?, 'organize', ?, ?, ?, ?, ?, ?
+      sql: `INSERT INTO memo_snapshots (id, memo_id, version, content, reason, actor, created_at, title, content_bytes, lines_added, lines_removed, session_id)
+            SELECT ?, ?, ?, ?, 'organize', ?, ?, ?, ?, ?, ?, ?
             WHERE EXISTS (SELECT 1 FROM memos WHERE id = ? AND version = ? AND content = ? AND mutation_id = ? AND status != 'trashed')
               AND NOT EXISTS (SELECT 1 FROM memo_snapshots WHERE memo_id = ? AND version = ?)`,
-      params: [snapshotId, id, row.version, row.content, auth.agentId, now, ...snapshotMeta(row.content), id, nextVersion, row.content, mutationId, id, row.version],
+      params: [snapshotId, id, row.version, row.content, auth.agentId, now, ...snapshotMeta(row.content), auth.writeSessionId ?? mutationId, id, nextVersion, row.content, mutationId, id, row.version],
     },
   ]);
   if (batchChanges(res[0]) !== 1) {
@@ -93,7 +97,7 @@ export async function organizeNote(input: {
     folder: via === "rest" && meta.folder === undefined ? undefined : folder,
     ...flags,
     tags,
-    superseded_by: nextSupersededBy,
+    ...await readValidity(storage, { superseded_by: nextSupersededBy, superseded_at: supersededAt, expired_at: expiredAt }),
     mutation_id: mutationId,
     updated_at: now,
     url: noteWebUrl(id),

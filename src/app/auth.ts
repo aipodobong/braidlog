@@ -39,7 +39,9 @@ function readFolderScope(raw: string | null): string[] | null {
 
 export function createAuthHelpers(deps: AppDeps, hooks: { forgetHumanActorCache: () => void }) {
   const { forgetHumanActorCache } = hooks;
-function isDemoPublicRead(method: string, path: string): boolean {  if (method !== "GET" && method !== "HEAD") return false;
+function isDemoPublicRead(method: string, path: string): boolean {
+  if (method === "POST" && /^\/api(?:\/v1)?\/mcp$/.test(path)) return true;
+  if (method !== "GET" && method !== "HEAD") return false;
   return DEMO_PUBLIC_READ_PATHS.some((re) => re.test(path));
 }
 
@@ -122,13 +124,15 @@ const sharedLoginThrottle = createLoginThrottle();
     if (deps.readOnlyDemo && needWrite) {
       return new Response("ERR|demo_read_only", { status: 403 });
     }
+    const requested = c.req.header("x-session-id") ?? (c.req.path.endsWith("/mcp") ? c.req.header("mcp-session-id") : undefined);
+    const writeSessionId = requested && /^[A-Za-z0-9._:-]{1,64}$/.test(requested) ? requested : undefined;
     const rawAuth = c.req.header("authorization") ?? "";
     const token = rawAuth.startsWith("Bearer ") ? rawAuth.slice(7).trim() : "";
     if (!token) {
       // READ_ONLY_DEMO only: let anonymous visitors (and agents) read public data
       // with a synthetic read-only identity. Never in a normal deployment.
       if (deps.readOnlyDemo && !needWrite && isDemoPublicRead(c.req.method, c.req.path)) {
-        c.set("auth", { agentId: "demo-visitor", role: "read", expiresAt: null });
+        c.set("auth", { writeSessionId, agentId: "demo-visitor", role: "read", expiresAt: null });
         return null;
       }
       return new Response("ERR|unauthorized", { status: 401 });
@@ -143,7 +147,7 @@ const sharedLoginThrottle = createLoginThrottle();
       if (headerActor && headerActor !== entry.agentId) {
         return new Response("ERR|agent_id_mismatch", { status: 403 });
       }
-      c.set("auth", { agentId: entry.agentId, role: entry.role, expiresAt: null });
+      c.set("auth", { writeSessionId, agentId: entry.agentId, role: entry.role, expiresAt: null });
       return null;
     }
     const hash = await sha256Hex(token);
@@ -164,6 +168,7 @@ const sharedLoginThrottle = createLoginThrottle();
           return new Response("ERR|agent_id_mismatch", { status: 403 });
         }
         c.set("auth", {
+          writeSessionId,
           agentId: cached.agentId,
           role: cached.role,
           allowedFolders: cached.allowedFolders,
@@ -199,7 +204,7 @@ const sharedLoginThrottle = createLoginThrottle();
         if (headerActor && headerActor !== human.auth.agentId) {
           return new Response("ERR|agent_id_mismatch", { status: 403 });
         }
-        c.set("auth", human.auth);
+        c.set("auth", { ...human.auth, writeSessionId });
         // Whose voice this is comes from `human_users` (see `actorSet`), never from a mutable
         // set that a request can add to: an agent token with the same agent id must stay an agent.
         return null;
@@ -226,6 +231,7 @@ const sharedLoginThrottle = createLoginThrottle();
       return new Response("ERR|agent_id_mismatch", { status: 403 });
     }
     c.set("auth", {
+      writeSessionId,
       agentId: row.agent_id,
       role: row.role,
       allowedFolders,

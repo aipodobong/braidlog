@@ -1,3 +1,4 @@
+import { ACTIVE_NOTE } from "../notes/validity.js";
 // The workspace's own totals, in one round trip (`GET /{prefix}/summary`).
 //
 // The sidebar used to count what it had: the first 40 notes decided the tag and actor numbers
@@ -24,8 +25,8 @@ export async function readWorkspaceSummary(ctx: AppContext): Promise<Record<stri
       sql: `SELECT SUM(CASE WHEN status = 'normal' THEN 1 ELSE 0 END) AS notes,
                    SUM(CASE WHEN status = 'archived' THEN 1 ELSE 0 END) AS archived,
                    SUM(CASE WHEN status = 'normal' AND pinned = 1 THEN 1 ELSE 0 END) AS pinned
-              FROM memos
-             WHERE status IN ('normal', 'archived')`,
+              FROM memos m
+             WHERE ${ACTIVE_NOTE} AND status IN ('normal', 'archived')`,
       params: [],
     },
     {
@@ -33,15 +34,15 @@ export async function readWorkspaceSummary(ctx: AppContext): Promise<Record<stri
       // count here is the count pressing that tag lists.
       sql: `SELECT json_each.value AS tag, COUNT(*) AS count
               FROM memos m, json_each(m.tags_json)
-             WHERE m.status = 'normal'
+             WHERE ${ACTIVE_NOTE} AND m.status = 'normal'
              GROUP BY json_each.value
              ORDER BY COUNT(*) DESC, json_each.value ASC`,
       params: [],
     },
     {
       sql: `SELECT last_actor AS actor, COUNT(*) AS count
-              FROM memos
-             WHERE status = 'normal' AND last_actor IS NOT NULL AND last_actor != ''
+              FROM memos m
+             WHERE ${ACTIVE_NOTE} AND status = 'normal' AND last_actor IS NOT NULL AND last_actor != ''
              GROUP BY last_actor`,
       params: [],
     },

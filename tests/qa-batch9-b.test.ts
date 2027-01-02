@@ -707,21 +707,12 @@ describe("9-B · MCP collaboration tools", () => {
     const body = (await res.json()) as { result: { tools: Array<{ name: string; annotations: Record<string, boolean> }> } };
     const names = body.result.tools.map((tool) => tool.name).sort();
     expect(names).toEqual([
-      "ack_inbox",
-      "add_comment",
-      "append_note",
       "context_pack",
       "get_inbox",
       "get_summary",
-      "ingest_note",
       "list_comments",
-      "organize_note",
-      "patch_note",
       "query_notes",
       "read_note",
-      "set_work_status",
-      "toggle_todo",
-      "update_note",
     ]);
     for (const tool of body.result.tools) {
       expect(typeof tool.annotations.readOnlyHint).toBe("boolean");

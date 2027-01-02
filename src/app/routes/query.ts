@@ -1,3 +1,4 @@
+import { ACTIVE_NOTE, validityFields } from "../notes/validity.js";
 import type { StatementSpec } from "../../storage/adapter.js";
 import { withStorageRetry } from "../../storage/transient.js";
 import { LINK_SQL, linkVisibility, type LinkRow, noteVisibility, visibilityFilter, visibilityPosts } from "../notes/visibility.js";
@@ -38,6 +39,7 @@ export interface QueryInput {
   /** `snippet=1`: add `snippet`, `matched_block_id` and `match_count` to each search hit. */
   snippet?: string | number | boolean | null;
   /** `work=doing|done|any`: filter by the per-note agent work marker (0017). */
+  validity?: unknown;
   work?: string | null;
 }
 
@@ -160,7 +162,24 @@ export async function executeNoteQuery(ctx: AppContext, input: QueryInput): Prom
     filters.push(workFilter.sql);
     filterParams.push(...workFilter.params);
   }
-  const scopeWhere = filters.join(" AND ");
+  const validity = input.validity ?? "active";
+  if (validity !== "active" && validity !== "retired" && validity !== "all") {
+    return { ok: false, status: 400, error: "invalid_validity" };
+  }
+  const baseWhere = filters.join(" AND ");
+  const match = validity === "active" ? ACTIVE_NOTE : validity === "retired" ? `NOT ${ACTIVE_NOTE}` : "1";
+  const scopeWhere = `${baseWhere} AND ${match}`;
+  const counts = `COUNT(*) FILTER (WHERE ${match}) AS cnt, COUNT(*) AS unfiltered`;
+  let hidden = 0;
+  function count(rows: { cnt: number; unfiltered?: number }[]) {
+    const total = rows[0]?.cnt ?? 0;
+    if (validity === "active") hidden = Math.max(hidden, (rows[0]?.unfiltered ?? total) - total);
+    return total;
+  }
+  const exclusion = () => hidden ? {
+    retired_excluded: hidden,
+    hint: `${hidden} retired note(s) hidden (superseded/expired). pass validity=all to include.`,
+  } : {};
 
   // Sorting: a whitelist, never a column name from the query string.
   //
@@ -194,18 +213,20 @@ export async function executeNoteQuery(ctx: AppContext, input: QueryInput): Prom
 
   const cleanCell = (v: unknown) => String(v ?? "").replace(/[\r\n|]+/g, " ").trim();
   // Old image titles can end mid-URL at 120 characters. Read a bounded prefix only for likely photos.
-  const listColumns = `m.id, m.title, m.summary_l0, m.tags_json, m.version, m.last_actor, m.updated_at, m.folder, m.pinned, m.status, m.superseded_by, m.work_state, m.work_actor, m.work_until, m.work_at, m.work_note, LENGTH(m.content) AS content_chars,
+  const listColumns = `m.id, m.title, m.summary_l0, m.tags_json, m.version, m.last_actor, m.updated_at, m.folder, m.pinned, m.status, m.superseded_by, m.superseded_at, m.expired_at, m.work_state, m.work_actor, m.work_until, m.work_at, m.work_note, LENGTH(m.content) AS content_chars,
+    CASE WHEN m.superseded_by IS NOT NULL THEN (SELECT title FROM memos WHERE id = m.superseded_by) END AS canonical_title,
     CASE WHEN m.title LIKE '![%' OR m.title = '사진 메모' THEN substr(m.content, 1, 600) END AS cover_head`;
   // C3: every listed note carries whose voice it is (`human` or `agent`) so the web UI can
   // show a `🤖 muse` / `👤 owner` badge without re-implementing the naming rule.
   const humanActorsForRequest = await actorSet();
-  const mapListRow = ({ cover_head, ...row }: Record<string, unknown>): Record<string, unknown> => {
+  const mapListRow = ({ cover_head, canonical_title, ...row }: Record<string, unknown>): Record<string, unknown> => {
     const src = String(cover_head ?? row.title).match(/!\[[^\]]*\]\(([^)]*)\)/)?.[1];
     if (src?.startsWith("/") && !src.startsWith("//") && !/[\\\u0000-\u001f\u007f-\u009f]/.test(src)) {
       row.cover_image_url = src;
     }
     return {
       ...row,
+      ...validityFields(row, typeof canonical_title === "string" ? canonical_title : null, now),
       actor_kind: classifyActor(row.last_actor, humanActorsForRequest),
       // The work marker as one object (null on a note nobody claimed); the raw columns stay too.
       work: workFromRow(row as WorkColumns),
@@ -232,7 +253,7 @@ export async function executeNoteQuery(ctx: AppContext, input: QueryInput): Prom
     });
   };
   const toToon = (mode: string, total: number, echoOffset: number, rows: Array<Record<string, unknown>>) => {
-    const header = `OK|mode=${mode}|total=${total}|limit=${limit}|offset=${echoOffset}${wantsSnippet ? "|snippet=1" : ""}`;
+    const header = `OK|mode=${mode}|total=${total}|limit=${limit}|offset=${echoOffset}${wantsSnippet ? "|snippet=1" : ""}${hidden ? `|retired_excluded=${hidden}` : ""}`;
     return [
       header,
       ...rows.map(
@@ -261,10 +282,10 @@ export async function executeNoteQuery(ctx: AppContext, input: QueryInput): Prom
       ? [...filterParams, listKeyset!.pinned, listKeyset!.pinned, listKeyset!.updatedAt, listKeyset!.updatedAt, listKeyset!.id, limit + 1]
       : [...filterParams, limit + 1, echoOffset];
     const [cntRows, fetched] = (await readBatch([
-      { sql: `SELECT COUNT(*) AS cnt FROM memos m WHERE ${scopeWhere}`, params: filterParams },
+      { sql: `SELECT ${counts} FROM memos m WHERE ${baseWhere}`, params: filterParams },
       { sql: listSql, params: listParams },
     ])) as [Array<{ cnt: number }>, Array<Record<string, unknown>>];
-    const total = cntRows[0]?.cnt ?? 0;
+    const total = count(cntRows);
     const items = await withSharedFlags((fetched.length > limit ? fetched.slice(0, limit) : fetched).map(mapListRow));
     const shaped = shapeRows(items, input.fields, input.max_tokens);
     // B-03 (2026-12-29 token/speed audit): the cursor follows the rows actually returned. A
@@ -295,7 +316,7 @@ export async function executeNoteQuery(ctx: AppContext, input: QueryInput): Prom
         next_cursor,
         items: shaped.items,
         estimated_tokens: shaped.estimated_tokens,
-        ...limitClamped,
+        ...limitClamped, ...exclusion(),
         ...(shaped.truncated ? { truncated: true } : {}),
       },
     };
@@ -315,6 +336,25 @@ export async function executeNoteQuery(ctx: AppContext, input: QueryInput): Prom
     ? deps.vector!.search(q, Math.min(50, limit + 20)).catch(() => [])
     : Promise.resolve([]);
 
+  // Filter before fusion and slicing so a retired vector hit cannot consume a page slot.
+  let keyword = "0";
+  let keywordParams: string[] = [];
+  async function eligibleIds(ids: string[]) {
+    const rows = await deps.storage.query<{ id: string; eligible: number; keyword: number }>(
+      `SELECT m.id, ${match} AS eligible, (${keyword}) AS keyword FROM memos m
+        WHERE ${baseWhere} AND m.id IN (SELECT value FROM json_each(?))`,
+      [...keywordParams, ...filterParams, JSON.stringify(ids)],
+    );
+    const allowed = new Set(rows.filter(row => row.eligible).map(row => row.id));
+    // Count the union, including matches beyond the bounded keyword ranking.
+    for (const row of rows) {
+      if (row.keyword) continue;
+      if (row.eligible) total++;
+      else if (validity === "active") hidden++;
+    }
+    return ids.filter(id => allowed.has(id));
+  }
+
   // Step 1: FTS5 unicode61 / LIKE safe instr()
   let items: Array<Record<string, unknown>> = [];
   let total = 0;
@@ -327,7 +367,7 @@ export async function executeNoteQuery(ctx: AppContext, input: QueryInput): Prom
   if (idPrefix) {
     const [cntRows, idRows] = (await readBatch([
       {
-        sql: `SELECT COUNT(*) AS cnt FROM memos m WHERE ${scopeWhere} AND m.id >= ? AND m.id < ? AND m.id LIKE ? ESCAPE '\\'`,
+        sql: `SELECT ${counts} FROM memos m WHERE ${baseWhere} AND m.id >= ? AND m.id < ? AND m.id LIKE ? ESCAPE '\\'`,
         params: [...filterParams, idPrefix.lo, idPrefix.hi, idPrefix.pattern],
       },
       {
@@ -338,7 +378,7 @@ export async function executeNoteQuery(ctx: AppContext, input: QueryInput): Prom
         params: [...filterParams, idPrefix.lo, idPrefix.hi, idPrefix.pattern, limit, pageOffset],
       },
     ])) as [Array<{ cnt: number }>, Array<Record<string, unknown>>];
-    const idTotal = cntRows[0]?.cnt ?? 0;
+    const idTotal = count(cntRows);
     if (idTotal > 0) {
       items = idRows;
       total = idTotal;
@@ -359,7 +399,7 @@ export async function executeNoteQuery(ctx: AppContext, input: QueryInput): Prom
     const vectorHits = await vectorPromise;
     if (vectorHits.length === 0) return false;
     const vectorIds = [...vectorHits].sort((a, b) => b.score - a.score).map((hit) => hit.id);
-    const fused = reciprocalRankFusion([baseIds, vectorIds]);
+    const fused = reciprocalRankFusion([baseIds, await eligibleIds(vectorIds)]);
     const pageIds = fused.slice(pageOffset, pageOffset + limit);
     if (pageIds.length === 0) return false;
     const placeholders = pageIds.map(() => "?").join(",");
@@ -374,7 +414,6 @@ export async function executeNoteQuery(ctx: AppContext, input: QueryInput): Prom
       .filter((row): row is Record<string, unknown> => Boolean(row));
     if (ordered.length === 0) return false;
     items = ordered;
-    total = Math.max(total, fused.length);
     mode = "hybrid";
     return true;
   };
@@ -391,10 +430,10 @@ export async function executeNoteQuery(ctx: AppContext, input: QueryInput): Prom
       // and ignored limit/offset — the search list lost its titles (contract test 44).
       const ftsSpecs: Array<{ sql: string; params: Array<string | number | null> }> = [
         {
-          sql: `SELECT COUNT(*) AS cnt
+          sql: `SELECT ${counts}
                 FROM memos_fts f
                 JOIN memos m ON m.id = f.memo_id
-                WHERE memos_fts MATCH ? AND ${scopeWhere}`,
+                WHERE memos_fts MATCH ? AND ${baseWhere}`,
           params: [ftsExpr, ...filterParams],
         },
       ];
@@ -423,7 +462,11 @@ export async function executeNoteQuery(ctx: AppContext, input: QueryInput): Prom
       const countRows = ftsBatch[0] as Array<{ cnt: number }>;
       const rankRows = (wantsVector ? ftsBatch[1] : []) as Array<{ id: string }>;
       const pageRows = (wantsVector ? ftsBatch[2] : ftsBatch[1]) as Array<Record<string, unknown>>;
-      const ftsTotal = countRows[0]?.cnt ?? 0;
+      const ftsTotal = count(countRows);
+      if (ftsTotal || hidden) {
+        keyword = "m.id IN (SELECT memo_id FROM memos_fts WHERE memos_fts MATCH ?)";
+        keywordParams = [ftsExpr];
+      }
       // Keep mode=fts even when this page is past the last hit (offset > total):
       // a non-zero total must not fall through to the LIKE/vector fallbacks.
       if (ftsTotal > 0) {
@@ -442,7 +485,7 @@ export async function executeNoteQuery(ctx: AppContext, input: QueryInput): Prom
     const where = tokens.map(() => "(instr(lower(m.content), lower(?)) > 0 OR instr(lower(m.title), lower(?)) > 0)").join(" AND ");
     const params = tokens.flatMap((t) => [t, t]);
     const [cntRows, listRows] = (await readBatch([
-      { sql: `SELECT COUNT(*) AS cnt FROM memos m WHERE ${scopeWhere} AND ${where}`, params: [...filterParams, ...params] },
+      { sql: `SELECT ${counts} FROM memos m WHERE ${baseWhere} AND ${where}`, params: [...filterParams, ...params] },
       {
         sql: `SELECT ${listColumns}
               FROM memos m WHERE ${scopeWhere} AND ${where}
@@ -454,7 +497,12 @@ export async function executeNoteQuery(ctx: AppContext, input: QueryInput): Prom
       },
     ])) as [Array<{ cnt: number }>, Array<Record<string, unknown>>];
     items = listRows;
-    total = cntRows[0]?.cnt ?? 0;
+    const previousHidden = hidden;
+    total = count(cntRows);
+    if (total || hidden > previousHidden) {
+      keyword = where;
+      keywordParams = params;
+    }
     // No FTS5 on this host: the same fusion still applies to the scan's ranking.
     if (total > 0) await fuseWithVector(listRows.map((row) => String(row.id)));
   }
@@ -474,8 +522,8 @@ export async function executeNoteQuery(ctx: AppContext, input: QueryInput): Prom
     const ranked = [...matches]
       .sort((a, b) => b.score - a.score)
       .filter((m) => (seen.has(m.id) ? false : (seen.add(m.id), true)));
-    if (ranked.length > 0) {
-      const ids = ranked.map((m) => m.id);
+    const ids = ranked.length ? await eligibleIds(ranked.map(m => m.id)) : [];
+    if (ids.length > 0) {
       const ph = ids.map(() => "?").join(",");
       const rows = await deps.storage.query<Record<string, unknown>>(
         `SELECT ${listColumns}
@@ -505,7 +553,7 @@ export async function executeNoteQuery(ctx: AppContext, input: QueryInput): Prom
       const where = synonyms.map(() => "(instr(lower(m.content), lower(?)) > 0 OR instr(lower(m.title), lower(?)) > 0)").join(" OR ");
       const params = synonyms.flatMap((s) => [s, s]);
       const [countRows, rows] = (await readBatch([
-        { sql: `SELECT COUNT(*) AS cnt FROM memos m WHERE ${scopeWhere} AND (${where})`, params: [...filterParams, ...params] },
+        { sql: `SELECT ${counts} FROM memos m WHERE ${baseWhere} AND (${where})`, params: [...filterParams, ...params] },
         {
           sql: `SELECT ${listColumns}
                 FROM memos m WHERE ${scopeWhere} AND (${where})
@@ -513,7 +561,7 @@ export async function executeNoteQuery(ctx: AppContext, input: QueryInput): Prom
           params: [...filterParams, ...params, limit, pageOffset],
         },
       ])) as [Array<{ cnt: number }>, Array<Record<string, unknown>>];
-      total = countRows[0]?.cnt ?? 0;
+      total = count(countRows);
       if (total > 0) {
         items = rows;
         mode = "semantic";
@@ -564,7 +612,7 @@ export async function executeNoteQuery(ctx: AppContext, input: QueryInput): Prom
       ...(noiseQuery ? { semantic_skipped: "noise_query" } : {}),
       items: shaped.items,
       estimated_tokens: shaped.estimated_tokens,
-      ...limitClamped,
+      ...limitClamped, ...exclusion(),
       ...(shaped.truncated ? { truncated: true } : {}),
     },
   };
@@ -596,6 +644,7 @@ export function registerQueryRoute(app: App, prefix: ApiPrefix, ctx: AppContext)
         max_tokens: c.req.query("max_tokens"),
         format: c.req.query("format"),
         snippet: c.req.query("snippet"),
+        validity: c.req.query("validity"),
         work: c.req.query("work"),
       });
       if (!outcome.ok) return c.text(errText(outcome.error, outcome.status).body, outcome.status);

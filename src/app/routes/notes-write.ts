@@ -8,6 +8,7 @@ import { snapshotMeta, stripFrontmatter } from "../../lib/note-utils.js";
 import { BLOCK_OPS, applyBlockOps, type BlockOp } from "../../lib/note-edit.js";
 import { isAgentActor, checkNoteWrite } from "../notes/guardrails.js";
 import { createWriteTimer, logWriteTiming, nowMs } from "../notes/after-write.js";
+import { parseExpiry } from "../notes/validity.js";
 import { organizeNote } from "../notes/organize.js";
 import { validMutationId } from "../notes/write.js";
 import { commitNoteContent, parseEditReason, raceConflictResponse, versionConflictResponse } from "../notes/commit.js";
@@ -255,8 +256,8 @@ export function registerNoteWriteRoutes(app: App, prefix: ApiPrefix, ctx: AppCon
         {
           // The snapshot of the note as it was before the flag change, so `history` shows why the
           // version moved. Inserted only when this request's own guarded UPDATE landed.
-          sql: `INSERT INTO memo_snapshots (id, memo_id, version, content, reason, actor, created_at, title, content_bytes, lines_added, lines_removed)
-                SELECT ?, ?, ?, ?, 'organize', ?, ?, ?, ?, ?, ?
+          sql: `INSERT INTO memo_snapshots (id, memo_id, version, content, reason, actor, created_at, title, content_bytes, lines_added, lines_removed, session_id)
+                SELECT ?, ?, ?, ?, 'organize', ?, ?, ?, ?, ?, ?, ?
                 WHERE EXISTS (SELECT 1 FROM memos WHERE id = ? AND version = ? AND content = ? AND mutation_id = ? AND status != 'trashed')
                   AND NOT EXISTS (SELECT 1 FROM memo_snapshots WHERE memo_id = ? AND version = ?)`,
           params: [
@@ -266,7 +267,7 @@ export function registerNoteWriteRoutes(app: App, prefix: ApiPrefix, ctx: AppCon
             current.content,
             auth.agentId,
             now,
-            ...snapshotMeta(current.content),
+            ...snapshotMeta(current.content), auth.writeSessionId ?? mutationId,
             id,
             nextVersion,
             current.content,
@@ -311,12 +312,15 @@ export function registerNoteWriteRoutes(app: App, prefix: ApiPrefix, ctx: AppCon
         expected_version?: unknown;
         mutation_id?: unknown;
         superseded_by?: unknown;
+        expired_at?: unknown;
       };
       if (!validMutationId(body.mutation_id)) return c.text(errText("invalid_mutation_id", 400).body, 400);
       const meta = parseMemoMeta(body);
       if (!meta.ok) return c.text(errText(meta.code, 400).body, 400);
       const explicitTags = parseExplicitTags(body.tags);
       if (!explicitTags.ok) return c.text(errText(explicitTags.code, 400).body, 400);
+      const expiredAt = parseExpiry(body.expired_at);
+      if (expiredAt === false) return c.text("ERR|invalid_expired_at", 400);
       // `superseded_by` (vooy QA #9): the canonical note that replaces this snapshot. Accepts a
       // full id or a unique short id; `null`/"" clears the pointer. It is organise metadata, so
       // it bumps `version` and `updated_at` like a folder or tag change.
@@ -351,16 +355,16 @@ export function registerNoteWriteRoutes(app: App, prefix: ApiPrefix, ctx: AppCon
         meta.pinned === undefined &&
         meta.status === undefined &&
         explicitTags.tags === undefined &&
-        body.superseded_by === undefined
+        body.superseded_by === undefined && expiredAt === undefined
       ) {
         if (hintsWanted(c)) {
           return errWithHint(
             c,
             "invalid_patch_payload",
             400,
-            "PATCH /pages/:id organises a note: send at least one of folder, pinned, status, tags, superseded_by (plus optional expected_version and mutation_id).",
+            "PATCH /pages/:id organises a note: send at least one of folder, pinned, status, tags, superseded_by, expired_at (plus optional expected_version and mutation_id).",
             {
-              allowed_fields: ["folder", "pinned", "status", "tags", "superseded_by", "expected_version", "mutation_id"],
+              allowed_fields: ["folder", "pinned", "status", "tags", "superseded_by", "expired_at", "expected_version", "mutation_id"],
               received_fields: receivedFields(body),
             },
           );
@@ -377,7 +381,7 @@ export function registerNoteWriteRoutes(app: App, prefix: ApiPrefix, ctx: AppCon
       }
       const result = await organizeNote({
         c, ctx, auth: c.get("auth"), row, meta, explicitTags: explicitTags.tags,
-        supersededBy, mutationId: body.mutation_id, via: "rest",
+        supersededBy, expiredAt, mutationId: body.mutation_id, via: "rest",
       });
       if (result.ok) return c.json(result);
       if (result.code === "conflict") return raceConflictResponse(c, deps, actorSet, id, row.version);

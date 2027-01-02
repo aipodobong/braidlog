@@ -2,6 +2,7 @@ import { withReadTiming } from "../http/timing.js";
 import { parseReadOptionsFromQuery } from "../notes/read-options.js";
 import { readNoteCore, readColumns, readShareState } from "../notes/read.js";
 import { errText, errWithHint, hintsWanted } from "../errors.js";
+import { validityState } from "../notes/validity.js";
 import { etagMatches, weakEtagOf } from "../http/respond.js";
 import type { AppContext } from "../context.js";
 import type { ApiPrefix, App, MemoRow } from "../types.js";
@@ -20,7 +21,7 @@ export function registerNoteReadRoute(app: App, prefix: ApiPrefix, ctx: AppConte
       ? `-W${weakEtagOf(`${row.work_state}|${row.work_actor ?? ""}|${row.work_until ?? ""}|${row.work_at ?? ""}|${row.work_note ?? ""}`).replace(/^W\/"/, "").replace(/"$/, "")}`
       : "";
   const pageEtag = (row: MemoRow, representation: string, format: string) =>
-    `"v${row.version}-${row.updated_at}-${row.insight_updated_at ?? ""}${row.locked ? `-L${row.locked_at ?? ""}` : ""}${workTag(row)}-${representation}-${format}"`;
+    `"v${row.version}-${row.updated_at}-${row.insight_updated_at ?? ""}${row.locked ? `-L${row.locked_at ?? ""}` : ""}${workTag(row)}${validityState(row) === "expired" ? "-expired" : ""}-${representation}-${format}"`;
 
   // HEAD /pages/:id — metadata only: ETag + X-Current-Version, no body (item #9).
   app.get(`${prefix}/pages/:id`, async (c, next) => {
@@ -28,7 +29,7 @@ export function registerNoteReadRoute(app: App, prefix: ApiPrefix, ctx: AppConte
     const resolved = await resolveMemoId(deps.storage, c.req.param("id") ?? "");
     const [authErr, row] = await Promise.all([
       authenticate(c, false),
-      deps.storage.first<MemoRow>("SELECT id, version, updated_at, status, insight_updated_at, locked, locked_at, work_state, work_actor, work_until, work_at, work_note FROM memos WHERE id = ?", [resolved.id]),
+      deps.storage.first<MemoRow>("SELECT id, version, updated_at, status, expired_at, superseded_by, insight_updated_at, locked, locked_at, work_state, work_actor, work_until, work_at, work_note FROM memos WHERE id = ?", [resolved.id]),
     ]);
     if (authErr) return authErr;
     if (!row) return c.body(null, 404);

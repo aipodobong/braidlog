@@ -111,6 +111,8 @@ interface MemoRow {
   locked_by?: string | null;
   locked_at?: string | null;
   // Canonical pointer (migration 0016): the id of the note that supersedes this one, or NULL.
+  expired_at?: string | null;
+  superseded_at?: string | null;
   superseded_by?: string | null;
   // Per-note agent work marker (migration 0017): doing/done claim — state, actor, expiry, when, note.
   work_state?: string | null;
@@ -130,6 +132,7 @@ interface MemoRow {
 }
 
 interface AuthIdentity {
+  writeSessionId?: string;
   agentId: string;
   role: "read" | "write" | "admin";
   /** Set when the caller signed in as a person; absent for an agent token. */

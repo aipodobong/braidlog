@@ -287,7 +287,7 @@ describe("vooy QA #5 — superseded_by canonical pointer", () => {
     expect(summary.superseded_by).toBe(canon.id);
     expect(summary.superseded_by_title).toBe("Canonical Note");
 
-    const list = (await asJson(await app.request("/api/v1/query?q=Old%20Snapshot", { headers: read }))) as { items: Array<Record<string, unknown>> };
+    const list = (await asJson(await app.request("/api/v1/query?validity=all&q=Old%20Snapshot", { headers: read }))) as { items: Array<Record<string, unknown>> };
     expect(list.items.find((it) => it.id === oldNote.id)!.superseded_by).toBe(canon.id);
 
     // Self-reference and an unknown target are refused; null clears.

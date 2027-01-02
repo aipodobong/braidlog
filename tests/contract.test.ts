@@ -1463,7 +1463,7 @@ describe("READ_ONLY_DEMO public read access (5 checks)", () => {
     }
   });
 
-  it("42. READ_ONLY_DEMO: admin/telemetry and MCP still require a Bearer token", async () => {
+  it("42. READ_ONLY_DEMO: telemetry stays private and MCP advertises only reads", async () => {
     const { app: writer, storage } = setupTestApp();
     await seedNote(writer, "# Admin Surface\n\nTelemetry stays private.");
     const demo = setupTestApp({ storage, readOnlyDemo: true }).app;
@@ -1474,13 +1474,16 @@ describe("READ_ONLY_DEMO public read access (5 checks)", () => {
     expect(stats.status).toBe(403);
     expect(await stats.text()).toBe("ERR|forbidden");
 
-    // MCP is a POST endpoint whose tools can ingest: keep it token-only.
+    // Anonymous demo discovery exposes only the read-only view.
     const mcp = await demo.request("/api/v1/mcp", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/list" }),
     });
-    expect(mcp.status).toBe(401);
+    expect(mcp.status).toBe(200);
+    const { result } = await mcp.json() as { result: { tools: { annotations: { readOnlyHint: boolean } }[] } };
+    expect(result.tools).toHaveLength(6);
+    expect(result.tools.every(tool => tool.annotations.readOnlyHint)).toBe(true);
 
     // Token management exists now, but a read-only demo never issues or lists tokens.
     const tokens = await demo.request("/api/v1/tokens");

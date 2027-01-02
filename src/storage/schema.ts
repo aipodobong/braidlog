@@ -226,6 +226,7 @@ export const GUARDRAIL_COLUMNS: Array<{ table: string; column: string; ddl: stri
   { table: "memo_snapshots", column: "content_bytes", ddl: "ALTER TABLE memo_snapshots ADD COLUMN content_bytes INTEGER NULL" },
   { table: "memo_snapshots", column: "lines_added", ddl: "ALTER TABLE memo_snapshots ADD COLUMN lines_added INTEGER NULL" },
   { table: "memo_snapshots", column: "lines_removed", ddl: "ALTER TABLE memo_snapshots ADD COLUMN lines_removed INTEGER NULL" },
+  { table: "memo_snapshots", column: "session_id", ddl: "ALTER TABLE memo_snapshots ADD COLUMN session_id TEXT NULL" },
   { table: "memo_snapshots", column: "edit_reason", ddl: "ALTER TABLE memo_snapshots ADD COLUMN edit_reason TEXT NULL" },
   { table: "agent_tokens", column: "allowed_folders", ddl: "ALTER TABLE agent_tokens ADD COLUMN allowed_folders TEXT NULL" },
   { table: "agent_tokens", column: "comment_only", ddl: "ALTER TABLE agent_tokens ADD COLUMN comment_only INTEGER NOT NULL DEFAULT 0" },
@@ -250,6 +251,8 @@ export const NOTE_COLUMNS: Array<{ table: string; column: string; ddl: string }>
   { table: "memos", column: "insight_version", ddl: "ALTER TABLE memos ADD COLUMN insight_version INTEGER" },
   { table: "memos", column: "insight_updated_at", ddl: "ALTER TABLE memos ADD COLUMN insight_updated_at TEXT" },
   { table: "memos", column: "mutation_id", ddl: "ALTER TABLE memos ADD COLUMN mutation_id TEXT NULL" },
+  { table: "memos", column: "expired_at", ddl: "ALTER TABLE memos ADD COLUMN expired_at TEXT NULL" },
+  { table: "memos", column: "superseded_at", ddl: "ALTER TABLE memos ADD COLUMN superseded_at TEXT NULL" },
   { table: "memos", column: "superseded_by", ddl: "ALTER TABLE memos ADD COLUMN superseded_by TEXT NULL" },
   { table: "memos", column: "work_state", ddl: "ALTER TABLE memos ADD COLUMN work_state TEXT NULL" },
   { table: "memos", column: "work_actor", ddl: "ALTER TABLE memos ADD COLUMN work_actor TEXT NULL" },
@@ -517,6 +520,7 @@ export const OPS_DDL: string[] = [
     resolved_at TEXT,
     UNIQUE (memo_id, version, step)
   )`,
+  "CREATE INDEX IF NOT EXISTS idx_snapshots_session ON memo_snapshots(session_id, memo_id, version)",
   "CREATE UNIQUE INDEX IF NOT EXISTS idx_snapshot_memo_version ON memo_snapshots(memo_id, version)",
   `CREATE TABLE IF NOT EXISTS agent_api_stats_rollup (
      agent_id TEXT NOT NULL, endpoint TEXT NOT NULL, method TEXT NOT NULL, status INTEGER NOT NULL,

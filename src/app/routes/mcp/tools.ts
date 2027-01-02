@@ -33,7 +33,7 @@ const MCP_TOOLS = [
   {
     name: "query_notes",
     description:
-      "Search/list notes exactly like REST GET /api/v1/query (FTS5 ranking, semantic fallback, cursor paging, limit_clamped) with L0 summaries.{q} is required; optional limit, offset, cursor, status, folder, actor, tag, pinned, sort_by, order, fields, max_tokens, format=json|toon",
+      "Search/list notes exactly like REST GET /api/v1/query (FTS5 ranking, semantic fallback, cursor paging, limit_clamped) with L0 summaries.{q} is required; optional limit, offset, cursor, status, validity, folder, actor, tag, pinned, sort_by, order, fields, max_tokens, format=json|toon",
     inputSchema: {
       type: "object",
       properties: {
@@ -54,6 +54,7 @@ const MCP_TOOLS = [
         max_tokens: { type: "integer", minimum: 1, maximum: 200000 },
         format: { type: "string", enum: ["json", "toon"] },
         snippet: { type: "boolean", description: "add snippet, matched_block_id and match_count to each hit" },
+        validity: { type: "string", enum: ["active", "retired", "all"], default: "active" },
         work: { type: "string", enum: ["doing", "done", "any"], description: "filter by the per-note agent work marker (doing excludes expired claims)" },
       },
       required: ["q"],
@@ -205,7 +206,7 @@ const MCP_TOOLS = [
   },
   {
     name: "organize_note",
-    description: "Organise a note without touching its body: folder, pinned, status (normal|archived), tags, superseded_by. Optional expected_version defaults to the version read by the server. Optional mutation_id identifies the write. Bumps version",
+    description: "Organise a note without touching its body: folder, pinned, status (normal|archived), tags, superseded_by, expired_at. Optional expected_version defaults to the version read by the server. Optional mutation_id identifies the write. Bumps version",
     inputSchema: {
       type: "object",
       properties: {
@@ -214,6 +215,7 @@ const MCP_TOOLS = [
         pinned: { type: "boolean" },
         status: { type: "string", enum: ["normal", "archived"] },
         tags: { type: "array", items: { type: "string" } },
+        expired_at: { type: ["string", "null"], format: "date-time" },
         superseded_by: { type: ["string", "null"] },
         expected_version: { type: "integer", minimum: 1 },
         mutation_id: { type: "string", minLength: 1, maxLength: 128 },
@@ -272,20 +274,23 @@ const MCP_TOOLS = [
   },
 ] as const;
 
-/** The MCP protocol revisions this stateless endpoint speaks (newest first). */
-/** `tools/list` cache hint: the tool list is workspace-wide and changes only with a deploy. */
-const MCP_TOOLS_TTL_MS = 3_600_000;
-// The tools list is static for a deploy: serialise it once at module load so tools/list (and its
-// ETag) does not re-stringify ~10 KB of schema on every call (T-08, 2026-12-29 token/speed audit).
-export const MCP_TOOLS_RESULT_JSON = JSON.stringify({ tools: MCP_TOOLS, ttlMs: MCP_TOOLS_TTL_MS, cacheScope: "workspace" });
-export const MCP_TOOLS_RESULT_ETAG = weakEtagOf(MCP_TOOLS_RESULT_JSON);
+function toolView(readOnly: boolean) {
+  const tools = readOnly ? MCP_TOOLS.filter(tool => tool.annotations.readOnlyHint) : MCP_TOOLS;
+  const json = JSON.stringify({ tools, ttlMs: 3_600_000, cacheScope: "workspace" });
+  const instructions = [
+    "Start with GET /api/v1/agent/guide?view=quick. Braidlog MCP is stateless: call tools/list or tools/call directly, no initialize needed.",
+    `Tools: ${tools.map(tool => tool.name).join(", ")}.`,
+    "query_notes defaults to validity=active. Use retired or all to include superseded/expired notes. read_note can still read retired notes and returns validity_hint.",
+    readOnly ? "읽기 전용 토큰: 쓰기 도구는 제공되지 않음. Start with get_inbox." :
+      "Start each turn with get_inbox and acknowledge handled items with ack_inbox. Find 📚 LLM 위키 인덱스 via agent/guide first, then read only the needed sections.",
+    "read_note accepts view=summary|outline|full|meta|status, section, todos=open|done|all, max_bytes and format=toon. since_version takes precedence (fallback=full|outline).",
+    readOnly ? "" :
+      "Prefer append_note / patch_note / toggle_todo over update_note: one call, no full-body rewrite. update_note requires expected_version; a stale write answers -32009 with current_version.",
+    "Live events: GET /api/v1/events/stream (SSE, text/event-stream, `Last-Event-ID` replays).",
+    "Cheap catch-up: GET /api/v1/sync?cursor=<cursor> (weak ETag, 304) or GET /api/v1/changes?since=<iso>&since_id=<id>.",
+  ].filter(Boolean).join(" ");
+  return { json, etag: weakEtagOf(json), instructions };
+}
 
-export const MCP_INSTRUCTIONS = [
-  "Start with GET /api/v1/agent/guide?view=quick. Braidlog MCP is stateless: call tools/list or tools/call directly, no initialize needed.",
-  `Tools: ${MCP_TOOLS.map(tool => tool.name).join(", ")}.`,
-  "Start each turn with get_inbox and acknowledge handled items with ack_inbox. Find 📚 LLM 위키 인덱스 via agent/guide first, then read only the needed sections.",
-  "read_note accepts view=summary|outline|full|meta|status, section, todos=open|done|all, max_bytes and format=toon. since_version takes precedence (fallback=full|outline).",
-  "Prefer append_note / patch_note / toggle_todo over update_note: one call, no full-body rewrite. update_note requires expected_version; a stale write answers -32009 with current_version.",
-  "Live events: GET /api/v1/events/stream (SSE, text/event-stream, `Last-Event-ID` replays).",
-  "Cheap catch-up: GET /api/v1/sync?cursor=<cursor> (weak ETag, 304) or GET /api/v1/changes?since=<iso>&since_id=<id>.",
-].join(" ");
+export const MCP_READ = toolView(true);
+export const MCP_WRITE = toolView(false);

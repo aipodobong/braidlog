@@ -29,6 +29,7 @@ export async function callCollabTool(call: ToolCall): Promise<Response | undefin
   if (name === "add_comment") {
     const auth = c.get("auth");
     if (deps.readOnlyDemo) return rpcError(-32003, "Read-only demo: writes are disabled", "demo_read_only");
+    if (auth.role === "read") return rpcError(-32003, "Read-only token cannot comment", "forbidden_read_only_token");
     if (typeof args.id !== "string" || !args.id.trim()) {
       return rpcError(-32602, "Invalid params: id must be a non-empty string", "invalid_id");
     }

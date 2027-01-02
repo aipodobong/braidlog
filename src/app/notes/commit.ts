@@ -155,7 +155,7 @@ export interface CommitNoteInput {
   nextContent: string;
   /** The version the caller held (for the race answer). Usually `row.version`. */
   expectedVersion: number;
-  reason: "edit" | "patch" | "append" | "prepend" | "organize";
+  reason: "edit" | "patch" | "append" | "prepend" | "organize" | "undo";
   route: string;
   via: string;
   editReason: string | null;
@@ -215,7 +215,7 @@ export async function commitNoteContent(input: CommitNoteInput): Promise<CommitN
     deps.storage.batch([
       {
         sql: `UPDATE memos SET content = ?, title = ?, summary_l0 = ?, headings_json = ?, tags_json = ?, version = version + 1, last_actor = ?, updated_at = ?, ingest_hash = CASE WHEN EXISTS (SELECT 1 FROM memos WHERE ingest_hash = ? AND id != ?) THEN NULL ELSE ? END, folder = ?, pinned = ?, status = ?, mutation_id = ?
-              WHERE id = ? AND version = ? AND status != 'trashed'${isAgentActor(auth) ? " AND locked = 0" : ""}`,
+              WHERE id = ? AND version = ? AND status != 'trashed'${isAgentActor(auth) || reason === "undo" ? " AND locked = 0" : ""}`,
         params: [
           nextContent,
           nextTitle,
@@ -236,8 +236,8 @@ export async function commitNoteContent(input: CommitNoteInput): Promise<CommitN
         ],
       },
       {
-        sql: `INSERT INTO memo_snapshots (id, memo_id, version, content, reason, actor, created_at, edit_reason, title, content_bytes, lines_added, lines_removed)
-              SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
+        sql: `INSERT INTO memo_snapshots (id, memo_id, version, content, reason, actor, created_at, edit_reason, title, content_bytes, lines_added, lines_removed, session_id)
+              SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
               WHERE EXISTS (SELECT 1 FROM memos WHERE id = ? AND version = ? AND content = ? AND mutation_id = ? AND status != 'trashed')
                 AND NOT EXISTS (SELECT 1 FROM memo_snapshots WHERE memo_id = ? AND version = ?)`,
         params: [
@@ -249,7 +249,7 @@ export async function commitNoteContent(input: CommitNoteInput): Promise<CommitN
           auth.agentId,
           now,
           editReason,
-          ...snapshotMeta(row.content, nextContent),
+          ...snapshotMeta(row.content, nextContent), auth.writeSessionId ?? mutationId,
           id,
           nextVersion,
           nextContent,

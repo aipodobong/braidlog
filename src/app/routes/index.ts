@@ -23,6 +23,7 @@ import { registerNoteDeleteRoutes, registerNoteLockRoutes } from "./notes-lifecy
 import { registerNoteEditRoutes } from "./note-edits.js";
 import { registerNoteWorkRoutes } from "./note-work.js";
 import { registerContextPackRoute } from "./context-pack.js";
+import { registerSessionRoutes } from "./sessions.js";
 import { registerBatchRoute } from "./batch.js";
 import { registerPublicBlogRoutes } from "./public-blog.js";
 import { registerPushRoutes } from "./push.js";
@@ -57,6 +58,7 @@ registerContextPackRoute(app, prefix, ctx);
 registerNoteLockRoutes(app, prefix, ctx);
 registerNoteDeleteRoutes(app, prefix, ctx);
 registerBatchRoute(app, prefix, ctx);
+registerSessionRoutes(app, prefix, ctx);
 registerGraphRoutes(app, prefix, ctx);
 registerEventStreamRoutes(app, prefix, ctx);
 registerGraphNodeRoute(app, prefix, ctx);

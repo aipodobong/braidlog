@@ -16,7 +16,7 @@ import type { AgentTotal } from "../../lib/agent-stats.js";
 import type { AppContext } from "../context.js";
 import type { ApiPrefix, App, MemoRow } from "../types.js";
 
-import { MCP_INSTRUCTIONS, MCP_TOOLS_RESULT_ETAG, MCP_TOOLS_RESULT_JSON } from "./mcp/tools.js";
+import { MCP_READ, MCP_WRITE } from "./mcp/tools.js";
 import { callReadTool } from "./mcp/read.js";
 import { callWriteTool } from "./mcp/write.js";
 import { callCollabTool } from "./mcp/collab.js";
@@ -309,8 +309,9 @@ export function registerMcpRoute(app: App, prefix: ApiPrefix, ctx: AppContext): 
     app.post(`${prefix}/mcp`, async (c) => {
       const authErr = await authenticate(c, false);
       if (authErr) return authErr;
+      const view = c.get("auth").role === "read" ? MCP_READ : MCP_WRITE;
       // The answer depends on the stateless routing headers, so any cache key must include them.
-      c.header("Vary", "Mcp-Method, Mcp-Name");
+      c.header("Vary", "Mcp-Method, Mcp-Name, Authorization");
       const headerMethod = (c.req.header("mcp-method") ?? "").trim();
       const headerName = (c.req.header("mcp-name") ?? "").trim();
       // Audit #1: the same capped reader ingest/import use. A declared Content-Length was the
@@ -417,22 +418,24 @@ export function registerMcpRoute(app: App, prefix: ApiPrefix, ctx: AppContext): 
               // Stateless (2026-07-28): no session is required — tools/list and tools/call answer
               // directly, and `Mcp-Method` / `Mcp-Name` headers are accepted as an alternative to
               // naming the method and tool in the JSON body.
-              instructions: MCP_INSTRUCTIONS,
+              instructions: view.instructions,
             },
           });
         }
         if (method === "tools/list") {
-          // Cache at the HTTP layer too: the result is workspace-wide and changes only with a
+          // Cache at the HTTP layer too: each role view changes only with a
           // deploy, so the ETag is computed over the result (not the request id).
-          const etag = MCP_TOOLS_RESULT_ETAG;
-          const headers = { ETag: etag, "Cache-Control": "private, max-age=3600", Vary: "Mcp-Method, Mcp-Name" };
+          const { etag } = view;
+          const headers = { ETag: etag, "Cache-Control": "private, max-age=3600", Vary: "Mcp-Method, Mcp-Name, Authorization" };
           if (etagMatches(c.req.header("if-none-match"), etag)) return c.body(null, 304, headers);
-          return c.body(`${'{"jsonrpc":"2.0","id":'}${JSON.stringify(rpcId)},"result":${MCP_TOOLS_RESULT_JSON}}`, 200, {
+          return c.body(`${'{"jsonrpc":"2.0","id":'}${JSON.stringify(rpcId)},"result":${view.json}}`, 200, {
             ...headers,
             "Content-Type": "application/json; charset=utf-8",
           });
         }
         if (method === "tools/call") {
+          // Anonymous demo discovery must not open previously private MCP data (inbox, budget).
+          if (ctx.deps.readOnlyDemo && c.get("auth").agentId === "demo-visitor") return c.text("ERR|unauthorized", 401);
           // #10: arguments are validated by type, not by `String(...)` coercion. An object sent as
           // `content` used to become "[object Object]" and create a nonsense note.
           if ((rpc.params === undefined || rpc.params === null) && headerName) {

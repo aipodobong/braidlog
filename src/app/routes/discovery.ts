@@ -1,3 +1,4 @@
+import { SESSION_GUIDE, VALIDITY_GUIDE } from "../constants.js";
 import { readProperties } from "../notes/read-options.js";
 // Discovery files that need no credential: `llms.txt` and the OpenAPI document.
 import { respondTextWithEtag } from "../http/respond.js";
@@ -24,7 +25,7 @@ export function registerDiscoveryRoutes(app: App): void {
       "- Cheap search: GET /api/v1/query?q=<keyword>&limit=5 (L0 summaries) · add `&snippet=1` for `snippet` (≈40 chars before / 60 after the first match), `matched_block_id` and `match_count` (also a 4th column in `format=toon`)",
       "- Compact wire format: GET /api/v1/query?q=<keyword>&format=toon (also works for list mode without q)",
       "- Layered read: GET /api/v1/pages/<id>?view=summary|outline|full|meta|status (ETag per representation/304, so a summary ETag never 304s a full read; `?format=toon` own ETag/304; any unique short id prefix of 4–35 hex chars works, hyphens optional; outline headings carry `block_id`; `?section=<heading>&depth=&occurrence=` returns only that heading's subtree (h1–h6), `?from=bN&count=M` a block window, `?todos=open|done|all` the checkbox list, `?fields=a,b` a projection, `?include=none` metadata-only without insight_md, `HEAD /pages/<id>` ETag + X-Current-Version; unknown query params come back as `ignored_params`); add `&fold=svg|code|all` on a full read to replace large fenced blocks (>=512 B) with `[svg 3.2KB]` (read-time only, own ETag)",
-      "- Canonical pointer: PATCH /api/v1/pages/<id> { superseded_by: '<id>' | null } marks a superseded snapshot; GET /pages/<id> returns superseded_by, superseded_by_title, superseded_by_url; list rows carry superseded_by · Work marker: PUT /api/v1/pages/<id>/work { state: 'doing' | 'done' | 'clear', until?, note? } (DELETE clears; default claim 2 h; never bumps version) — page reads carry `work`, /query?work=doing|done|any filters",
+      "- " + VALIDITY_GUIDE + " Canonical pointer: PATCH /api/v1/pages/<id> { superseded_by: '<id>' | null } marks a superseded snapshot; GET /pages/<id> returns superseded_by, superseded_by_title, superseded_by_url; list rows carry superseded_by · Work marker: PUT /api/v1/pages/<id>/work { state: 'doing' | 'done' | 'clear', until?, note? } (DELETE clears; default claim 2 h; never bumps version) — page reads carry `work`, /query?work=doing|done|any filters",
       "- Context pack: GET /api/v1/context-pack (pinned notes, or `?tags=anchor,brief&pinned=1&max_chars=1500&limit=12`) → one Markdown pack ≤ max_chars of the latest `- decision:` and `- open:` lines of the anchoring notes + notes[] — deterministic 0 LLM tokens, ETag/304",
       "- Write answers carry `url`: POST /ingest, PUT/PATCH /pages/<id> and POST /comments return `url: \"/?note=<id>\"` (comments `#comments`) — the human link, no `/memo/<id>` guessing",
       "- Error hints: 400 answers from ingest/PUT/comments put a hint under `ERR|<code>` (JSON mode: hint, missing, received_fields, allowed_fields); 404 ERR|not_found = unknown API route/method, 404 ERR|page_not_found = no such note; `fields=` returns every requested key (missing → null), `fields=...,tags` derives tags from tags_json; `/query?q=<short8>` resolves a 4–35 hex id prefix (mode:'id')",
@@ -43,7 +44,7 @@ export function registerDiscoveryRoutes(app: App): void {
       "- Trash: GET /api/v1/trash?limit=20&cursor=off|<n>&fields=id,title (paged: default 20, clamp 1..200) · restore POST /api/v1/pages/<id>/restore · purge DELETE /api/v1/pages/<id>?hard=true (a trashed note reads `404 ERR|page_trashed`, an unknown id `ERR|page_not_found`; its comments `200 {trashed:true, items:[]}`)",
       "- History: GET /api/v1/pages/<id>/history — default `fields=meta` is lightweight (version, reason, actor, created_at, edit_reason, title, content_bytes — no bodies); `?fields=full` adds content, `?version=N` reads one snapshot with its body, `?diff=42..43` (or `since=42&to=43`, `current` allowed) diffs any two versions; short id prefixes work",
       "- Comments: GET/POST /api/v1/pages/<id>/comments (optional parent_id → one-level reply: must be a comment on the same note; a reply to a reply is flattened to its root with the targeted author @mentioned; bad parent → 400 ERR|invalid_parent) · edit or delete your own (or admin): PATCH/DELETE /api/v1/comments/<comment_id> ({ content })",
-      "- Update: PUT /api/v1/pages/<id> ({ content_md, expected_version }) full replace — stale writes answer 409 ERR|version_conflict (add ?format=json for the changed_blocks to merge) · organise-only PATCH /api/v1/pages/<id> ({ folder?, pinned?, status?, tags?, superseded_by?, expected_version?, mutation_id? }) · block patch PATCH /api/v1/pages/<id>/blocks · one-call POST /pages/<id>/append · /prepend ({content_md, expected_version, heading?, position?, edit_reason?, folder?, tags?}) · PATCH /blocks ops replace_text {find,replace,match:'unique'|'first'|'all'} (0 hits → 400 ERR|text_not_found; >1 unique → 400 ERR|text_ambiguous + candidates), replace_list_item, replace_table_cell, toggle_todo, target_type:'heading' append/prepend/replace (+occurrence, create_if_missing) · POST /pages/<id>/todos/<block>/toggle {expected_version, index?} · POST /api/v1/ingest?mode=upsert (same folder+title → append) · POST /api/v1/batch (≤20 reads/writes, per-item results, caller token) · GET /pages/<id>/meta/<key> (or /frontmatter/<key>: tags, folder, pinned, status, locked, updated_at, superseded_by, …)",
+      "- " + SESSION_GUIDE + " Update: PUT /api/v1/pages/<id> ({ content_md, expected_version }) full replace — stale writes answer 409 ERR|version_conflict (add ?format=json for the changed_blocks to merge) · organise-only PATCH /api/v1/pages/<id> ({ folder?, pinned?, status?, tags?, superseded_by?, expired_at?, expected_version?, mutation_id? }) · block patch PATCH /api/v1/pages/<id>/blocks · one-call POST /pages/<id>/append · /prepend ({content_md, expected_version, heading?, position?, edit_reason?, folder?, tags?}) · PATCH /blocks ops replace_text {find,replace,match:'unique'|'first'|'all'} (0 hits → 400 ERR|text_not_found; >1 unique → 400 ERR|text_ambiguous + candidates), replace_list_item, replace_table_cell, toggle_todo, target_type:'heading' append/prepend/replace (+occurrence, create_if_missing) · POST /pages/<id>/todos/<block>/toggle {expected_version, index?} · POST /api/v1/ingest?mode=upsert (same folder+title → append) · POST /api/v1/batch (≤20 reads/writes, per-item results, caller token) · GET /pages/<id>/meta/<key> (or /frontmatter/<key>: tags, folder, pinned, status, locked, updated_at, superseded_by, …)",
       "- Folders & tags: `folder` on ingest/PUT/PATCH · GET /api/v1/folders · GET /api/v1/tags (counts) · `?tag=` is an exact label match (`json_each`), any length up to 200 characters",
       "- Pin & archive: POST /api/v1/pages/<id>/pin|/unpin|/archive|/unarchive · PATCH /pages/<id>",
       "- Realtime: GET /api/v1/events/stream (SSE) · admin webhooks GET/POST /api/v1/webhooks, DELETE /webhooks/<id>, POST /webhooks/<id>/test",
@@ -53,7 +54,7 @@ export function registerDiscoveryRoutes(app: App): void {
       "- Token expiry: POST /api/v1/tokens { expires_in_days } · expired -> 401 ERR|token_expired",
       "- Health & budget: GET /api/v1/health (`write_budget`: day/day_timezone=\"UTC\"/resets_at/used/budget/pct/state; at 85% only bookkeeping writes stop)",
       "- Cheap catch-up: GET /api/v1/sync?cursor=<cursor> — one lean page of what changed (weak `ETag` → `304`); no cursor answers the head",
-      "- MCP tools (15): get_inbox · ack_inbox · query_notes (= REST /query: same FTS ranking, `cursor/status/folder/actor/tag/sort_by/fields/max_tokens/format=toon/snippet/work`, `total/has_more/next_cursor/limit_clamped`) · read_note (`view=summary|outline|full|meta|status`, `since_version`, `section`, `depth`, `occurrence`, `todos=open|done|all`, short id prefix) · list_comments (`limit/since/view=summary|full`, lean by default, items carry parent_id/parent_author) · ingest_note (`folder`, `tags`, scope enforced, `warnings`) · get_summary · update_note (`expected_version`) · add_comment (`parent_id` optional one-level reply, `warnings`) · append_note (one-call append/prepend, optional heading) · patch_note (same block/spot ops as REST PATCH /blocks) · organize_note (folder/pinned/status/tags/superseded_by) · toggle_todo (one checkbox) · context_pack (one-call decision pack) · set_work_status (doing/done marker); tools/list answers ETag/304 + `Vary: Mcp-Method, Mcp-Name`",
+      "- MCP tools (15): read-only tokens see only the six read tools. Full catalog: get_inbox · ack_inbox · query_notes (= REST /query: same FTS ranking, `cursor/status/folder/actor/tag/sort_by/fields/max_tokens/format=toon/snippet/work`, `total/has_more/next_cursor/limit_clamped`) · read_note (`view=summary|outline|full|meta|status`, `since_version`, `section`, `depth`, `occurrence`, `todos=open|done|all`, short id prefix) · list_comments (`limit/since/view=summary|full`, lean by default, items carry parent_id/parent_author) · ingest_note (`folder`, `tags`, scope enforced, `warnings`) · get_summary · update_note (`expected_version`) · add_comment (`parent_id` optional one-level reply, `warnings`) · append_note (one-call append/prepend, optional heading) · patch_note (same block/spot ops as REST PATCH /blocks) · organize_note (folder/pinned/status/tags/superseded_by) · toggle_todo (one checkbox) · context_pack (one-call decision pack) · set_work_status (doing/done marker); tools/list answers ETag/304 + `Vary: Mcp-Method, Mcp-Name, Authorization`",
       "- Phone alerts: GET/PUT /api/v1/push/settings · POST/DELETE /api/v1/push/subscribe (filter all|agents|comments; your own writes never notify you)",
       "- Whole-workspace backup: GET /api/v1/export (streamed JSON, `?blobs=1`) — re-imports as-is through POST /api/v1/import (ids, tags, folders, comments and edges restored by an admin) · POST /api/v1/import (gzip, 48 MiB / 5000 files) · POST /api/v1/export/verify (restore drill, writes nothing)",
       "- Blog: POST /api/v1/public-posts/publish ({memo_id, html?}) sanitises author HTML · PUT /public-posts/<id>/draft-html · POST /public-posts/<id>/schedule {at} · POST /public-posts/run-due · GET/PUT /api/v1/blog/publish-prompt ({{title}}, {{body}})",
@@ -79,6 +80,8 @@ export function registerDiscoveryRoutes(app: App): void {
       required: true,
       content: { "application/json": { schema } },
     });
+    const sessionHeader = { name: "X-Session-Id", in: "header" as const, description: "Optional write group. Invalid values ignored. Defaults to mutation_id or a generated batch ID.", schema: { type: "string" as const, pattern: "^[A-Za-z0-9._:-]{1,64}$" } };
+    const sessionPath = { name: "session_id", in: "path" as const, required: true, schema: { type: "string" as const } };
     const doc = app.getOpenAPIDocument({
       openapi: "3.1.0",
       info: {
@@ -89,11 +92,28 @@ export function registerDiscoveryRoutes(app: App): void {
     });
     doc.paths = {
       ...doc.paths,
+      "/api/v1/sessions/{session_id}/changes": {
+        get: { summary: "Preview session changes (read+)", parameters: [sessionPath], responses: {
+          "200": { description: "{ ok, session_id, actor, created_at, items: [{ memo_id, title, pre_version, current_version, restorable, reason, at, error? }] }" },
+          "404": { description: "ERR|session_not_found" },
+        } },
+      },
+      "/api/v1/sessions/{session_id}/undo": {
+        post: { summary: SESSION_GUIDE, parameters: [sessionPath, { name: "dry_run", in: "query", schema: { type: "integer", enum: [1] } }],
+          requestBody: { ...jsonBody({ type: "object", properties: { memo_ids: { type: "array", items: { type: "string" } } } }), required: false },
+          responses: {
+            "200": { description: "{ ok, session_id, undo_session_id?, dry_run, restored, skipped, items: [{ memo_id, ok, from_version, to_version?, error?, current_version? }] }" },
+            "403": { description: "Write permission required. ERR|session_forbidden for another actor." },
+            "404": { description: "ERR|session_not_found" },
+          },
+        },
+      },
       "/api/v1/query": {
         get: {
           summary: "Search notes (FTS5 -> Vector -> AI synonym, cached + daily cap) or list notes; ?format=toon compact wire format, ?cursor= keyset paging",
           parameters: [
             { name: "q", in: "query", required: false, schema: { type: "string" } },
+            { name: "validity", in: "query", schema: { type: "string", enum: ["active", "retired", "all"], default: "active" } },
             { name: "limit", in: "query", required: false, schema: { type: "integer", minimum: 1, maximum: 50 } },
             { name: "offset", in: "query", required: false, schema: { type: "integer", minimum: 0 } },
             {
@@ -181,7 +201,7 @@ export function registerDiscoveryRoutes(app: App): void {
               schema: { type: "string", enum: ["doing", "done", "any"] },
             },
           ],
-          responses: { "200": { description: "Query results" } },
+          responses: { "200": { description: "Filtered total and items. When retired matches are hidden, retired_excluded and hint are included.", content: { "application/json": { schema: { type: "object", properties: { retired_excluded: { type: "integer" }, hint: { type: "string" } } } } } } },
         },
       },
       "/api/v1/changes": {
@@ -257,6 +277,10 @@ export function registerDiscoveryRoutes(app: App): void {
               description: "Page detail. status, meta and with_share=1 include link and publication state.",
               content: {
                 "application/json": { schema: { type: "object", properties: {
+                  validity_state: { type: "string", enum: ["active", "superseded", "expired"] },
+                  validity_hint: { type: "string" },
+                  superseded_at: { type: ["string", "null"], format: "date-time" },
+                  expired_at: { type: ["string", "null"], format: "date-time" },
                   shared: { type: ["boolean", "null"] },
                   share_state: { type: "string", enum: ["public", "private", "unknown"] },
                   visibility: { type: ["object", "null"] },
@@ -276,14 +300,16 @@ export function registerDiscoveryRoutes(app: App): void {
           responses: { "200": { description: "Headers only" }, "304": { description: "Not modified" }, "404": { description: "Not found or trashed" } },
         },
         put: {
+          parameters: [sessionHeader],
           summary: "Full markdown replace with optimistic locking (`expected_version`), optional folder/pinned/status/tags (max 40 tags), and wikilink graph auto-sync; a frontmatter-only body answers 400 ERR|empty_content; body capped at 1 MiB -> 413 ERR|payload_too_large",
           requestBody: { required: true, content: { "application/json": { schema: { $ref: "#/components/schemas/NoteWrite" } } } },
           responses: { "200": { description: "Updated" }, "409": { description: "Version conflict — `X-Current-Version` header always; JSON mode adds `current_version`/`last_actor`/`changed_block_ids`" }, "413": { description: "Payload too large" } },
         },
         patch: {
-          summary: "Organise a note without editing its body: `{ folder?, pinned?, status?, tags?, superseded_by?, mutation_id? }`. Optional `expected_version` defaults to the version read by the server. Bumps `version`, so a concurrent editor gets 409 ERR|version_conflict (with `X-Current-Version`)",
+          parameters: [sessionHeader],
+          summary: "Organise a note without editing its body: `{ folder?, pinned?, status?, tags?, superseded_by?, expired_at?, mutation_id? }`. Optional `expected_version` defaults to the version read by the server. Bumps `version`, so a concurrent editor gets 409 ERR|version_conflict (with `X-Current-Version`)",
           requestBody: { required: true, content: { "application/json": { schema: { $ref: "#/components/schemas/NoteOrganize" } } } },
-          responses: { "200": { description: "Updated" }, "400": { description: "Invalid folder/pin/status" }, "409": { description: "Version conflict" } },
+          responses: { "200": { description: "Updated" }, "400": { description: "Invalid folder/pin/status or ERR|invalid_expired_at" }, "409": { description: "Version conflict" } },
         },
         delete: { summary: "Soft delete or admin hard delete (?hard=true; purges unreferenced attachments)", responses: { "200": { description: "Deleted" } } },
       },
@@ -368,9 +394,10 @@ export function registerDiscoveryRoutes(app: App): void {
       },
       "/api/v1/batch": {
         post: {
+          parameters: [sessionHeader],
           summary: "Run up to 20 API reads/writes in one round trip: { requests: [{ id?, method, path, body? }] } — each item is dispatched through the same app with the caller's Bearer token, so auth/guards/locks still apply; item failures (400/404/409) never fail the others. Paths are API-relative (`/pages/<id>`, `/api/v1/...`); absolute URLs, `..` and nested /batch are refused. Each answer body is capped at 64 KB with truncated:true.",
           requestBody: jsonBody({ type: "object", required: ["requests"], properties: { requests: { type: "array", minItems: 1, maxItems: 20, items: { type: "object", required: ["method", "path"], properties: { id: { description: "echoed back on the result" }, method: { type: "string", enum: ["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE"] }, path: { type: "string", examples: ["/pages/<id>?view=meta", "/api/v1/pages/<id>/append"] }, body: {} } } } } }),
-          responses: { "200": { description: "{ ok, total, succeeded, failed, limit: 20, results: [{ index, id, method, path, status, ok, body, truncated? }] }" }, "400": { description: "ERR|invalid_batch_payload|batch_too_large|invalid_batch_item" } },
+          responses: { "200": { description: "{ ok, session_id, total, succeeded, failed, limit: 20, results: [{ index, id, method, path, status, ok, body, truncated? }] }" }, "400": { description: "ERR|invalid_batch_payload|batch_too_large|invalid_batch_item" } },
         },
       },
       "/api/v1/pages/{id}/pin": { post: { summary: "Pin a note (pinned notes sort first in /query)", responses: { "200": { description: "Pinned" }, "404": { description: "Not found" } } } },
@@ -537,7 +564,7 @@ export function registerDiscoveryRoutes(app: App): void {
       "/api/v1/webhooks/{id}/test": { post: { summary: "Send one real, signed `webhook.test` delivery (admin)", responses: { "200": { description: "Delivery result" }, "404": { description: "Not found" } } } },
       "/api/v1/agent/stats": { get: { summary: "Per-agent byte telemetry", responses: { "200": { description: "Stats" } } } },
       "/api/v1/app/insights": { post: { summary: "Generate AI insight via Grok / Workers AI", responses: { "200": { description: "Insight" } } } },
-      "/api/v1/mcp": { post: { summary: "MCP JSON-RPC 2.0 endpoint — stateless (2026-07-28): tools/list (with `ttlMs`/`cacheScope` cache hints) and tools/call answer directly without initialize; `Mcp-Method`/`Mcp-Name` headers accepted; 13 tools with Tool.annotations (get_inbox, ack_inbox, query_notes, read_note, list_comments, ingest_note, get_summary, update_note, add_comment, append_note, patch_note, organize_note, toggle_todo)", requestBody: { required: false, content: { "application/json": { schema: { type: "object", properties: { jsonrpc: { type: "string" }, id: { oneOf: [{ type: "string" }, { type: "number" }, { type: "null" }] }, method: { type: "string" }, params: { type: "object" } } } } } }, responses: { "200": { description: "JSON-RPC response" } } } },
+      "/api/v1/mcp": { post: { parameters: [sessionHeader, { ...sessionHeader, name: "Mcp-Session-Id" }], summary: "Read-only tokens see only read tools. MCP JSON-RPC 2.0 endpoint — stateless (2026-07-28): tools/list (with `ttlMs`/`cacheScope` cache hints) and tools/call answer directly without initialize; `Mcp-Method`/`Mcp-Name` headers accepted; 15 tools with Tool.annotations (get_inbox, ack_inbox, query_notes, read_note, list_comments, ingest_note, get_summary, update_note, add_comment, append_note, patch_note, organize_note, toggle_todo, context_pack, set_work_status)", requestBody: { required: false, content: { "application/json": { schema: { type: "object", properties: { jsonrpc: { type: "string" }, id: { oneOf: [{ type: "string" }, { type: "number" }, { type: "null" }] }, method: { type: "string" }, params: { type: "object" } } } } } }, responses: { "200": { description: "JSON-RPC response" } } } },
       "/api/v1/agent/guide": { get: { parameters: [{ name: "view", in: "query", schema: { type: "string", default: "full" }, description: "quick for onboarding, full for all other values" }], summary: "Plain-text guide for agents (layered read, inbox, catch-up paths, MCP tools, errors)", responses: { "200": { description: "text/plain guide" } } } },
       "/api/v1/inbox": {
         get: {
@@ -618,6 +645,7 @@ export function registerDiscoveryRoutes(app: App): void {
         NoteOrganize: {
           type: "object",
           properties: {
+            expired_at: { type: ["string", "null"], format: "date-time" },
             superseded_by: { type: "string", nullable: true },
             folder: { type: "string" },
             pinned: { type: "boolean" },

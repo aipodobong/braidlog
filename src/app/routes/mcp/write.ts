@@ -6,6 +6,7 @@ import { diffBlocks, extractSummaryL0, extractTags, extractTitle, normalizeFolde
 import { checkNoteScope, checkNoteWrite, checkTokenWrite } from "../../notes/guardrails.js";
 import { parseWorkInput, workFromRow } from "../../../lib/note-work.js";
 import { parseExplicitTags, parseMemoMeta } from "../../notes/meta.js";
+import { parseExpiry } from "../../notes/validity.js";
 import { organizeNote } from "../../notes/organize.js";
 import { validMutationId } from "../../notes/write.js";
 import { commitNoteContent, parseEditReason, scheduleNoteTail } from "../../notes/commit.js";
@@ -302,8 +303,10 @@ export async function callWriteTool(call: ToolCall): Promise<Response | undefine
     if (!meta.ok) return rpcError(-32602, `Invalid params: ${meta.code}`, meta.code);
     const explicitTags = parseExplicitTags(args.tags);
     if (!explicitTags.ok) return rpcError(-32602, `Invalid params: ${explicitTags.code}`, explicitTags.code);
-    if (meta.folder === undefined && meta.pinned === undefined && meta.status === undefined && explicitTags.tags === undefined && args.superseded_by === undefined) {
-      return rpcError(-32602, "Invalid params: send at least one of folder, pinned, status, tags, superseded_by", "invalid_patch_payload");
+    const expiredAt = parseExpiry(args.expired_at);
+    if (expiredAt === false) return rpcError(-32602, "Invalid params: expired_at", "invalid_expired_at");
+    if (meta.folder === undefined && meta.pinned === undefined && meta.status === undefined && explicitTags.tags === undefined && args.superseded_by === undefined && expiredAt === undefined) {
+      return rpcError(-32602, "Invalid params: send at least one of folder, pinned, status, tags, superseded_by, expired_at", "invalid_patch_payload");
     }
     const resolved = await resolveMemoId(deps.storage, args.id.trim());
     const row = await deps.storage.first<MemoRow>("SELECT * FROM memos WHERE id = ? AND status != 'trashed'", [resolved.id]);
@@ -328,7 +331,7 @@ export async function callWriteTool(call: ToolCall): Promise<Response | undefine
     }
     const result = await organizeNote({
       c, ctx, auth, row, meta, explicitTags: explicitTags.tags,
-      supersededBy, mutationId: args.mutation_id, via: "mcp",
+      supersededBy, expiredAt, mutationId: args.mutation_id, via: "mcp",
     });
     if (result.ok) return textResult(result);
     if (result.code === "conflict") return writeConflict(row, "ERR|version_conflict");

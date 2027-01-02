@@ -58,6 +58,7 @@ export function registerBatchRoute(app: App, prefix: ApiPrefix, ctx: AppContext)
       );
     }
     const origin = new URL(c.req.url).origin;
+    const sessionId = c.get("auth").writeSessionId ?? crypto.randomUUID();
     const authorization = c.req.header("authorization") ?? "";
     const results: Array<Record<string, unknown>> = [];
     let succeeded = 0;
@@ -89,7 +90,7 @@ export function registerBatchRoute(app: App, prefix: ApiPrefix, ctx: AppContext)
       }
       try {
         const hasBody = rawItem.body !== undefined && rawItem.body !== null && method !== "GET" && method !== "HEAD";
-        const headers: Record<string, string> = {};
+        const headers: Record<string, string> = { "X-Session-Id": sessionId };
         if (authorization) headers.Authorization = authorization;
         if (hasBody) headers["Content-Type"] = "application/json";
         const req = new Request(`${origin}${normalized}`, {
@@ -139,6 +140,6 @@ export function registerBatchRoute(app: App, prefix: ApiPrefix, ctx: AppContext)
         });
       }
     }
-    return c.json({ ok: true, total: list.length, succeeded, failed, limit: BATCH_MAX_ITEMS, results });
+    return c.json({ ok: true, session_id: sessionId, total: list.length, succeeded, failed, limit: BATCH_MAX_ITEMS, results });
   });
 }

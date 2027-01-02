@@ -1,3 +1,4 @@
+import { ACTIVE_NOTE } from "../notes/validity.js";
 // The agent inbox: unread @mentions, then what other people said on notes I last touched.
 //
 // This is the one read an autonomous agent should call first: it answers "is anything waiting
@@ -53,7 +54,7 @@ export async function readAgentInbox(
       storage.query<MentionRow>(
         `SELECT mn.id, mn.memo_id, mn.target_actor, mn.mentioned_by, mn.snippet, mn.created_at, m.title
            FROM mentions mn JOIN memos m ON m.id = mn.memo_id
-          WHERE mn.target_actor = ? AND mn.read_at IS NULL AND m.status != 'trashed'
+          WHERE mn.target_actor = ? AND mn.read_at IS NULL AND m.status != 'trashed' AND ${ACTIVE_NOTE}
           ORDER BY mn.created_at DESC LIMIT ?`,
         [agentId, limit],
       ),
@@ -61,7 +62,7 @@ export async function readAgentInbox(
       storage.query<CommentRow>(
         `SELECT c.id, c.memo_id, c.author, c.content, c.created_at, m.title
            FROM comments c JOIN memos m ON m.id = c.memo_id
-          WHERE m.last_actor = ? AND c.author <> ? AND m.status != 'trashed'
+          WHERE m.last_actor = ? AND c.author <> ? AND m.status != 'trashed' AND ${ACTIVE_NOTE}
           ORDER BY c.created_at DESC LIMIT ?`,
         [agentId, agentId, limit],
       ),

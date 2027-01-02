@@ -46,7 +46,8 @@ it("returns only status fields without parsing or including the body", async () 
   expect(body).toEqual({
     ok: true, mode: "status", id, title: "Status", version: 1, status: "normal", folder: "", pinned: false,
     tags: expect.any(Array), locked: false, updated_at: expect.any(String), last_actor: "owner", actor_kind: "human",
-    content_bytes: Buffer.byteLength(content), superseded_by: null, work: null, shared: false, share_state: "private",
+    content_bytes: Buffer.byteLength(content), superseded_by: null, superseded_by_title: null, superseded_by_url: null,
+    validity_state: "active", expired_at: null, superseded_at: null, work: null, shared: false, share_state: "private",
     visibility: { link: "none", blog: "none", current_version: 1, published_version: null, modified: false },
   });
   expect(await (await read("status&include=all")).json()).toEqual(body);

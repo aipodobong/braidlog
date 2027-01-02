@@ -1,8 +1,8 @@
 import { ensureFileReferences } from "../files/references.js";
+import { readValidity } from "./validity.js";
 import { buildNoteStatus, cell, metaCounts, noteShareState, noteTags, shareToon } from "./status.js";
 import { computeIncrementalRead, outlineHeadings } from "./incremental.js";
 import { diffToon, outlineToon, readJson, readToon } from "./read-format.js";
-import { noteWebUrl } from "../http/note-url.js";
 import { projectFields } from "../../lib/search.js";
 import { classifyActor, foldLargeBlocks, markdownToBlocks, publicBlocks } from "../../lib/note-utils.js";
 import { blockWindow, extractSection } from "../../lib/note-section.js";
@@ -17,7 +17,7 @@ export function readColumns(options: ReadOptions) {
   const { regularMode, sinceVersion, maxBytes } = options;
   const mode = sinceVersion === null ? regularMode : "diff";
   const needsBody = !["summary", "outline", "status"].includes(mode);
-  const columns = ["id", "title", "version", "status", "updated_at", "last_actor", "superseded_by",
+  const columns = ["id", "title", "version", "status", "updated_at", "last_actor", "superseded_by", "superseded_at", "expired_at",
     "work_state", "work_actor", "work_until", "work_at", "work_note", "locked", "locked_at", "insight_updated_at"];
   if (needsBody) columns.push("content");
   if (["status", "meta", "full", "diff"].includes(mode)) columns.push("folder", "pinned", "tags_json");
@@ -71,26 +71,12 @@ export async function readNoteCore(
   const ignoredFields = unknownParams.length ? { ignored_params: unknownParams } : {};
   const project = (body: Record<string, unknown>) =>
     fieldsParam ? (projectFields([body], fieldsParam)[0] as Record<string, unknown>) : body;
-  const ignoredToon = unknownParams.length ? `|ignored=${unknownParams.join(",")}` : "";
 
-  // Canonical pointer (vooy QA #9): `superseded_by` travels with every read so an agent can
-  // tell a superseded snapshot from the note that replaced it.
-  const supersededBy = row.superseded_by ?? null;
-  let supersededByTitle: string | null = null;
-  if (supersededBy && mode !== "status") {
-    const canonical = await deps.storage
-      .first<{ title: string }>("SELECT title FROM memos WHERE id = ?", [supersededBy])
-      .catch(() => null);
-    supersededByTitle = canonical?.title ?? null;
-  }
-  // Per-note agent work marker (0017): `work` is null on a note nobody claimed.
   const work = workFromRow(row);
-  const canonicalFields = {
-    superseded_by: supersededBy,
-    superseded_by_title: supersededByTitle,
-    superseded_by_url: supersededBy ? noteWebUrl(supersededBy) : null,
-    work,
-  };
+  const canonicalFields = { ...await readValidity(deps.storage, row), work };
+  const { validity_state: validity, validity_hint: hint, superseded_by: supersededBy } = canonicalFields;
+  const readSuffix = (unknownParams.length ? `|ignored=${unknownParams.join(",")}` : "") +
+    `|validity=${validity}` + (hint ? `|validity_hint=${cell(hint)}` : "");
   const tags = noteTags(row);
   const contentBytes = row.content_bytes ?? (row.content ? new TextEncoder().encode(row.content).byteLength : 0);
 
@@ -131,7 +117,7 @@ export async function readNoteCore(
     if (format === "toon") {
       return toonText(
         [
-          `OK|mode=section|id=${row.id}|version=${row.version}|title=${cell(row.title)}|level=${slice.level}|heading=${cell(slice.text)}|block_id=${slice.block_id ?? ""}|lines=${slice.line_end - slice.line_start}${ignoredToon}`,
+          `OK|mode=section|id=${row.id}|version=${row.version}|title=${cell(row.title)}|level=${slice.level}|heading=${cell(slice.text)}|block_id=${slice.block_id ?? ""}|lines=${slice.line_end - slice.line_start}${readSuffix}`,
           slice.content_md,
         ].join("\n"),
       );
@@ -168,7 +154,7 @@ export async function readNoteCore(
     if (format === "toon") {
       return toonText(
         [
-          `OK|mode=blocks|id=${row.id}|version=${row.version}|title=${cell(row.title)}|from=${win.from_block_id ?? ""}|next=${win.next_block_id ?? ""}|total=${win.total_blocks}${ignoredToon}`,
+          `OK|mode=blocks|id=${row.id}|version=${row.version}|title=${cell(row.title)}|from=${win.from_block_id ?? ""}|next=${win.next_block_id ?? ""}|total=${win.total_blocks}${readSuffix}`,
           win.content_md,
         ].join("\n"),
       );
@@ -198,7 +184,7 @@ export async function readNoteCore(
     const filtered = filterTodos(parsed.todos, todoFilter);
     if (format === "toon") {
       const lines = [
-        `OK|mode=todos|id=${row.id}|version=${row.version}|title=${cell(row.title)}|filter=${todoFilter}|total=${parsed.total}|open=${parsed.open}|done=${parsed.done}|shown=${filtered.length}${ignoredToon}`,
+        `OK|mode=todos|id=${row.id}|version=${row.version}|title=${cell(row.title)}|filter=${todoFilter}|total=${parsed.total}|open=${parsed.open}|done=${parsed.done}|shown=${filtered.length}${readSuffix}`,
         ...filtered.map((t) => `${t.block_id}|${t.index}|${t.done ? 1 : 0}|${t.line}|${cell(t.text)}`),
       ];
       return toonText(lines.join("\n"));
@@ -225,7 +211,7 @@ export async function readNoteCore(
   if (view === "summary") {
     if (format === "toon") {
       return toonText(
-        `OK|mode=page|view=summary|id=${row.id}|version=${row.version}|title=${cell(row.title)}|summary_l0=${cell(row.summary_l0)}${ignoredToon}`,
+        `OK|mode=page|view=summary|id=${row.id}|version=${row.version}|title=${cell(row.title)}|summary_l0=${cell(row.summary_l0)}${readSuffix}`,
       );
     }
     return jsonRead(
@@ -236,7 +222,7 @@ export async function readNoteCore(
     const headings = outlineHeadings(row);
     if (format === "toon") {
       const lines = [
-        `OK|mode=page|view=outline|id=${row.id}|version=${row.version}|title=${cell(row.title)}|headings=${headings.length}${ignoredToon}`,
+        `OK|mode=page|view=outline|id=${row.id}|version=${row.version}|title=${cell(row.title)}|headings=${headings.length}${readSuffix}`,
         ...headings.map((heading) => `${heading.level}|${cell(heading.text)}|${heading.block_id ?? ""}`),
       ];
       return toonText(lines.join("\n"));
@@ -246,8 +232,8 @@ export async function readNoteCore(
 
   if (view === "status" && state) {
     const status = buildNoteStatus(row, await actorSet(), state, tags, contentBytes, work);
-    if (format === "toon") return toonText(status.toon() + ignoredToon, view);
-    return jsonRead(project({ ...status.body, ...ignoredFields }), view);
+    if (format === "toon") return toonText(status.toon() + readSuffix, view);
+    return jsonRead(project({ ...status.body, ...canonicalFields, ...ignoredFields }), view);
   }
 
   // #9 Meta-only read: every organise field + counts, no body.
@@ -256,7 +242,7 @@ export async function readNoteCore(
     const actorKind = classifyActor(row.last_actor, await actorSet());
     if (format === "toon") {
       return toonText(
-        `OK|mode=page|view=meta|id=${row.id}|version=${row.version}|title=${cell(row.title)}|status=${row.status}|folder=${cell(row.folder ?? "")}|pinned=${row.pinned ? 1 : 0}|tags=${cell(tags.join(","))}|locked=${row.locked ? 1 : 0}|updated_at=${row.updated_at}|bytes=${contentBytes}|blocks=${counts.blocks}|todos_open=${counts.todos_open}|todos_done=${counts.todos_done}|superseded_by=${supersededBy ?? ""}|work=${workToonCell(work)}${shareToon(state)}${ignoredToon}`, view,
+        `OK|mode=page|view=meta|id=${row.id}|version=${row.version}|title=${cell(row.title)}|status=${row.status}|folder=${cell(row.folder ?? "")}|pinned=${row.pinned ? 1 : 0}|tags=${cell(tags.join(","))}|locked=${row.locked ? 1 : 0}|updated_at=${row.updated_at}|bytes=${contentBytes}|blocks=${counts.blocks}|todos_open=${counts.todos_open}|todos_done=${counts.todos_done}|superseded_by=${supersededBy ?? ""}|work=${workToonCell(work)}${shareToon(state)}${readSuffix}`, view,
       );
     }
     const metaBody: Record<string, unknown> = {
@@ -294,7 +280,7 @@ export async function readNoteCore(
     ? foldLargeBlocks(row.content, { svg: foldSvg, code: foldCode })
     : { content: row.content, folded: [] as Array<{ lang: string; bytes: number; placeholder: string }> };
   if (format === "toon") {
-    const header = `OK|mode=page|view=full|id=${row.id}|version=${row.version}|status=${row.status}|folder=${cell(row.folder ?? "")}|pinned=${row.pinned ? 1 : 0}|tags=${cell(tags.join(","))}|title=${cell(row.title)}|work=${workToonCell(work)}${include === "none" ? `|bytes=${contentBytes}` : ""}${diffFallback ? `|diff_fallback=${diffFallback}` : ""}${ignoredToon}`;
+    const header = `OK|mode=page|view=full|id=${row.id}|version=${row.version}|status=${row.status}|folder=${cell(row.folder ?? "")}|pinned=${row.pinned ? 1 : 0}|tags=${cell(tags.join(","))}|title=${cell(row.title)}|work=${workToonCell(work)}${include === "none" ? `|bytes=${contentBytes}` : ""}${diffFallback ? `|diff_fallback=${diffFallback}` : ""}${readSuffix}`;
     return toonText(include === "none" ? header : `${header}\n${foldResult.content}`);
   }
 

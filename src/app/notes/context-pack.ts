@@ -1,3 +1,4 @@
+import { ACTIVE_NOTE } from "./validity.js";
 // The database half of the one-click context pack: select the anchoring notes and hand them
 // to the pure `buildContextPack` (src/lib/context-pack.ts). Shared by REST
 // `GET /api/v1/context-pack` and the MCP `context_pack` tool so both return the same pack.
@@ -90,7 +91,7 @@ export async function readContextPack(ctx: AppContext, request: ContextPackReque
   const maxChars = parseIntClamped(request.max_chars, CONTEXT_PACK_DEFAULT_MAX_CHARS, CONTEXT_PACK_MIN_MAX_CHARS, CONTEXT_PACK_MAX_CHARS);
   const limit = parseIntClamped(request.limit, CONTEXT_PACK_DEFAULT_LIMIT, 1, CONTEXT_PACK_MAX_LIMIT);
 
-  const clauses: string[] = ["m.status = 'normal'"];
+  const clauses: string[] = [ACTIVE_NOTE, "m.status = 'normal'"];
   const params: Array<string | number> = [];
   if (pinned && tags.length > 0) {
     const marks = tags.map(() => "?").join(",");
