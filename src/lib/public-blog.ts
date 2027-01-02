@@ -72,9 +72,13 @@ export function scanPublicPii(text: string): PiiScanResult {
     }
   }
 
-  // Korean bank account: 3-12 digits with hyphens
+  // Korean bank account: 3-12 digits with hyphens. A UUID inside a path
+  // (`…/post/a5b3474b-0291-4410-8619-42c1f1def78a/image.png`) carries a hyphenated digit run of
+  // this shape; the whole hex-hyphen token is an identifier, not an account number.
   const bankRe = /\b\d{2,6}[- ]\d{2,6}[- ]\d{4,12}\b/g;
-  for (const m of normalized.matchAll(bankRe)) matches.push(m[0]);
+  for (const m of normalized.matchAll(bankRe)) {
+    if (!isUuidContext(normalized, m.index ?? 0, m[0].length)) matches.push(m[0]);
+  }
 
   // API keys, tokens, and PEM private keys
   const apiPatterns = [
@@ -108,6 +112,16 @@ export function scanPublicPii(text: string): PiiScanResult {
 
   const uniqueMatches = [...new Set(matches)];
   return { ok: uniqueMatches.length === 0, matches: uniqueMatches };
+}
+
+/** The match sits inside a `8-4-4-4-12` hex UUID (e.g. an image path), not a bank account. */
+const UUID_TOKEN_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+function isUuidContext(text: string, start: number, length: number): boolean {
+  let left = start;
+  while (left > 0 && /[0-9a-fA-F-]/.test(text[left - 1])) left -= 1;
+  let right = start + length;
+  while (right < text.length && /[0-9a-fA-F-]/.test(text[right])) right += 1;
+  return UUID_TOKEN_RE.test(text.slice(left, right));
 }
 
 /**

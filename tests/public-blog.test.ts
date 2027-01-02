@@ -372,6 +372,13 @@ describe("public-blog PII scanner — card numbers vs product ids (2026-12-29)",
     expect(scanPublicPii("900101-1234567").ok).toBe(false);
     expect(scanPublicPii("110-123-456789").ok).toBe(false);
   });
+
+  it("does not treat a UUID inside an image URL as a bank account", () => {
+    expect(scanPublicPii("![](https://velog.velcdn.com/images/kkibee/post/a5b3474b-0291-4410-8619-42c1f1def78a/image.png)").ok).toBe(true);
+    expect(scanPublicPii("a5b3474b-0291-4410-8619-42c1f1def78a").ok).toBe(true);
+    // The same digits outside a UUID are still a bank-account-shaped match.
+    expect(scanPublicPii("계좌 0291-4410-8619").ok).toBe(false);
+  });
 });
 
 describe("public-blog publish route — AliExpress product URL is not PII (2026-12-29)", () => {
