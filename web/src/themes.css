@@ -517,3 +517,8 @@ html[data-motion="fade"] .sn2-skeleton {
     animation: none;
   }
 }
+
+:root {
+  --diff-add: color-mix(in srgb, var(--success-text) 14%, transparent);
+  --diff-remove: color-mix(in srgb, var(--error-text) 14%, transparent);
+}

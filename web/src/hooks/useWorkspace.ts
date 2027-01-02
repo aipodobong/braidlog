@@ -453,6 +453,7 @@ export function useWorkspace() {
     });
   // R1/#14: what the user had typed when a 409 arrived, kept next to the version that won.
   const [editConflict, setEditConflict] = useState<{
+    baseVersion?: number;
     draft: string;
     latest: string;
     folderMine: string;
@@ -2586,6 +2587,7 @@ export function useWorkspace() {
       setEditing(true);
       if (myDraft.trim() && myDraft !== (fresh.content_md ?? "")) {
         setEditConflict({
+          baseVersion: detail.version,
           draft: myDraft,
           latest: fresh.content_md ?? "",
           folderMine: myFolder,
@@ -3770,7 +3772,7 @@ export function useWorkspace() {
   // Access management, the trash and version history act on the shell's state; they live in
   // their own hook so the file keeps one owner for that state.
   const { copyText, loadTokens, openInvite, createInvite, shareInvite, changeTokenRole, revokeToken,
-    openTrash, restoreTrashed, purgeTrashed, openHistory, restoreVersion } = useCollabSurfaces({
+    openTrash, restoreTrashed, purgeTrashed, openHistory, selectHistory, restoreVersion } = useCollabSurfaces({
     authHeaders, cache, demoMode, detail, historyPick, historyRows,
     inviteBusy, inviteExpiry, inviteKind, inviteName, inviteRole, inviteShare, loadList, loadSummary,
     myRole, openDetail, openNoteIdRef, search, setHistoryBusy, setHistoryCurrent, setHistoryOpen,
@@ -4011,7 +4013,7 @@ export function useWorkspace() {
     myRole, myName, myActorId, avatarsOpen, setAvatarsOpen, avatarActors, inviteOpen, setInviteOpen, inviteKind, setInviteKind, inviteName, setInviteName, inviteRole, setInviteRole,
     inviteBusy, inviteMsg, setInviteMsg, inviteOutput, setInviteOutput, inviteShare, setInviteShare, tokens, tokensLoading, tokensError, trashOpen,
     setTrashOpen, trashRows, trashBusy, historyOpen, setHistoryOpen, historyRows, historyCurrent, historyPick,
-    setHistoryPick, historyBusy, comments, commentsLoading, commentsError, commentDraft, setCommentDraft,
+    setHistoryPick, selectHistory, historyBusy, comments, commentsLoading, commentsError, commentDraft, setCommentDraft,
     commentReplyTo, setCommentReplyTo,
     updateReady, reloadForUpdate,
     commentBusy, commentFileRef, commentImages, setCommentImages, toast, draftRef, editRef, toolbarFileRef, composerFull, setComposerFull,

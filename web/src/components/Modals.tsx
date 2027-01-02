@@ -109,7 +109,7 @@ export interface ModalsProps {
   historyRows: HistoryRow[];
   historyCurrent: number | null;
   historyPick: string | null;
-  setHistoryPick: Dispatch<SetStateAction<string | null>>;
+  setHistoryPick: (id: string) => void;
   historyDiff: boolean;
   setHistoryDiff: Dispatch<SetStateAction<boolean>>;
   historyPreview: HistoryRow | null;
@@ -1306,18 +1306,22 @@ export function Modals({
                   type="button"
                   aria-pressed={historyPick === row.id}
                   onClick={() => setHistoryPick(row.id)}
-                  className={`flex items-center gap-2 rounded-lg border px-2.5 py-1.5 text-left text-xs ${
+                  className={`flex min-h-11 flex-wrap items-center gap-2 rounded-lg border px-2.5 py-1.5 text-left text-xs ${
                     historyPick === row.id ? "stitch-accent-soft" : "hover:opacity-80"
                   }`}
                   style={{ borderColor: "var(--border)", backgroundColor: "var(--surface-2)" }}
                 >
                   <span className="stitch-tabular shrink-0 font-semibold">v{row.version}</span>
                   <span className="min-w-0 flex-1 truncate" style={{ color: "var(--muted)" }}>
-                    {row.reason} · {actorKind(row.actor, row.actor_kind) === "agent" ? "🤖" : "👤"} {row.actor}
+                    {actorKind(row.actor, row.actor_kind) === "agent" ? "🤖" : "👤"} {row.actor}
                   </span>
                   <time className="shrink-0 text-[12px]" style={{ color: "var(--muted)" }} dateTime={row.created_at}>
                     {formatStamp(row.created_at, locale)}
                   </time>
+                  <span className="w-full break-words">
+                    {row.edit_reason || row.reason}
+                    {row.change_summary && <span className="stitch-tabular"> · +{row.change_summary.lines_added} −{row.change_summary.lines_removed}</span>}
+                  </span>
                 </button>
               ))}
             </div>
@@ -1343,7 +1347,9 @@ export function Modals({
                   className="max-h-64 overflow-y-auto rounded-xl border p-3"
                   style={{ backgroundColor: "var(--bg)", borderColor: "var(--border)" }}
                 >
-                  {historyPreview.content == null ? (
+                  {historyPreview.previewState ? (
+                    <p role="status">{t(historyPreview.previewState === "loading" ? "common.loadingMore" : "error.actionFailed")}</p>
+                  ) : historyPreview.content == null ? (
                     <p className="text-xs leading-relaxed" style={{ color: "var(--muted)" }}>
                       {t("history.redacted")}
                     </p>
@@ -1356,9 +1362,9 @@ export function Modals({
                           style={{
                             backgroundColor:
                               row.type === "add"
-                                ? "rgba(52, 211, 153, 0.14)"
+                                ? "var(--diff-add)"
                                 : row.type === "del"
-                                  ? "rgba(248, 113, 113, 0.14)"
+                                  ? "var(--diff-remove)"
                                   : undefined,
                             color:
                               row.type === "add" ? "var(--success-text)" : row.type === "del" ? "var(--error-text)" : "var(--muted)",

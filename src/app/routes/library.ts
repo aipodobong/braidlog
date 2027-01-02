@@ -2,7 +2,7 @@
 import { errText } from "../errors.js";
 import { escapeLike, parseCursor } from "../http/keys.js";
 import { respondJsonWithEtag, shapePage } from "../http/respond.js";
-import { classifyActor, diffBlocks, extractTitle, normalizeFolder, publicBlocks } from "../../lib/note-utils.js";
+import { classifyActor, diffBlocks, extractTitle, lineChangeSummary, normalizeFolder, publicBlocks } from "../../lib/note-utils.js";
 import { resolveMemoId } from "./notes.js";
 import { carriesScope } from "../notes/guardrails.js";
 import { intParam, intParamClamped } from "../../lib/params.js";
@@ -619,7 +619,7 @@ export function registerLibraryRoutes(app: App, prefix: ApiPrefix, ctx: AppConte
           params: [id, limit],
         },
       ])) as [Array<{ c: number }>, Array<Record<string, unknown>>];
-      const rows = items.map((item) => {
+      const rows = items.map((item, index) => {
         const content = String(item.content ?? "");
         const base = {
           id: item.id,
@@ -631,8 +631,10 @@ export function registerLibraryRoutes(app: App, prefix: ApiPrefix, ctx: AppConte
           edit_reason: item.edit_reason ?? null,
         };
         if (fields === "full" && !redact) return { ...base, content };
+        const next = index ? String(items[index - 1].content ?? "") : row.content;
         return {
           ...base,
+          change_summary: lineChangeSummary(content, next),
           title: extractTitle(content),
           content_bytes: bytesOf(content),
           ...(redact ? { redacted: true } : {}),

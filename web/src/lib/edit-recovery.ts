@@ -88,7 +88,7 @@ export function recoveryForNote(identityId: string, note: {
   const folder = note.folder ?? "";
   if (!rec || (rec.content === note.content_md && rec.folder === folder)) return null;
   const conflict = rec.baseVersion === note.version ? null : {
-    draft: rec.content, latest: note.content_md, folderMine: rec.folder, folderTheirs: folder,
+    baseVersion: rec.baseVersion, draft: rec.content, latest: note.content_md, folderMine: rec.folder, folderTheirs: folder,
   };
   return { rec, conflict };
 }

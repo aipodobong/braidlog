@@ -1,0 +1,830 @@
+[
+  {
+    "name": "기억",
+    "count": 48,
+    "tasks": [
+      {
+        "question": "REF100000의 실행 일시는?",
+        "section": "일정",
+        "evidence": "실행 2027-01-01 9:30"
+      },
+      {
+        "question": "REF100013의 실행 일시는?",
+        "section": "일정",
+        "evidence": "실행 2027-02-14 12:30"
+      },
+      {
+        "question": "REF100026의 실행 일시는?",
+        "section": "일정",
+        "evidence": "실행 2027-03-27 15:30"
+      },
+      {
+        "question": "REF100047의 실행 일시는?",
+        "section": "일정",
+        "evidence": "실행 2027-12-21 16:30"
+      }
+    ],
+    "strategies": {
+      "full": {
+        "tokens": 58716,
+        "calls": 196,
+        "recall": 100,
+        "saved": 0,
+        "drop": 0
+      },
+      "search": {
+        "tokens": 3228,
+        "calls": 8,
+        "recall": 100,
+        "saved": 94.5,
+        "drop": 0
+      },
+      "wiki": {
+        "tokens": 15646,
+        "calls": 12,
+        "recall": 100,
+        "saved": 73.35,
+        "drop": 0
+      },
+      "select": {
+        "tokens": 1666,
+        "calls": 12,
+        "recall": 100,
+        "saved": 97.16,
+        "drop": 0
+      },
+      "delta": {
+        "tokens": 338,
+        "calls": 4,
+        "recall": 100,
+        "saved": 99.42,
+        "drop": 0
+      },
+      "pack": {
+        "tokens": 3272,
+        "calls": 4,
+        "recall": 100,
+        "saved": 94.43,
+        "drop": 0
+      },
+      "json": {
+        "tokens": 1063,
+        "calls": 4,
+        "recall": 100,
+        "saved": 98.19,
+        "drop": 0
+      },
+      "toon": {
+        "tokens": 634,
+        "calls": 4,
+        "recall": 100,
+        "saved": 98.92,
+        "drop": 0
+      }
+    },
+    "bytes304": 0,
+    "initial": 1019,
+    "repeatSaved": 68.2,
+    "toonSaved": 40.36,
+    "transport": [
+      {
+        "key": "REF100000",
+        "format": "json",
+        "tokens": 278,
+        "hit": true
+      },
+      {
+        "key": "REF100013",
+        "format": "json",
+        "tokens": 258,
+        "hit": true
+      },
+      {
+        "key": "REF100026",
+        "format": "json",
+        "tokens": 261,
+        "hit": true
+      },
+      {
+        "key": "REF100047",
+        "format": "json",
+        "tokens": 266,
+        "hit": true
+      },
+      {
+        "key": "REF100000",
+        "format": "toon",
+        "tokens": 171,
+        "hit": true
+      },
+      {
+        "key": "REF100013",
+        "format": "toon",
+        "tokens": 150,
+        "hit": true
+      },
+      {
+        "key": "REF100026",
+        "format": "toon",
+        "tokens": 154,
+        "hit": true
+      },
+      {
+        "key": "REF100047",
+        "format": "toon",
+        "tokens": 159,
+        "hit": true
+      }
+    ]
+  },
+  {
+    "name": "다국어",
+    "count": 40,
+    "tasks": [
+      {
+        "question": "REF100000의 개장 일시는?",
+        "section": "개장",
+        "evidence": "개장 2027-01-01 9:30"
+      },
+      {
+        "question": "REF100009의 Opening 일시는?",
+        "section": "Opening",
+        "evidence": "Opening 2027-10-10 18:30"
+      },
+      {
+        "question": "REF100022의 開場 일시는?",
+        "section": "開場",
+        "evidence": "開場 2027-11-23 11:30"
+      },
+      {
+        "question": "REF100039의 开场 일시는?",
+        "section": "开场",
+        "evidence": "开场 2027-04-13 18:30"
+      }
+    ],
+    "strategies": {
+      "full": {
+        "tokens": 47684,
+        "calls": 164,
+        "recall": 100,
+        "saved": 0,
+        "drop": 0
+      },
+      "search": {
+        "tokens": 3117,
+        "calls": 8,
+        "recall": 100,
+        "saved": 93.46,
+        "drop": 0
+      },
+      "wiki": {
+        "tokens": 13907,
+        "calls": 12,
+        "recall": 100,
+        "saved": 70.84,
+        "drop": 0
+      },
+      "select": {
+        "tokens": 1686,
+        "calls": 12,
+        "recall": 100,
+        "saved": 96.46,
+        "drop": 0
+      },
+      "delta": {
+        "tokens": 336,
+        "calls": 4,
+        "recall": 100,
+        "saved": 99.3,
+        "drop": 0
+      },
+      "pack": {
+        "tokens": 3004,
+        "calls": 4,
+        "recall": 100,
+        "saved": 93.7,
+        "drop": 0
+      },
+      "json": {
+        "tokens": 1017,
+        "calls": 4,
+        "recall": 100,
+        "saved": 97.87,
+        "drop": 0
+      },
+      "toon": {
+        "tokens": 587,
+        "calls": 4,
+        "recall": 100,
+        "saved": 98.77,
+        "drop": 0
+      }
+    },
+    "bytes304": 0,
+    "initial": 968,
+    "repeatSaved": 66.96,
+    "toonSaved": 42.28,
+    "transport": [
+      {
+        "key": "REF100000",
+        "format": "json",
+        "tokens": 270,
+        "hit": true
+      },
+      {
+        "key": "REF100009",
+        "format": "json",
+        "tokens": 222,
+        "hit": true
+      },
+      {
+        "key": "REF100022",
+        "format": "json",
+        "tokens": 269,
+        "hit": true
+      },
+      {
+        "key": "REF100039",
+        "format": "json",
+        "tokens": 256,
+        "hit": true
+      },
+      {
+        "key": "REF100000",
+        "format": "toon",
+        "tokens": 163,
+        "hit": true
+      },
+      {
+        "key": "REF100009",
+        "format": "toon",
+        "tokens": 115,
+        "hit": true
+      },
+      {
+        "key": "REF100022",
+        "format": "toon",
+        "tokens": 161,
+        "hit": true
+      },
+      {
+        "key": "REF100039",
+        "format": "toon",
+        "tokens": 148,
+        "hit": true
+      }
+    ]
+  },
+  {
+    "name": "기술",
+    "count": 10,
+    "tasks": [
+      {
+        "question": "REF100000의 출시 일시는?",
+        "section": "일정",
+        "evidence": "출시 2027-01-01 9:30"
+      },
+      {
+        "question": "REF100001의 출시 일시는?",
+        "section": "일정",
+        "evidence": "출시 2027-02-02 10:30"
+      },
+      {
+        "question": "REF100006의 출시 일시는?",
+        "section": "일정",
+        "evidence": "출시 2027-07-07 15:30"
+      },
+      {
+        "question": "REF100009의 출시 일시는?",
+        "section": "일정",
+        "evidence": "출시 2027-10-10 18:30"
+      }
+    ],
+    "strategies": {
+      "full": {
+        "tokens": 66212,
+        "calls": 44,
+        "recall": 100,
+        "saved": 0,
+        "drop": 0
+      },
+      "search": {
+        "tokens": 8715,
+        "calls": 8,
+        "recall": 100,
+        "saved": 86.84,
+        "drop": 0
+      },
+      "wiki": {
+        "tokens": 4750,
+        "calls": 12,
+        "recall": 100,
+        "saved": 92.83,
+        "drop": 0
+      },
+      "select": {
+        "tokens": 3318,
+        "calls": 12,
+        "recall": 100,
+        "saved": 94.99,
+        "drop": 0
+      },
+      "delta": {
+        "tokens": 346,
+        "calls": 4,
+        "recall": 100,
+        "saved": 99.48,
+        "drop": 0
+      },
+      "pack": {
+        "tokens": 3104,
+        "calls": 4,
+        "recall": 100,
+        "saved": 95.31,
+        "drop": 0
+      },
+      "json": {
+        "tokens": 6389,
+        "calls": 4,
+        "recall": 100,
+        "saved": 90.35,
+        "drop": 0
+      },
+      "toon": {
+        "tokens": 4992,
+        "calls": 4,
+        "recall": 100,
+        "saved": 92.46,
+        "drop": 0
+      }
+    },
+    "bytes304": 0,
+    "initial": 6337,
+    "repeatSaved": 94.58,
+    "toonSaved": 21.87,
+    "transport": [
+      {
+        "key": "REF100000",
+        "format": "json",
+        "tokens": 1602,
+        "hit": true
+      },
+      {
+        "key": "REF100001",
+        "format": "json",
+        "tokens": 1595,
+        "hit": true
+      },
+      {
+        "key": "REF100006",
+        "format": "json",
+        "tokens": 1595,
+        "hit": true
+      },
+      {
+        "key": "REF100009",
+        "format": "json",
+        "tokens": 1597,
+        "hit": true
+      },
+      {
+        "key": "REF100000",
+        "format": "toon",
+        "tokens": 1253,
+        "hit": true
+      },
+      {
+        "key": "REF100001",
+        "format": "toon",
+        "tokens": 1246,
+        "hit": true
+      },
+      {
+        "key": "REF100006",
+        "format": "toon",
+        "tokens": 1246,
+        "hit": true
+      },
+      {
+        "key": "REF100009",
+        "format": "toon",
+        "tokens": 1247,
+        "hit": true
+      }
+    ]
+  },
+  {
+    "name": "협업",
+    "count": 16,
+    "tasks": [
+      {
+        "question": "REF100000의 승인 일시는?",
+        "section": "일정",
+        "evidence": "승인 2027-01-01 9:30"
+      },
+      {
+        "question": "REF100005의 승인 일시는?",
+        "section": "일정",
+        "evidence": "승인 2027-06-06 14:30"
+      },
+      {
+        "question": "REF100010의 승인 일시는?",
+        "section": "일정",
+        "evidence": "승인 2027-11-11 9:30"
+      },
+      {
+        "question": "REF100015의 승인 일시는?",
+        "section": "일정",
+        "evidence": "승인 2027-04-16 14:30"
+      }
+    ],
+    "strategies": {
+      "full": {
+        "tokens": 20028,
+        "calls": 68,
+        "recall": 100,
+        "saved": 0,
+        "drop": 0
+      },
+      "search": {
+        "tokens": 3295,
+        "calls": 8,
+        "recall": 100,
+        "saved": 83.55,
+        "drop": 0
+      },
+      "wiki": {
+        "tokens": 6844,
+        "calls": 12,
+        "recall": 100,
+        "saved": 65.83,
+        "drop": 0
+      },
+      "select": {
+        "tokens": 1740,
+        "calls": 12,
+        "recall": 100,
+        "saved": 91.31,
+        "drop": 0
+      },
+      "delta": {
+        "tokens": 344,
+        "calls": 4,
+        "recall": 100,
+        "saved": 98.28,
+        "drop": 0
+      },
+      "pack": {
+        "tokens": 3184,
+        "calls": 4,
+        "recall": 100,
+        "saved": 84.1,
+        "drop": 0
+      },
+      "json": {
+        "tokens": 1041,
+        "calls": 4,
+        "recall": 100,
+        "saved": 94.8,
+        "drop": 0
+      },
+      "toon": {
+        "tokens": 612,
+        "calls": 4,
+        "recall": 100,
+        "saved": 96.94,
+        "drop": 0
+      }
+    },
+    "bytes304": 0,
+    "initial": 989,
+    "repeatSaved": 66.95,
+    "toonSaved": 41.21,
+    "transport": [
+      {
+        "key": "REF100000",
+        "format": "json",
+        "tokens": 266,
+        "hit": true
+      },
+      {
+        "key": "REF100005",
+        "format": "json",
+        "tokens": 254,
+        "hit": true
+      },
+      {
+        "key": "REF100010",
+        "format": "json",
+        "tokens": 261,
+        "hit": true
+      },
+      {
+        "key": "REF100015",
+        "format": "json",
+        "tokens": 260,
+        "hit": true
+      },
+      {
+        "key": "REF100000",
+        "format": "toon",
+        "tokens": 159,
+        "hit": true
+      },
+      {
+        "key": "REF100005",
+        "format": "toon",
+        "tokens": 147,
+        "hit": true
+      },
+      {
+        "key": "REF100010",
+        "format": "toon",
+        "tokens": 154,
+        "hit": true
+      },
+      {
+        "key": "REF100015",
+        "format": "toon",
+        "tokens": 152,
+        "hit": true
+      }
+    ]
+  },
+  {
+    "name": "위키",
+    "count": 1000,
+    "tasks": [
+      {
+        "question": "REF100000의 점검 일시는?",
+        "section": "일정",
+        "evidence": "점검 2027-01-01 9:30"
+      },
+      {
+        "question": "REF100249의 점검 일시는?",
+        "section": "일정",
+        "evidence": "점검 2027-10-07 18:30"
+      },
+      {
+        "question": "REF100502의 점검 일시는?",
+        "section": "일정",
+        "evidence": "점검 2027-11-17 11:30"
+      },
+      {
+        "question": "REF100999의 점검 일시는?",
+        "section": "일정",
+        "evidence": "점검 2027-04-01 18:30"
+      }
+    ],
+    "strategies": {
+      "full": {
+        "tokens": 1257088,
+        "calls": 4004,
+        "recall": 100,
+        "saved": 0,
+        "drop": 0
+      },
+      "search": {
+        "tokens": 3416,
+        "calls": 8,
+        "recall": 100,
+        "saved": 99.73,
+        "drop": 0
+      },
+      "wiki": {
+        "tokens": 19252,
+        "calls": 12,
+        "recall": 100,
+        "saved": 98.47,
+        "drop": 0
+      },
+      "select": {
+        "tokens": 1754,
+        "calls": 12,
+        "recall": 100,
+        "saved": 99.86,
+        "drop": 0
+      },
+      "delta": {
+        "tokens": 350,
+        "calls": 4,
+        "recall": 100,
+        "saved": 99.97,
+        "drop": 0
+      },
+      "pack": {
+        "tokens": 3472,
+        "calls": 4,
+        "recall": 100,
+        "saved": 99.72,
+        "drop": 0
+      },
+      "json": {
+        "tokens": 1099,
+        "calls": 4,
+        "recall": 100,
+        "saved": 99.91,
+        "drop": 0
+      },
+      "toon": {
+        "tokens": 671,
+        "calls": 4,
+        "recall": 100,
+        "saved": 99.95,
+        "drop": 0
+      }
+    },
+    "bytes304": 0,
+    "initial": 1043,
+    "repeatSaved": 68.15,
+    "toonSaved": 38.94,
+    "transport": [
+      {
+        "key": "REF100000",
+        "format": "json",
+        "tokens": 280,
+        "hit": true
+      },
+      {
+        "key": "REF100249",
+        "format": "json",
+        "tokens": 272,
+        "hit": true
+      },
+      {
+        "key": "REF100502",
+        "format": "json",
+        "tokens": 273,
+        "hit": true
+      },
+      {
+        "key": "REF100999",
+        "format": "json",
+        "tokens": 274,
+        "hit": true
+      },
+      {
+        "key": "REF100000",
+        "format": "toon",
+        "tokens": 173,
+        "hit": true
+      },
+      {
+        "key": "REF100249",
+        "format": "toon",
+        "tokens": 165,
+        "hit": true
+      },
+      {
+        "key": "REF100502",
+        "format": "toon",
+        "tokens": 166,
+        "hit": true
+      },
+      {
+        "key": "REF100999",
+        "format": "toon",
+        "tokens": 167,
+        "hit": true
+      }
+    ]
+  },
+  {
+    "name": "복구",
+    "count": 12,
+    "tasks": [
+      {
+        "question": "REF100000의 재개 일시는?",
+        "section": "일정",
+        "evidence": "재개 2027-01-01 9:30"
+      },
+      {
+        "question": "REF100001의 재개 일시는?",
+        "section": "일정",
+        "evidence": "재개 2027-02-02 10:30"
+      },
+      {
+        "question": "REF100006의 재개 일시는?",
+        "section": "일정",
+        "evidence": "재개 2027-07-07 15:30"
+      },
+      {
+        "question": "REF100011의 재개 일시는?",
+        "section": "일정",
+        "evidence": "재개 2027-12-12 10:30"
+      }
+    ],
+    "strategies": {
+      "full": {
+        "tokens": 14896,
+        "calls": 52,
+        "recall": 100,
+        "saved": 0,
+        "drop": 0
+      },
+      "search": {
+        "tokens": 3220,
+        "calls": 8,
+        "recall": 100,
+        "saved": 78.38,
+        "drop": 0
+      },
+      "wiki": {
+        "tokens": 5527,
+        "calls": 12,
+        "recall": 100,
+        "saved": 62.9,
+        "drop": 0
+      },
+      "select": {
+        "tokens": 1737,
+        "calls": 12,
+        "recall": 100,
+        "saved": 88.34,
+        "drop": 0
+      },
+      "delta": {
+        "tokens": 521,
+        "calls": 4,
+        "recall": 100,
+        "saved": 96.5,
+        "drop": 0
+      },
+      "pack": {
+        "tokens": 3084,
+        "calls": 4,
+        "recall": 100,
+        "saved": 79.3,
+        "drop": 0
+      },
+      "json": {
+        "tokens": 1012,
+        "calls": 4,
+        "recall": 100,
+        "saved": 93.21,
+        "drop": 0
+      },
+      "toon": {
+        "tokens": 582,
+        "calls": 4,
+        "recall": 100,
+        "saved": 96.09,
+        "drop": 0
+      }
+    },
+    "bytes304": 0,
+    "initial": 960,
+    "repeatSaved": 48.52,
+    "toonSaved": 42.49,
+    "transport": [
+      {
+        "key": "REF100000",
+        "format": "json",
+        "tokens": 254,
+        "hit": true
+      },
+      {
+        "key": "REF100001",
+        "format": "json",
+        "tokens": 251,
+        "hit": true
+      },
+      {
+        "key": "REF100006",
+        "format": "json",
+        "tokens": 255,
+        "hit": true
+      },
+      {
+        "key": "REF100011",
+        "format": "json",
+        "tokens": 252,
+        "hit": true
+      },
+      {
+        "key": "REF100000",
+        "format": "toon",
+        "tokens": 147,
+        "hit": true
+      },
+      {
+        "key": "REF100001",
+        "format": "toon",
+        "tokens": 144,
+        "hit": true
+      },
+      {
+        "key": "REF100006",
+        "format": "toon",
+        "tokens": 147,
+        "hit": true
+      },
+      {
+        "key": "REF100011",
+        "format": "toon",
+        "tokens": 144,
+        "hit": true
+      }
+    ]
+  }
+]

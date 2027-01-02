@@ -521,6 +521,20 @@ function lcsMatch(a: string[], b: string[]): number[] {
   return pair;
 }
 
+// History needs only counts. Strip common edges before matching, especially for a
+// single insertion near the top of a long note. Avoid allocating full diff rows.
+export function lineChangeSummary(before: string, after: string) {
+  if (before === after) return { lines_added: 0, lines_removed: 0 };
+  const a = before ? before.split(/\r?\n/) : [];
+  const b = after ? after.split(/\r?\n/) : [];
+  let start = 0, endA = a.length, endB = b.length;
+  while (start < endA && start < endB && a[start] === b[start]) start++;
+  while (endA > start && endB > start && a[endA - 1] === b[endB - 1]) { endA--; endB--; }
+  const pairs = lcsMatch(a.slice(start, endA), b.slice(start, endB));
+  const unchanged = pairs.reduce((sum, index) => sum + Number(index >= 0), 0);
+  return { lines_added: endB - start - unchanged, lines_removed: endA - start - unchanged };
+}
+
 /**
  * Block-granular diff between two markdown revisions, matched by content.
  * A block present in both revisions (same type and text) is unchanged wherever it moved;

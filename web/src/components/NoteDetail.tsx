@@ -27,6 +27,7 @@ import { getDraftText, setDraftText, useDraftText } from "../lib/draft-store";
 import { useEditorHistoryKeys } from "../lib/use-editor-history";
 import { formatStamp, localeTag } from "../lib/note-utils";
 import { markdownToHtml } from "../lib/html-sandbox-core";
+import { MergeReview } from "./MergeReview";
 import { lineDiff } from "../lib/diff";
 import type { EditorKind } from "../lib/editor";
 import { MarkdownView } from "../lib/markdown";
@@ -77,6 +78,7 @@ const TABLE_LABELS = (t: ReturnType<typeof createTranslator>) => ({
 });
 
 export type EditConflict = {
+  baseVersion?: number;
   draft: string;
   latest: string;
   folderMine: string;
@@ -126,6 +128,7 @@ export interface NoteDetailProps {
   editSaving: boolean;
   editError: string | null;
   setEditError: Dispatch<SetStateAction<string | null>>;
+  mergeToken?: string;
   editConflict: EditConflict | null;
   setEditConflict: Dispatch<SetStateAction<EditConflict | null>>;
   editorTab: "write" | "preview";
@@ -446,7 +449,7 @@ export function NoteDetail({
   editSaving,
   editError,
   setEditError,
-  editConflict,
+  editConflict, mergeToken,
   setEditConflict,
   editorTab,
   setEditorTab,
@@ -637,7 +640,7 @@ export function NoteDetail({
     if (editConflict) return;
     if (baseVersion.current !== detail.version) {
       setEditConflict({
-        draft: getDraftText("edit"), latest: detail.content_md,
+        baseVersion: baseVersion.current, draft: getDraftText("edit"), latest: detail.content_md,
         folderMine: editFolder, folderTheirs: detail.folder ?? "",
       });
       return;
@@ -1087,9 +1090,6 @@ export function NoteDetail({
                       >
                         <div className="mb-1.5 flex flex-wrap items-baseline justify-between gap-2">
                           <span className="font-bold">{t("note.conflictTitle")}</span>
-                          <span className="text-[12px]" style={{ color: "var(--muted)" }}>
-                            {t("note.conflictHint")}
-                          </span>
                         </div>
                         {editConflict.folderMine.trim() !== editConflict.folderTheirs.trim() && (
                           <p className="mb-1.5 text-[12px]" style={{ color: "var(--muted)" }}>
@@ -1098,71 +1098,84 @@ export function NoteDetail({
                             <code>{editConflict.folderTheirs.trim() || "—"}</code>
                           </p>
                         )}
-                        <div className="mb-1 flex flex-wrap items-center gap-2 text-[12px]" style={{ color: "var(--muted)" }}>
-                          <span style={{ color: "var(--error-text)" }}>− {t("note.conflictMine")}</span>
-                          <span style={{ color: "var(--success-text)" }}>+ {t("note.conflictTheirs")}</span>
-                        </div>
-                        <div
-                          className="max-h-40 overflow-y-auto rounded-lg border p-2 font-mono text-[12px] leading-relaxed"
-                          style={{ backgroundColor: "var(--bg)", borderColor: "var(--border)" }}
-                        >
-                          {lineDiff(editConflict.draft, editConflict.latest).map((row, idx) => (
-                            <div
-                              key={idx}
-                              className="whitespace-pre-wrap px-1"
-                              style={{
-                                backgroundColor:
-                                  row.type === "add"
-                                    ? "rgba(52, 211, 153, 0.14)"
-                                    : row.type === "del"
-                                      ? "rgba(248, 113, 113, 0.14)"
-                                      : undefined,
-                                color: row.type === "add" ? "var(--success-text)" : row.type === "del" ? "var(--error-text)" : "var(--muted)",
+                        <MergeReview key={detail.id + ":" + detail.version} id={detail.id} token={mergeToken}
+                          version={editConflict.baseVersion ?? baseVersion.current} mine={editConflict.draft} latest={editConflict.latest}
+                          actor={detail.last_actor} t={t} apply={body => {
+                            baseVersion.current = detail.version;
+                            setDraftText("edit", body);
+                            setEditFolderBase(editConflict.folderTheirs);
+                            setEditConflict(null);
+                            setEditError(null);
+                            setEditorTab("write");
+                          }}>
+                          {() => <>
+                          <div className="mb-1 flex flex-wrap items-center gap-2 text-[12px]" style={{ color: "var(--muted)" }}>
+                            <span style={{ color: "var(--error-text)" }}>− {t("note.conflictMine")}</span>
+                            <span style={{ color: "var(--success-text)" }}>+ {t("note.conflictTheirs")}</span>
+                          </div>
+                          <div
+                            className="max-h-40 overflow-y-auto rounded-lg border p-2 font-mono text-[12px] leading-relaxed"
+                            style={{ backgroundColor: "var(--bg)", borderColor: "var(--border)" }}
+                          >
+                            {lineDiff(editConflict.draft, editConflict.latest).map((row, idx) => (
+                              <div
+                                key={idx}
+                                className="whitespace-pre-wrap px-1"
+                                style={{
+                                  backgroundColor:
+                                    row.type === "add"
+                                      ? "var(--diff-add)"
+                                      : row.type === "del"
+                                        ? "var(--diff-remove)"
+                                        : undefined,
+                                  color: row.type === "add" ? "var(--success-text)" : row.type === "del" ? "var(--error-text)" : "var(--muted)",
+                                }}
+                              >
+                                {`${row.type === "add" ? "+ " : row.type === "del" ? "- " : "  "}${row.text}`}
+                              </div>
+                            ))}
+                          </div>
+                          <div className="mt-2 flex flex-wrap justify-end gap-1.5">
+                            <button
+                              type="button"
+                              onClick={() => {
+                                // Put the user's own words back into the editor; the latest version is
+                                // already the base, so the next save is a normal edit on top of it.
+                                baseVersion.current = detail.version;
+                                setDraftText("edit", editConflict.draft);
+                                if (editConflict.folderMine.trim() !== editConflict.folderTheirs.trim()) {
+                                  setEditFolder(editConflict.folderMine);
+                                  setEditFolderBase(editConflict.folderTheirs);
+                                }
+                                setEditConflict(null);
+                                showToast(t("note.conflictRestored"));
                               }}
+                              className="stitch-btn min-h-11 px-3 text-xs text-white"
+                              style={{ backgroundColor: "var(--accent)" }}
                             >
-                              {`${row.type === "add" ? "+ " : row.type === "del" ? "- " : "  "}${row.text}`}
-                            </div>
-                          ))}
-                        </div>
-                        <div className="mt-2 flex flex-wrap justify-end gap-1.5">
-                          <button
-                            type="button"
-                            onClick={() => {
-                              // Put the user's own words back into the editor; the latest version is
-                              // already the base, so the next save is a normal edit on top of it.
-                              baseVersion.current = detail.version;
-                              setDraftText("edit", editConflict.draft);
-                              if (editConflict.folderMine.trim() !== editConflict.folderTheirs.trim()) {
-                                setEditFolder(editConflict.folderMine);
-                                setEditFolderBase(editConflict.folderTheirs);
-                              }
-                              setEditConflict(null);
-                              showToast(t("note.conflictRestored"));
-                            }}
-                            className="stitch-btn min-h-11 px-3 text-xs text-white"
-                            style={{ backgroundColor: "var(--accent)" }}
-                          >
-                            {t("note.conflictUseMine")}
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => {
-                              // Replace means replace: the editor now holds the winning text.
-                              baseVersion.current = detail.version;
-                              setDraftText("edit", editConflict.latest);
-                              if (editConflict.folderMine.trim() !== editConflict.folderTheirs.trim()) {
-                                setEditFolder(editConflict.folderTheirs);
-                                setEditFolderBase(editConflict.folderTheirs);
-                              }
-                              setEditConflict(null);
-                              setEditError(null);
-                            }}
-                            className="stitch-btn min-h-11 px-3 text-xs"
-                            style={{ backgroundColor: "var(--bg)" }}
-                          >
-                            {t("note.conflictUseTheirs")}
-                          </button>
-                        </div>
+                              {t("note.conflictUseMine")}
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                // Replace means replace: the editor now holds the winning text.
+                                baseVersion.current = detail.version;
+                                setDraftText("edit", editConflict.latest);
+                                if (editConflict.folderMine.trim() !== editConflict.folderTheirs.trim()) {
+                                  setEditFolder(editConflict.folderTheirs);
+                                  setEditFolderBase(editConflict.folderTheirs);
+                                }
+                                setEditConflict(null);
+                                setEditError(null);
+                              }}
+                              className="stitch-btn min-h-11 px-3 text-xs"
+                              style={{ backgroundColor: "var(--bg)" }}
+                            >
+                              {t("note.conflictUseTheirs")}
+                            </button>
+                          </div>
+                          </>}
+                        </MergeReview>
                       </div>
                     )}
                     {draftFailed && (

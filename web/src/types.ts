@@ -145,9 +145,12 @@ export interface TrashRow {
 }
 
 export interface HistoryRow {
+  edit_reason?: string | null;
+  change_summary?: { lines_added: number; lines_removed: number };
+  previewState?: "loading" | "failed";
   id: string;
   version: number;
-  content: string | null;
+  content?: string | null;
   reason: string;
   actor: string;
   actor_kind?: "human" | "agent";

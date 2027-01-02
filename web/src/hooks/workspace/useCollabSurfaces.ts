@@ -300,10 +300,11 @@ export function useCollabSurfaces(deps: CollabDeps) {
     setHistoryCurrent(detail.version);
     try {
       // Snapshot bodies are opt-in since 2026-12-23 (default history is metadata only).
-      const res = await fetch(`/api/v1/pages/${encodeURIComponent(targetId)}/history?fields=full`, { headers: authHeaders() });
+      const res = await fetch(`/api/v1/pages/${encodeURIComponent(targetId)}/history?fields=meta`, { headers: authHeaders() });
       if (openNoteIdRef.current !== targetId) return;
       if (res.ok) {
         const data = await res.json();
+        if (openNoteIdRef.current !== targetId) return;
         setHistoryRows((data.items ?? []) as HistoryRow[]);
         setHistoryCurrent(Number(data.current?.version ?? detail.version));
       } else {
@@ -313,6 +314,29 @@ export function useCollabSurfaces(deps: CollabDeps) {
       if (openNoteIdRef.current === targetId) showToast(t("error.actionFailed"));
     } finally {
       setHistoryBusy(false);
+    }
+  };
+
+  const selectHistory = async (id: string) => {
+    const row = historyRows.find(item => item.id === id);
+    if (!detail || !row) return;
+    setHistoryPick(id);
+    if (row.redacted || row.content != null || row.previewState === "loading") return;
+    const targetId = detail.id;
+    const update = (patch: Partial<HistoryRow>) => {
+      if (openNoteIdRef.current === targetId) {
+        setHistoryRows(rows => rows.map(item => item.id === id ? { ...item, ...patch } : item));
+      }
+    };
+    update({ previewState: "loading" });
+    try {
+      const res = await fetch(`/api/v1/pages/${encodeURIComponent(targetId)}/history?version=${row.version}`, { headers: authHeaders() });
+      const item = res.ok ? (await res.json()).item : null;
+      if (item?.redacted) update({ redacted: true, previewState: undefined });
+      else if (typeof item?.content === "string" && item.id === id) update({ content: item.content, previewState: undefined });
+      else update({ previewState: "failed" });
+    } catch {
+      update({ previewState: "failed" });
     }
   };
 
@@ -348,6 +372,6 @@ export function useCollabSurfaces(deps: CollabDeps) {
 
   return {
     copyText, loadTokens, openInvite, createInvite, shareInvite, changeTokenRole, revokeToken,
-    openTrash, restoreTrashed, purgeTrashed, openHistory, restoreVersion,
+    openTrash, restoreTrashed, purgeTrashed, openHistory, selectHistory, restoreVersion,
   };
 }

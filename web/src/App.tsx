@@ -175,7 +175,7 @@ export function App() {
     myRole, myName, myActorId, avatarsOpen, setAvatarsOpen, avatarActors, inviteOpen, setInviteOpen, inviteKind, setInviteKind, inviteName, setInviteName, inviteRole, setInviteRole,
     inviteBusy, inviteMsg, setInviteMsg, inviteOutput, setInviteOutput, inviteShare, setInviteShare, tokens, tokensLoading, tokensError, trashOpen,
     setTrashOpen, trashRows, trashBusy, historyOpen, setHistoryOpen, historyRows, historyCurrent, historyPick,
-    setHistoryPick, historyBusy, comments, commentsLoading, commentsError, commentDraft, setCommentDraft,
+    selectHistory, historyBusy, comments, commentsLoading, commentsError, commentDraft, setCommentDraft,
     commentReplyTo, setCommentReplyTo,
     updateReady, reloadForUpdate,
     commentBusy, commentFileRef, toast, draftRef, editRef, toolbarFileRef, composerFull, setComposerFull,
@@ -959,6 +959,7 @@ export function App() {
                 editSaving={editSaving}
                 editError={editError}
                 setEditError={setEditError}
+                mergeToken={token}
                 editConflict={editConflict}
                 setEditConflict={setEditConflict}
                 editorTab={editorTab}
@@ -1178,7 +1179,7 @@ export function App() {
           historyRows={historyRows}
           historyCurrent={historyCurrent}
           historyPick={historyPick}
-          setHistoryPick={setHistoryPick}
+          setHistoryPick={selectHistory}
           historyDiff={historyDiff}
           setHistoryDiff={setHistoryDiff}
           historyPreview={historyPreview}
