@@ -12,6 +12,7 @@
     "build:server": "tsc -p tsconfig.build.json",
     "start:node": "node dist/node.js",
     "test": "vitest run --api.host 127.0.0.1 --pool=forks",
+    "test:changed": "vitest run --changed --api.host 127.0.0.1 --pool=forks",
     "test:workerd": "vitest run --config vitest.workerd.config.ts",
     "typecheck": "tsc --noEmit",
     "bench": "npm run build:server && node scripts/bench-payload.mjs",

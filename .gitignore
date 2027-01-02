@@ -21,3 +21,6 @@ wrangler.staging.jsonc
 
 # The 3D graph stage is a build output (web/vite.graph3d.config.ts → web/public/graph3d/).
 web/public/graph3d/
+
+# Local code index from bloodmap (per-machine, rebuilt on demand).
+.bloodmap/
