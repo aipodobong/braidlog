@@ -1,30 +1,27 @@
 import { prepareLifecycle } from "../notes/lifecycle.js";
 import { withReadTiming } from "../http/timing.js";
-import { buildNoteStatus, cell, metaCounts, noteShareState, noteTags, shareToon } from "../notes/status.js";
-import { computeIncrementalRead, diffToon, outlineHeadings, outlineToon, readJson, readToon, validMaxBytes } from "../notes/incremental.js";
+import { noteShareState } from "../notes/status.js";
+import { outlineHeadings } from "../notes/incremental.js";
+import { parseReadOptionsFromQuery } from "../notes/read-options.js";
+import { readNoteCore } from "../notes/read.js";
 import { blogTransition } from "../../lib/blog-lifecycle.js";
 // One note: read, block patch, full replace, organise, delete and restore.
-import { MAX_TAGS, MAX_INGEST_BYTES, FILE_REF_RE } from "../constants.js";
+import { MAX_INGEST_BYTES, FILE_REF_RE } from "../constants.js";
 import { errText, errWithHint, hintsWanted, receivedFields, batchChanges } from "../errors.js";
 import { readJsonBody } from "../http/body.js";
 import { noteWebUrl } from "../http/note-url.js";
-import { etagMatches, wantsJson, weakEtagOf } from "../http/respond.js";
+import { etagMatches, weakEtagOf } from "../http/respond.js";
 import { fileReferences } from "../files/access.js";
 import { sharePiiCount } from "../../lib/public-share.js";
-import { parseExplicitTags, tagsTooLong, mergeTags, parseMemoMeta } from "../notes/meta.js";
+import { parseExplicitTags, parseMemoMeta } from "../notes/meta.js";
 import { canonicalIdPrefix } from "../../lib/note-id.js";
-import { intParam } from "../../lib/params.js";
-import { parseFieldsParam, projectFields } from "../../lib/search.js";
-import { blocksToMarkdown, classifyActor, extractHeadingsL1, extractSummaryL0, extractTitle, foldLargeBlocks, markdownToBlocks, publicBlocks, replaceCodeBlockText, stripFrontmatter } from "../../lib/note-utils.js";
-import { applyDocumentEdge, blockWindow, extractSection, scanHeadings } from "../../lib/note-section.js";
-import { filterTodos, normalizeTodoFilter, parseTodos } from "../../lib/note-todos.js";
-import { workFromRow, workToonCell } from "../../lib/note-work.js";
+import { extractHeadingsL1, extractSummaryL0, extractTitle, stripFrontmatter } from "../../lib/note-utils.js";
 import { BLOCK_OPS, applyBlockOps, type BlockOp } from "../../lib/note-edit.js";
-import { isAgentActor, carriesScope, checkNoteWrite, knownMentionActors, syncMentions, clearMentions, type GuardFailure } from "../notes/guardrails.js";
-import { createWriteTimer, logWriteTiming, nowMs, scheduleWriteTail } from "../notes/after-write.js";
+import { isAgentActor, carriesScope, checkNoteWrite, clearMentions, type GuardFailure } from "../notes/guardrails.js";
+import { createWriteTimer, logWriteTiming, nowMs } from "../notes/after-write.js";
 import { organizeNote } from "../notes/organize.js";
 import { validMutationId } from "../notes/write.js";
-import { commitNoteContent, parseEditReason, raceConflictResponse, syncNoteMentions, versionConflictResponse } from "../notes/commit.js";
+import { commitNoteContent, parseEditReason, raceConflictResponse, scheduleNoteTail, versionConflictResponse } from "../notes/commit.js";
 import type { AppContext } from "../context.js";
 import type { ApiPrefix, App, AuthIdentity, MemoRow } from "../types.js";
 
@@ -80,28 +77,10 @@ export async function resolveMemoId(
 export { outlineHeadings };
 
 export function registerNoteReadRoute(app: App, prefix: ApiPrefix, ctx: AppContext): void {
-  const { deps, actorSet, authenticate } = ctx;
+  const { deps, authenticate } = ctx;
 
   /** A short, quote-free token for a representation part of the ETag. */
   const repToken = (value: string) => weakEtagOf(value).replace(/^W\/"/, "").replace(/"$/, "");
-
-  const GET_KNOWN_PARAMS = new Set([
-    "view",
-    "format",
-    "since_version",
-    "with_share",
-    "fallback",
-    "max_bytes",
-    "fold",
-    "include",
-    "section",
-    "depth",
-    "occurrence",
-    "from",
-    "count",
-    "todos",
-    "fields",
-  ]);
 
   // The work marker (0017) changes what a page read returns without bumping `version`, so its
   // state + actor + expiry enter the ETag as a short ASCII token (the actor id may be Hangul).
@@ -157,78 +136,12 @@ export function registerNoteReadRoute(app: App, prefix: ApiPrefix, ctx: AppConte
       if (!row) return c.text(errText("page_not_found", 404).body, 404);
       if (row.status === "trashed") return c.text(errText("page_trashed", 404).body, 404);
 
-      const q = (name: string) => c.req.query(name);
-      const viewParam = (q("view") ?? "").trim().toLowerCase();
-      const view = viewParam === "summary" || viewParam === "outline" || viewParam === "meta" || viewParam === "status" ? viewParam : "full";
-      const format = (q("format") ?? "").trim().toLowerCase() === "toon" ? "toon" : "json";
-      const sinceRaw = (q("since_version") ?? "").trim();
-      const sinceVersion = /^\d+$/.test(sinceRaw) && Number(sinceRaw) > 0 ? Number(sinceRaw) : null;
-      const fallback = q("fallback");
-      if (fallback !== undefined && fallback !== "full" && fallback !== "outline") {
-        return c.text("ERR|invalid_fallback", 400);
-      }
-      const invalidLimit = () => c.text("ERR|invalid_max_bytes", 400);
-      const rawLimit = q("max_bytes");
-      const maxBytes = rawLimit === undefined ? undefined : Number(rawLimit);
-      if (rawLimit !== undefined && (!/^\d+$/.test(rawLimit) || !validMaxBytes(maxBytes))) return invalidLimit();
-      // Optional read-time block folding (vooy QA #8): `?fold=svg` (also `code`, `all`, or a
-      // comma list) replaces large fenced blocks with `[svg 3.2KB]`. It is a different
-      // representation, so it joins the ETag below.
-      const foldRaw = (q("fold") ?? "").trim().toLowerCase();
-      const foldParts = foldRaw ? foldRaw.split(/[,\s]+/).filter(Boolean) : [];
-      const foldSvg = foldParts.includes("svg") || foldParts.includes("all") || foldParts.includes("1") || foldParts.includes("true");
-      const foldCode = foldParts.includes("code") || foldParts.includes("all");
-      const foldRequested = foldSvg || foldCode;
-
-      // 2026-12-23 spot reads: section subtree, block window, todo list, field projection.
-      const sectionParam = (q("section") ?? "").trim();
-      const hasSection = sectionParam !== "";
-      const depthRaw = (q("depth") ?? "").trim();
-      const depth = depthRaw ? intParam(depthRaw, 0, 1, 6) || null : null;
-      const occurrence = intParam(q("occurrence") ?? undefined, 1, 1, 1000);
-      const fromParamRaw = q("from");
-      const hasFrom = fromParamRaw !== undefined;
-      const fromParam = (fromParamRaw ?? "").trim();
-      const countParam = intParam(q("count") ?? undefined, 20, 1, 200);
-      const todosRaw = q("todos");
-      const hasTodos = todosRaw !== undefined;
-      const regularMode = hasSection ? "section" : hasFrom ? "blocks" : hasTodos ? "todos" : view;
+      const parsed = parseReadOptionsFromQuery(new URL(c.req.url).searchParams);
+      if (!parsed.ok) return c.text("ERR|" + parsed.code, 400);
+      const { view, format, sinceVersion, fallback, maxBytes, foldRequested, foldRaw, hasSection,
+        sectionParam, depth, occurrence, hasFrom, fromParam, countParam, hasTodos, todoFilter,
+        regularMode, fieldsParam, include, withShare } = parsed.options;
       c.set("readMode", sinceVersion !== null ? "diff" : regularMode);
-      const todoFilter = normalizeTodoFilter(todosRaw);
-      const fieldsParam = parseFieldsParam(q("fields"));
-      const includeParam = (q("include") ?? "").trim().toLowerCase();
-      const include = includeParam === "blocks" || includeParam === "all" || includeParam === "none" ? includeParam : "content_md";
-      // Anything this endpoint does not recognise is named back instead of silently ignored
-      // (an agent that sent `?content=bN` or a typo should not believe it got a filtered read).
-      const unknownParams: string[] = [];
-      for (const key of new URL(c.req.url).searchParams.keys()) {
-        if (!GET_KNOWN_PARAMS.has(key) && !unknownParams.includes(key)) unknownParams.push(key);
-      }
-      const ignoredFields = unknownParams.length ? { ignored_params: unknownParams } : {};
-      const project = (body: Record<string, unknown>) =>
-        fieldsParam ? (projectFields([body], fieldsParam)[0] as Record<string, unknown>) : body;
-      const ignoredToon = unknownParams.length ? `|ignored=${unknownParams.join(",")}` : "";
-
-      // Canonical pointer (vooy QA #9): `superseded_by` travels with every read so an agent can
-      // tell a superseded snapshot from the note that replaced it.
-      const supersededBy = row.superseded_by ?? null;
-      let supersededByTitle: string | null = null;
-      if (supersededBy && regularMode !== "status") {
-        const canonical = await deps.storage
-          .first<{ title: string }>("SELECT title FROM memos WHERE id = ?", [supersededBy])
-          .catch(() => null);
-        supersededByTitle = canonical?.title ?? null;
-      }
-      // Per-note agent work marker (0017): `work` is null on a note nobody claimed.
-      const work = workFromRow(row);
-      const canonicalFields = {
-        superseded_by: supersededBy,
-        superseded_by_title: supersededByTitle,
-        superseded_by_url: supersededBy ? noteWebUrl(supersededBy) : null,
-        work,
-      };
-      const tags = noteTags(row);
-      const contentBytes = new TextEncoder().encode(row.content).byteLength;
 
       // The ETag names the representation a caller is asking for, not just the row: `view`
       // (summary/outline/full/meta/status), the `since_version` of a diff, a section/window/todo slice,
@@ -242,20 +155,16 @@ export function registerNoteReadRoute(app: App, prefix: ApiPrefix, ctx: AppConte
       else if (hasTodos) representation = `todos-${todoFilter}`;
       else representation = view;
       if (fieldsParam) representation += `-f${repToken(fieldsParam.join(","))}`;
-      if (regularMode !== "status" && include !== "content_md") representation += `-inc${include}`;
+      if ((sinceVersion !== null || regularMode !== "status") && include !== "content_md") representation += `-inc${include}`;
       if (foldRequested) representation += `-fold${foldRaw.replace(/[^a-z0-9]/g, "")}`;
       if (fallback) representation += `-fb${fallback}`;
       if (maxBytes !== undefined) representation += `-mb${maxBytes}`;
       // Link and publication changes do not bump the memo version.
-      const hasState = regularMode === "status" || regularMode === "meta";
-      const withShare = q("with_share") === "1";
+      const hasState = sinceVersion === null && (regularMode === "status" || regularMode === "meta");
       const state = hasState || withShare ? await noteShareState(deps.storage, row) : undefined;
       if (state) {
-        if (hasState && sinceVersion !== null) representation += `-${regularMode}${withShare ? "-withshare" : ""}`;
         representation += `-ws-${repToken(JSON.stringify(state))}`;
       }
-      // Only apply the opt-in suffix to representations without built-in state.
-      const share = withShare && (!hasState || sinceVersion !== null) ? state : undefined;
       const etag = pageEtag(row, representation, format);
       const baseHeaders: Record<string, string> = {
         ETag: etag,
@@ -264,36 +173,12 @@ export function registerNoteReadRoute(app: App, prefix: ApiPrefix, ctx: AppConte
         "X-Current-Version": String(row.version),
       };
       if (etagMatches(c.req.header("if-none-match"), etag)) return c.body(null, 304, baseHeaders);
-      let diffFallback: string | undefined;
-      const send = (wire: string | null) => wire === null ? invalidLimit() : c.body(wire, 200, {
-        ...baseHeaders, "Content-Type": format === "toon" ? "text/plain; charset=utf-8" : "application/json",
-      });
-      const jsonRead = (body: Record<string, unknown>, mode?: "status" | "meta") =>
-        send(readJson(row, body, maxBytes, mode ? undefined : share, mode));
-      const shareHeader = share
-        ? `|shared=${share.shared === null ? "null" : Number(share.shared)}|share_state=${share.share_state}|blog=${share.visibility?.blog ?? "unknown"}`
-        : "";
-      // Reserve the ASCII suffix before fitting the body, including truncated outlines.
-      const toonLimit = maxBytes === undefined ? undefined : maxBytes - shareHeader.length;
-      const sendToon = (wire: string | null) => send(wire && shareHeader ? wire.replace(/$/m, shareHeader) : wire);
-      const toonText = (body: string, mode?: "status" | "meta") => mode
-        ? send(readToon(row, body, maxBytes, diffFallback, mode))
-        : sendToon(readToon(row, body, toonLimit, diffFallback));
-
-      if (sinceVersion !== null) {
-        const result = await computeIncrementalRead(deps.storage, row, { sinceVersion, fallback });
-        if (result.kind !== "fallback_full") {
-          c.set("readMode", result.kind);
-          if (format === "json") return jsonRead({ ...result.body, ...ignoredFields });
-          return sendToon(result.kind === "diff" ? diffToon(result.body, toonLimit) : outlineToon(row, toonLimit, result.body));
-        }
-        c.set("readMode", regularMode);
-        diffFallback = "snapshot_not_found";
-      }
-
-      const readError = (code: string, status: 400 | 404, hint: string, extra: Record<string, unknown>) => {
+      const result = await readNoteCore(ctx, row, { ...parsed.options, state });
+      if (!result.ok) {
+        const { code, hint, status, extra } = result;
+        const error = "ERR|" + code;
+        if (code === "invalid_max_bytes") return c.text(error, 400);
         if (maxBytes !== undefined) {
-          const error = `ERR|${code}`;
           const json = hintsWanted(c);
           const wire = json ? JSON.stringify({ ok: false, error, hint, ...extra }) : `${error}\n${hint}`;
           if (new TextEncoder().encode(wire).byteLength > maxBytes) {
@@ -301,225 +186,11 @@ export function registerNoteReadRoute(app: App, prefix: ApiPrefix, ctx: AppConte
           }
         }
         return errWithHint(c, code, status, hint, extra);
-      };
-
-      // #2 섹션(헤딩) 단위 읽기: only the subtree under the named heading.
-      if (hasSection) {
-        const slice = extractSection(row.content, { heading: sectionParam, occurrence, depth });
-        if (!slice.found) {
-          return readError(
-            "section_not_found",
-            404,
-            `No heading matches '${sectionParam}'. Pass the heading text (without '#') or one of available_headings; add occurrence=<k> for duplicates.`,
-            { available_headings: slice.available },
-          );
-        }
-        if (format === "toon") {
-          return toonText(
-            [
-              `OK|mode=section|id=${row.id}|version=${row.version}|title=${cell(row.title)}|level=${slice.level}|heading=${cell(slice.text)}|block_id=${slice.block_id ?? ""}|lines=${slice.line_end - slice.line_start}${ignoredToon}`,
-              slice.content_md,
-            ].join("\n"),
-          );
-        }
-        return jsonRead(
-          project({
-            ok: true,
-            mode: "section",
-            id: row.id,
-            title: row.title,
-            version: row.version,
-            section: {
-              level: slice.level,
-              text: slice.text,
-              block_id: slice.block_id,
-              line_start: slice.line_start + 1,
-              line_end: slice.line_end,
-            },
-            content_md: slice.content_md,
-            body_md: slice.body_md,
-            bytes: new TextEncoder().encode(slice.content_md).byteLength,
-            ...canonicalFields,
-            ...ignoredFields,
-          }),
-        );
       }
-
-      // Block window read: `?from=b12&count=20` (no block id = the first `count` blocks).
-      if (hasFrom) {
-        const win = blockWindow(row.content, fromParam || null, countParam);
-        if (!win.found) {
-          return readError("invalid_target", 400, `No block '${fromParam}' in this note (blocks are b0..b${Math.max(0, win.total_blocks - 1)}). Get ids from ?view=outline or ?include=blocks.`, { total_blocks: win.total_blocks });
-        }
-        if (format === "toon") {
-          return toonText(
-            [
-              `OK|mode=blocks|id=${row.id}|version=${row.version}|title=${cell(row.title)}|from=${win.from_block_id ?? ""}|next=${win.next_block_id ?? ""}|total=${win.total_blocks}${ignoredToon}`,
-              win.content_md,
-            ].join("\n"),
-          );
-        }
-        return jsonRead(
-          project({
-            ok: true,
-            mode: "blocks",
-            id: row.id,
-            title: row.title,
-            version: row.version,
-            from_block_id: win.from_block_id,
-            next_block_id: win.next_block_id,
-            total_blocks: win.total_blocks,
-            count: win.blocks.length,
-            blocks: win.blocks,
-            content_md: win.content_md,
-            ...canonicalFields,
-            ...ignoredFields,
-          }),
-        );
-      }
-
-      // #7 Todo list read: `?todos=open|done|all` (~1 KB instead of the whole body).
-      if (hasTodos) {
-        const parsed = parseTodos(row.content);
-        const filtered = filterTodos(parsed.todos, todoFilter);
-        if (format === "toon") {
-          const lines = [
-            `OK|mode=todos|id=${row.id}|version=${row.version}|title=${cell(row.title)}|filter=${todoFilter}|total=${parsed.total}|open=${parsed.open}|done=${parsed.done}|shown=${filtered.length}${ignoredToon}`,
-            ...filtered.map((t) => `${t.block_id}|${t.index}|${t.done ? 1 : 0}|${t.line}|${cell(t.text)}`),
-          ];
-          return toonText(lines.join("\n"));
-        }
-        return jsonRead(
-          project({
-            ok: true,
-            mode: "todos",
-            id: row.id,
-            title: row.title,
-            version: row.version,
-            filter: todoFilter,
-            total: filtered.length,
-            open: parsed.open,
-            done: parsed.done,
-            all: parsed.total,
-            todos: filtered,
-            ...canonicalFields,
-            ...ignoredFields,
-          }),
-        );
-      }
-
-      if (view === "summary") {
-        if (format === "toon") {
-          return toonText(
-            `OK|mode=page|view=summary|id=${row.id}|version=${row.version}|title=${cell(row.title)}|summary_l0=${cell(row.summary_l0)}${ignoredToon}`,
-          );
-        }
-        return jsonRead(
-          project({ id: row.id, title: row.title, summary_l0: row.summary_l0, version: row.version, last_actor: row.last_actor, ...canonicalFields, ...ignoredFields }),
-        );
-      }
-      if (view === "outline") {
-        const headings = outlineHeadings(row);
-        if (format === "toon") {
-          const lines = [
-            `OK|mode=page|view=outline|id=${row.id}|version=${row.version}|title=${cell(row.title)}|headings=${headings.length}${ignoredToon}`,
-            ...headings.map((heading) => `${heading.level}|${cell(heading.text)}|${heading.block_id ?? ""}`),
-          ];
-          return toonText(lines.join("\n"));
-        }
-        return jsonRead(project({ id: row.id, title: row.title, headings, version: row.version, ...canonicalFields, ...ignoredFields }));
-      }
-
-      if (view === "status" && state) {
-        const status = buildNoteStatus(row, await actorSet(), state, tags, contentBytes, work);
-        if (format === "toon") return toonText(status.toon() + ignoredToon, view);
-        return jsonRead(project({ ...status.body, ...ignoredFields }), view);
-      }
-
-      // #9 Meta-only read: every organise field + counts, no body.
-      if (view === "meta" && state) {
-        const counts = metaCounts(row.content, contentBytes);
-        const actorKind = classifyActor(row.last_actor, await actorSet());
-        if (format === "toon") {
-          return toonText(
-            `OK|mode=page|view=meta|id=${row.id}|version=${row.version}|title=${cell(row.title)}|status=${row.status}|folder=${cell(row.folder ?? "")}|pinned=${row.pinned ? 1 : 0}|tags=${cell(tags.join(","))}|locked=${row.locked ? 1 : 0}|updated_at=${row.updated_at}|bytes=${contentBytes}|blocks=${counts.blocks}|todos_open=${counts.todos_open}|todos_done=${counts.todos_done}|superseded_by=${supersededBy ?? ""}|work=${workToonCell(work)}${shareToon(state)}${ignoredToon}`, view,
-          );
-        }
-        const metaBody: Record<string, unknown> = {
-          ok: true,
-          id: row.id,
-          title: row.title,
-          version: row.version,
-          last_actor: row.last_actor,
-          actor_kind: actorKind,
-          status: row.status,
-          folder: row.folder ?? "",
-          pinned: Boolean(row.pinned),
-          tags,
-          created_at: row.created_at,
-          updated_at: row.updated_at,
-          locked: Boolean(row.locked),
-          locked_by: row.locked_by ?? null,
-          locked_at: row.locked_at ?? null,
-          content_bytes: contentBytes,
-          counts,
-          ...state,
-          ...canonicalFields,
-          ...(include === "none" ? {} : {
-            insight_version: row.insight_version ?? null,
-            insight_updated_at: row.insight_updated_at ?? null,
-          }),
-          ...ignoredFields,
-        };
-        return jsonRead(project(metaBody), view);
-      }
-
-      // #2/#6: the read view now carries the note's tag list, so an agent can see what it is
-      // about to edit (and what PUT/PATCH would keep) without re-parsing `content_md`.
-      const foldResult = foldRequested && (include === "content_md" || include === "all")
-        ? foldLargeBlocks(row.content, { svg: foldSvg, code: foldCode })
-        : { content: row.content, folded: [] as Array<{ lang: string; bytes: number; placeholder: string }> };
-      if (format === "toon") {
-        const header = `OK|mode=page|view=full|id=${row.id}|version=${row.version}|status=${row.status}|folder=${cell(row.folder ?? "")}|pinned=${row.pinned ? 1 : 0}|tags=${cell(tags.join(","))}|title=${cell(row.title)}|work=${workToonCell(work)}${include === "none" ? `|bytes=${contentBytes}` : ""}${diffFallback ? `|diff_fallback=${diffFallback}` : ""}${ignoredToon}`;
-        return toonText(include === "none" ? header : `${header}\n${foldResult.content}`);
-      }
-
-      const res: Record<string, unknown> = {
-        id: row.id,
-        title: row.title,
-        version: row.version,
-        last_actor: row.last_actor,
-        actor_kind: classifyActor(row.last_actor, await actorSet()),
-        status: row.status,
-        folder: row.folder ?? "",
-        pinned: Boolean(row.pinned),
-        tags,
-        created_at: row.created_at,
-        updated_at: row.updated_at,
-        locked: Boolean(row.locked),
-        locked_by: row.locked_by ?? null,
-        locked_at: row.locked_at ?? null,
-        ...canonicalFields,
-      };
-      // `include=none` is the metadata-only read: no body, no blocks and no insight (940 chars
-      // that used to ride along on every full read regardless of what was asked for).
-      if (include === "none") {
-        res.content_bytes = contentBytes;
-        res.include = "none";
-      } else {
-        // The insight belongs to this note, so it travels with it: a reader who reopens the note
-        // (or another device that opens it) sees the last generated insight instead of an empty
-        // panel, and `insight_version < version` is what marks it stale.
-        res.insight_md = row.insight_md ?? null;
-        res.insight_version = row.insight_version ?? null;
-        res.insight_updated_at = row.insight_updated_at ?? null;
-      }
-      if (include === "content_md" || include === "all") res.content_md = foldResult.content;
-      if (foldRequested && include !== "none") res.folded_blocks = foldResult.folded;
-      if (include === "blocks" || include === "all") res.blocks = publicBlocks(markdownToBlocks(row.content));
-      if (diffFallback) res.diff_fallback = diffFallback;
-      if (unknownParams.length) res.ignored_params = unknownParams;
-      return jsonRead(project(res));
+      c.set("readMode", result.mode);
+      return c.body(result.wire, 200, {
+        ...baseHeaders, "Content-Type": format === "toon" ? "text/plain; charset=utf-8" : "application/json",
+      });
     });
 
 }
@@ -653,7 +324,7 @@ export function registerNoteBlockRoutes(app: App, prefix: ApiPrefix, ctx: AppCon
 }
 
 export function registerNoteWriteRoutes(app: App, prefix: ApiPrefix, ctx: AppContext): void {
-  const { deps, actorSet, safeSyncWikilinkEdges, syncRenamedWikilinks, computeTags, memoWriteApplied, memoIngestHash, lintNote, authenticate, emitChange } = ctx;
+  const { deps, actorSet, lintNote, authenticate, emitChange } = ctx;
 
     // 6b. Replace Full Markdown (optimistic locking)
     app.put(`${prefix}/pages/:id`, async (c) => {
@@ -714,123 +385,23 @@ export function registerNoteWriteRoutes(app: App, prefix: ApiPrefix, ctx: AppCon
       if (!reason.ok) return c.text(errText("invalid_edit_reason", 400).body, 400);
       const explicitTags = parseExplicitTags(parsedBody.tags);
       if (!explicitTags.ok) return c.text(errText(explicitTags.code, 400).body, 400);
-      const guarded = guardResponse(c, checkNoteWrite(auth, row, { targetFolder: meta.folder ?? null }));
-      if (guarded) return guarded;
-      if (parsedBody.expected_version !== row.version) {
-        return versionConflictResponse(c, deps, row, parsedBody.expected_version, await actorSet());
-      }
-
       const nextContent = stripFrontmatter(raw);
-      // #3: a body that is *only* frontmatter strips down to nothing. Refusing it here keeps the
-      // note as it was instead of writing an empty memo and bumping the version for it.
-      if (!nextContent.trim()) return c.text(errText("empty_content", 400).body, 400);
-      const nextTitle = extractTitle(nextContent);
-      const nextVersion = row.version + 1;
-      const now = new Date().toISOString();
-      const nextTags =
-        explicitTags.tags !== undefined
-          ? mergeTags(explicitTags.tags, nextContent)
-          : computeTags(row.tags_json, row.content, nextContent);
-      // #1/#2: one note takes at most 40 tags, the same ceiling as ingest and import.
-      if (nextTags.length > MAX_TAGS) return c.text(errText("too_many_tags", 400).body, 400);
-      if (tagsTooLong(nextTags)) return c.text(errText("tag_too_long", 400).body, 400);
-      const nextHash = await memoIngestHash(nextContent);
-      const nextFolder = meta.folder ?? (row.folder ?? "");
-      const nextPinned = meta.pinned === undefined ? Number(row.pinned ?? 0) : meta.pinned ? 1 : 0;
-      const nextStatus = meta.status ?? (row.status === "archived" ? "archived" : "normal");
-
-      // See PATCH above: the optimistic lock and its history snapshot commit together, and the
-      // ingest-hash clash is decided inside the same statement instead of a second round trip.
-      const mutationId = parsedBody.mutation_id ?? crypto.randomUUID();
-      const snapshotId = crypto.randomUUID();
-      const putRes = await timer.step("batch", () => deps.storage.batch([
-        {
-          sql: `UPDATE memos SET content = ?, title = ?, summary_l0 = ?, headings_json = ?, tags_json = ?, version = ?, last_actor = ?, updated_at = ?, ingest_hash = CASE WHEN EXISTS (SELECT 1 FROM memos WHERE ingest_hash = ? AND id != ?) THEN NULL ELSE ? END, folder = ?, pinned = ?, status = ?, mutation_id = ?
-                WHERE id = ? AND version = ? AND status != 'trashed'${isAgentActor(auth) ? " AND locked = 0" : ""}`,
-          params: [
-            nextContent,
-            nextTitle,
-            extractSummaryL0(nextContent),
-            JSON.stringify(extractHeadingsL1(nextContent)),
-            JSON.stringify(nextTags),
-            nextVersion,
-            auth.agentId,
-            now,
-            nextHash,
-            id,
-            nextHash,
-            nextFolder,
-            nextPinned,
-            nextStatus,
-            mutationId,
-            id,
-            Number(parsedBody.expected_version),
-          ],
-        },
-        {
-          sql: `INSERT INTO memo_snapshots (id, memo_id, version, content, reason, actor, created_at, edit_reason)
-                SELECT ?, ?, ?, ?, 'edit', ?, ?, ?
-                WHERE EXISTS (SELECT 1 FROM memos WHERE id = ? AND version = ? AND content = ? AND mutation_id = ? AND status != 'trashed')
-                  AND NOT EXISTS (SELECT 1 FROM memo_snapshots WHERE memo_id = ? AND version = ?)`,
-          params: [
-            snapshotId,
-            id,
-            row.version,
-            row.content,
-            auth.agentId,
-            now,
-            reason.value,
-            id,
-            nextVersion,
-            nextContent,
-            mutationId,
-            id,
-            row.version,
-          ],
-        },
-      ]));
-      // D-2: the snapshot above is inserted only when this transaction's own UPDATE landed (the
-      // row is at `nextVersion` with exactly `nextContent`), so a lost lock never leaves a second,
-      // duplicate history entry behind.
-      if (batchChanges(putRes[0]) !== 1 && !(await memoWriteApplied(id, nextVersion, nextContent, mutationId, snapshotId))) {
-        return raceConflictResponse(c, deps, actorSet, id, Number(parsedBody.expected_version));
-      }
-      // Derived state after the commit — see PATCH above. On Workers the response leaves at
-      // once and this lands behind `ctx.waitUntil`.
-      await scheduleWriteTail(c, "put.page", id, timer, [
-        ["tail.wikilinks", () => safeSyncWikilinkEdges(id, nextContent)],
-        ["tail.wikilink_rename", nextTitle !== row.title ? () => syncRenamedWikilinks(id, nextTitle) : null],
-        ["tail.mentions", () => syncNoteMentions(deps, actorSet, id, nextContent, auth.agentId)],
-        [
-          "tail.vector",
-          deps.vector
-            ? () => deps.vector!.upsert(id, `${nextTitle}\n${nextContent}`, { status: "normal" }).catch(() => undefined)
-            : null,
-        ],
-      ]);
-
-      await emitChange(c, "note.updated", { id, title: nextTitle, version: nextVersion }, auth.agentId, {
-        via: "put",
-        folder: nextFolder,
-        tags: nextTags,
+      const committed = await commitNoteContent({
+        c, ctx, row, auth, nextContent, expectedVersion: parsedBody.expected_version,
+        reason: "edit", route: "put.page", via: "put", editReason: reason.value, timer,
+        mutationId: parsedBody.mutation_id, meta, explicitTags: explicitTags.tags,
       });
-      // Lint after the commit: the note is already saved when these are computed, so a slow read
-      // here can cost the writer milliseconds but never their edit.
-      const lint = await lintNote(nextContent, nextTitle);
+      if (!committed.ok) {
+        if (committed.code === "guard") return guardResponse(c, committed.guard)!;
+        if (committed.code === "conflict") {
+          return raceConflictResponse(c, deps, actorSet, id, parsedBody.expected_version);
+        }
+        return c.text(errText(committed.code, 400).body, 400);
+      }
+      const lint = await lintNote(nextContent, committed.title);
       logWriteTiming("put.page", id, timer, { phase: "response" });
-      // `title` travels back with the save: the list row, the breadcrumb and the document title
-      // all read it from this answer instead of re-reading the note to find out what it became.
       return c.json({
-        ok: true,
-        id,
-        version: nextVersion,
-        title: nextTitle,
-        folder: nextFolder,
-        pinned: Boolean(nextPinned),
-        status: nextStatus,
-        tags: nextTags,
-        mutation_id: mutationId,
-        updated_at: now,
+        ...committed,
         url: noteWebUrl(id),
         ...(usedContentAlias ? { deprecated_fields: ["content"] } : {}),
         ...(lint.warnings.length ? { warnings: lint.warnings } : {}),
@@ -1047,6 +618,7 @@ export function registerNoteDeleteRoutes(app: App, prefix: ApiPrefix, ctx: AppCo
         for (const m of exists.content.matchAll(FILE_REF_RE)) fileKeys.add(m[1]);
         await deps.storage.batch([
           { sql: "DELETE FROM memo_snapshots WHERE memo_id = ?", params: [id] },
+          { sql: "DELETE FROM derived_failures WHERE memo_id = ?", params: [id] },
           { sql: "DELETE FROM comments WHERE memo_id = ?", params: [id] },
           { sql: "DELETE FROM edges WHERE memo_id = ? OR src_id = ? OR dst_id = ?", params: [id, id, id] },
           // A purged note must not keep a public share link alive or stay a wikilink target.
@@ -1132,6 +704,10 @@ export function registerNoteDeleteRoutes(app: App, prefix: ApiPrefix, ctx: AppCo
       const nextTags = computeTags(row.tags_json, row.content, clean);
 
       if (nextTitle === row.title && nextL0 === row.summary_l0 && nextHeadings === row.headings_json && JSON.stringify(nextTags) === row.tags_json) {
+        const pending = await deps.storage.first(
+          "SELECT 1 FROM derived_failures WHERE memo_id = ? AND resolved_at IS NULL LIMIT 1", [id],
+        );
+        if (pending) await scheduleNoteTail(null, ctx, "reindex", createWriteTimer(), row, true);
         return c.json({ ok: true, id, version: row.version, unchanged: 1 });
       }
       const plan = await prepareLifecycle(ctx, c, c.get("auth"), row, "organize", "reindex", {
@@ -1139,9 +715,9 @@ export function registerNoteDeleteRoutes(app: App, prefix: ApiPrefix, ctx: AppCo
       });
       const result = await plan.finish(await deps.storage.batch(plan.statements));
       if (!result) return raceConflictResponse(c, deps, actorSet, id, row.version);
-      if (deps.vector) {
-        await deps.vector.upsert(id, `${nextTitle}\n${clean}`, { status: "normal" }).catch(() => {});
-      }
+      await scheduleNoteTail(null, ctx, "reindex", createWriteTimer(), {
+        ...row, title: nextTitle, content: clean, version: result.version,
+      }, true);
       return c.json({ ok: true, id, version: result.version, unchanged: 0 });
     });
 

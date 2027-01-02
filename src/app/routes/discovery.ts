@@ -1,3 +1,4 @@
+import { readProperties } from "../notes/read-options.js";
 // Discovery files that need no credential: `llms.txt` and the OpenAPI document.
 import { respondTextWithEtag } from "../http/respond.js";
 import type { App } from "../types.js";
@@ -235,9 +236,12 @@ export function registerDiscoveryRoutes(app: App): void {
               name: "since_version",
               in: "query",
               required: false,
-              description: "Positive integer. Returns `{ mode: \"diff\", changed_blocks, removed_block_ids, unchanged_count }`; falls back to full with `diff_fallback: \"snapshot_not_found\"` when no snapshot exists",
+              description: "Takes precedence over all other modes. Positive integer. Returns `{ mode: \"diff\", changed_blocks, removed_block_ids, unchanged_count }`; falls back to full (or fallback=outline) with `diff_fallback: \"snapshot_not_found\"` when no snapshot exists",
               schema: { type: "integer", minimum: 1 },
             },
+            { name: "max_bytes", in: "query", description: "UTF-8 response limit. If required metadata cannot fit, returns 400.", schema: readProperties.max_bytes as { type: "integer"; minimum: number; maximum: number } },
+            { name: "fallback", in: "query", description: "Missing snapshot response, default full", schema: readProperties.fallback as { type: "string"; enum: string[] } },
+            { name: "with_share", in: "query", description: "1 or true adds shared, share_state and visibility without credentials", schema: { type: "string", enum: ["1", "true", "0", "false"] } },
             { name: "section", in: "query", required: false, description: "heading text (without `#`, h1–h6): return only that section's subtree (`content_md`, `body_md`, `section: {level,text,block_id,line_start,line_end}`) with its own ETag; 404 ERR|section_not_found lists `available_headings`", schema: { type: "string" } },
             { name: "depth", in: "query", required: false, description: "with `section`: how many heading levels below the section heading to include (1..6)", schema: { type: "integer", minimum: 1, maximum: 6 } },
             { name: "occurrence", in: "query", required: false, description: "with `section`: which duplicate heading to pick (1-based, default 1)", schema: { type: "integer", minimum: 1 } },
@@ -249,8 +253,20 @@ export function registerDiscoveryRoutes(app: App): void {
             { name: "fold", in: "query", required: false, description: "read-time folding of fenced blocks ≥512 B: `svg`, `code`, `all`", schema: { type: "string" } },
           ],
           responses: {
-            "200": { description: "Page detail" },
+            "200": {
+              description: "Page detail. status, meta and with_share=1 include link and publication state.",
+              content: {
+                "application/json": { schema: { type: "object", properties: {
+                  shared: { type: ["boolean", "null"] },
+                  share_state: { type: "string", enum: ["public", "private", "unknown"] },
+                  visibility: { type: ["object", "null"] },
+                } } },
+                "text/plain": { schema: { type: "string" } },
+              },
+            },
             "304": { description: "Nothing changed since the If-None-Match ETag" },
+            "400": { description: "ERR|invalid_view, ERR|invalid_since_version or another invalid read option" },
+            "503": { description: "ERR|storage_unavailable. Retry-After: 2" },
             "404": { description: "`ERR|page_not_found` for an unknown id, `ERR|page_trashed` for a note in the trash (still bodyless; a trashed note is never served), `ERR|section_not_found` with available_headings" },
           },
         },
@@ -393,7 +409,11 @@ export function registerDiscoveryRoutes(app: App): void {
           responses: { "200": { description: "Activity timeline" } },
         },
       },
-      "/api/v1/pages/{id}/restore": { post: { summary: "Restore soft-deleted note", responses: { "200": { description: "Restored" } } } },
+      "/api/v1/pages/{id}/restore": { post: { summary: "Restore privately by default. Explicitly republish the approved link or blog. Existing expires_at is preserved, expired links still return 404. Set expires_in_days or expires_at via POST /pages/{id}/share.",
+        parameters: [{ name: "id", in: "path", required: true, schema: { type: "string" } }],
+        requestBody: { content: { "application/json": { schema: { type: "object", properties: {
+          republish_link: { type: "boolean", default: false }, republish_blog: { type: "boolean", default: false },
+        } } } } }, responses: { "200": { description: "Restored" } } } },
       "/api/v1/pages/{id}/history": {
         get: {
           summary: "Version history: memo_snapshots newest first. Default `fields=meta` returns metadata only (id, version, reason, actor, actor_kind, created_at, edit_reason, title, content_bytes) — no snapshot bodies; `?fields=full` includes `content`; `?version=N` reads one snapshot with its body; `?diff=from..to` (or `since=from&to=to`, `current` allowed) diffs any two versions in one call. Short id prefixes work. In READ_ONLY_DEMO an anonymous read returns `redacted: true` items without `content`.",
@@ -745,7 +765,15 @@ export function registerDiscoveryRoutes(app: App): void {
         post: {
           summary: "Mint a revocable public share token `shr_...` for the note (idempotent: the existing token is returned)",
           parameters: [{ name: "id", in: "path", required: true, schema: { type: "string" } }],
-          responses: { "201": { description: "{ ok, id, shared: true, token, path, created_at }" }, "403": { description: "ERR|folder_scope_denied" }, "404": { description: "ERR|page_not_found" } },
+          description: "Approve the current copy. Omission preserves expiry. Use either expires_in_days or a future ISO expires_at within 366 days. Null expires_at removes expiry. After expiry public reads return 404.",
+          requestBody: { content: { "application/json": { schema: {
+            type: "object", not: { required: ["expires_in_days", "expires_at"] },
+            properties: {
+              expires_in_days: { type: "integer", minimum: 1, maximum: 365 },
+              expires_at: { type: ["string", "null"], format: "date-time" },
+            },
+          } } } },
+          responses: { "201": { description: "{ ok, id, shared, token, path, created_at, expires_at, expired }" }, "400": { description: "ERR|invalid_expires_at or ERR|pii_detected" }, "403": { description: "ERR|folder_scope_denied" }, "404": { description: "ERR|page_not_found" } },
         },
         delete: {
           summary: "Revoke the note's public share link",

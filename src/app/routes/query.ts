@@ -1,3 +1,5 @@
+import type { StatementSpec } from "../../storage/adapter.js";
+import { withStorageRetry } from "../../storage/transient.js";
 import { LINK_SQL, linkVisibility, type LinkRow, noteVisibility, visibilityFilter, visibilityPosts } from "../notes/visibility.js";
 // Search or list notes (`GET /{prefix}/query`), and the one implementation MCP `query_notes`
 // calls too so both surfaces rank, page and clamp the same way.
@@ -61,6 +63,9 @@ export function isNoiseQuery(raw: string): boolean {
 
 export async function executeNoteQuery(ctx: AppContext, input: QueryInput): Promise<QueryOutcome> {
   const { deps, actorSet, expandQueryCached } = ctx;
+  // These count/list pairs contain only SELECTs. D1StorageAdapter.batch also serves
+  // writes, so retry here where we know the whole group is safe to replay.
+  const readBatch = (statements: StatementSpec[]) => withStorageRetry(() => deps.storage.batch(statements));
 
   const q = String(input.q ?? "").trim();
   const limitInfo = intParamClamped(input.limit === undefined || input.limit === null ? undefined : String(input.limit), 10, 1, 50);
@@ -255,7 +260,7 @@ export async function executeNoteQuery(ctx: AppContext, input: QueryInput): Prom
     const listParams = useKeyset
       ? [...filterParams, listKeyset!.pinned, listKeyset!.pinned, listKeyset!.updatedAt, listKeyset!.updatedAt, listKeyset!.id, limit + 1]
       : [...filterParams, limit + 1, echoOffset];
-    const [cntRows, fetched] = (await deps.storage.batch([
+    const [cntRows, fetched] = (await readBatch([
       { sql: `SELECT COUNT(*) AS cnt FROM memos m WHERE ${scopeWhere}`, params: filterParams },
       { sql: listSql, params: listParams },
     ])) as [Array<{ cnt: number }>, Array<Record<string, unknown>>];
@@ -320,7 +325,7 @@ export async function executeNoteQuery(ctx: AppContext, input: QueryInput): Prom
   // GET /pages/f9048809 found the note. When no id matches, the ordinary keyword search runs.
   const idPrefix = idPrefixBounds(q);
   if (idPrefix) {
-    const [cntRows, idRows] = (await deps.storage.batch([
+    const [cntRows, idRows] = (await readBatch([
       {
         sql: `SELECT COUNT(*) AS cnt FROM memos m WHERE ${scopeWhere} AND m.id >= ? AND m.id < ? AND m.id LIKE ? ESCAPE '\\'`,
         params: [...filterParams, idPrefix.lo, idPrefix.hi, idPrefix.pattern],
@@ -414,7 +419,7 @@ export async function executeNoteQuery(ctx: AppContext, input: QueryInput): Prom
               LIMIT ? OFFSET ?`,
         params: [ftsExpr, ...filterParams, q.trim(), limit, pageOffset],
       });
-      const ftsBatch = await deps.storage.batch(ftsSpecs);
+      const ftsBatch = await readBatch(ftsSpecs);
       const countRows = ftsBatch[0] as Array<{ cnt: number }>;
       const rankRows = (wantsVector ? ftsBatch[1] : []) as Array<{ id: string }>;
       const pageRows = (wantsVector ? ftsBatch[2] : ftsBatch[1]) as Array<Record<string, unknown>>;
@@ -436,7 +441,7 @@ export async function executeNoteQuery(ctx: AppContext, input: QueryInput): Prom
   if (total === 0 && tokens.length > 0) {
     const where = tokens.map(() => "(instr(lower(m.content), lower(?)) > 0 OR instr(lower(m.title), lower(?)) > 0)").join(" AND ");
     const params = tokens.flatMap((t) => [t, t]);
-    const [cntRows, listRows] = (await deps.storage.batch([
+    const [cntRows, listRows] = (await readBatch([
       { sql: `SELECT COUNT(*) AS cnt FROM memos m WHERE ${scopeWhere} AND ${where}`, params: [...filterParams, ...params] },
       {
         sql: `SELECT ${listColumns}
@@ -499,7 +504,7 @@ export async function executeNoteQuery(ctx: AppContext, input: QueryInput): Prom
     if (synonyms.length > 0) {
       const where = synonyms.map(() => "(instr(lower(m.content), lower(?)) > 0 OR instr(lower(m.title), lower(?)) > 0)").join(" OR ");
       const params = synonyms.flatMap((s) => [s, s]);
-      const [countRows, rows] = (await deps.storage.batch([
+      const [countRows, rows] = (await readBatch([
         { sql: `SELECT COUNT(*) AS cnt FROM memos m WHERE ${scopeWhere} AND (${where})`, params: [...filterParams, ...params] },
         {
           sql: `SELECT ${listColumns}

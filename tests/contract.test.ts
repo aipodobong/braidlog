@@ -1134,11 +1134,9 @@ describe("Braidlog Contract Suite (48 checks)", () => {
     expect(fallback.content_md).toContain("# Diff Doc");
     expect(fallback.mode).toBeUndefined();
 
-    // Non-numeric since_version is ignored (backwards compatible full read).
-    const ignored = (await asJson(
-      await app.request(`/api/v1/pages/${created.id}?since_version=abc`, { headers: H_READ }),
-    )) as { content_md?: string };
-    expect(ignored.content_md).toBeTruthy();
+    const invalid = await app.request(`/api/v1/pages/${created.id}?since_version=abc`, { headers: H_READ });
+    expect(invalid.status).toBe(400);
+    expect(await invalid.text()).toBe("ERR|invalid_since_version");
   });
 
   it("35. P2-6 list mode ?format=toon returns OK|mode=list header and id|title|summary lines", async () => {

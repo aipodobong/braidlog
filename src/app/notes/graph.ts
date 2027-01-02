@@ -13,7 +13,7 @@ export function createWikilinkSync(deps: AppDeps) {
    * one indexed SELECT. A database created before migration 0004 has no such table, so a failure
    * here is swallowed and the bounded fallback in `syncInboundWikilinks` keeps working.
    */
-  async function replaceWikilinkRefs(memoId: string, markdown: string): Promise<void> {
+  async function replaceWikilinkRefs(memoId: string, markdown: string, strict = false): Promise<void> {
     const keys = [...new Set(extractWikilinks(markdown).map(wikilinkKey).filter(Boolean))];
     try {
       await deps.storage.execute("DELETE FROM wikilink_refs WHERE src_id = ?", [memoId]);
@@ -21,12 +21,13 @@ export function createWikilinkSync(deps: AppDeps) {
       await deps.storage.batch(
         keys.map((key) => ({ sql: "INSERT OR IGNORE INTO wikilink_refs (src_id, title_key) VALUES (?, ?)", params: [memoId, key] })),
       );
-    } catch {
+    } catch (error) {
+      if (strict) throw error;
       // pre-0004 schema: fall back to the bounded scan
     }
   }
 
-  async function syncWikilinkEdges(memoId: string, markdown: string): Promise<{ added: number; removed: number }> {
+  async function syncWikilinkEdges(memoId: string, markdown: string, strict = false): Promise<{ added: number; removed: number }> {
     const targets = new Set<string>();
     for (const title of extractWikilinks(markdown)) {
       // K6: deterministic pick when several notes share a title (newest edit wins, id breaks ties).
@@ -60,7 +61,7 @@ export function createWikilinkSync(deps: AppDeps) {
       added++;
     }
     // The reverse index is rewritten on every sync, so an inbound lookup never scans note bodies.
-    await replaceWikilinkRefs(memoId, markdown);
+    await replaceWikilinkRefs(memoId, markdown, strict);
     return { added, removed };
   }
 
@@ -68,10 +69,11 @@ export function createWikilinkSync(deps: AppDeps) {
    * The graph is derived data: a failure to re-resolve `[[links]]` must never fail the write that
    * changed a note. Every write route goes through this one wrapper so they all behave alike.
    */
-  async function safeSyncWikilinkEdges(memoId: string, markdown: string): Promise<{ added: number; removed: number }> {
+  async function safeSyncWikilinkEdges(memoId: string, markdown: string, strict = false): Promise<{ added: number; removed: number }> {
     try {
-      return await syncWikilinkEdges(memoId, markdown);
-    } catch {
+      return await syncWikilinkEdges(memoId, markdown, strict);
+    } catch (error) {
+      if (strict) throw error;
       return { added: 0, removed: 0 };
     }
   }
@@ -85,7 +87,7 @@ export function createWikilinkSync(deps: AppDeps) {
    * note written before refs were recorded — falls back to a *bounded* `instr` scan (200 newest
    * candidates), and that pass rewrites their refs as it goes, so the next lookup is indexed.
    */
-  async function syncInboundWikilinks(title: string, excludeId: string): Promise<number> {
+  async function syncInboundWikilinks(title: string, excludeId: string, strict = false): Promise<number> {
     const key = wikilinkKey(title);
     if (!key) return 0;
     let sourceIds: string[] = [];
@@ -95,7 +97,8 @@ export function createWikilinkSync(deps: AppDeps) {
         [key, excludeId],
       );
       sourceIds = rows.map((row) => row.src_id);
-    } catch {
+    } catch (error) {
+      if (strict) throw error;
       sourceIds = [];
     }
     if (sourceIds.length === 0) {
@@ -114,7 +117,7 @@ export function createWikilinkSync(deps: AppDeps) {
         [srcId],
       );
       if (!src) continue;
-      added += (await safeSyncWikilinkEdges(src.id, src.content)).added;
+      added += (await safeSyncWikilinkEdges(src.id, src.content, strict)).added;
     }
     return added;
   }
@@ -124,7 +127,7 @@ export function createWikilinkSync(deps: AppDeps) {
    * must be re-resolved (their old mention no longer resolves) and sources that already say
    * `[[New Title]]` gain the edge.
    */
-  async function syncRenamedWikilinks(memoId: string, newTitle: string): Promise<void> {
+  async function syncRenamedWikilinks(memoId: string, newTitle: string, strict = false): Promise<void> {
     const linked = await deps.storage.query<{ src_id: string }>(
       "SELECT src_id FROM edges WHERE dst_id = ? AND rel = 'wikilink'",
       [memoId],
@@ -134,9 +137,9 @@ export function createWikilinkSync(deps: AppDeps) {
         "SELECT id, content FROM memos WHERE id = ? AND status = 'normal'",
         [edge.src_id],
       );
-      if (src) await safeSyncWikilinkEdges(src.id, src.content);
+      if (src) await safeSyncWikilinkEdges(src.id, src.content, strict);
     }
-    await syncInboundWikilinks(newTitle, memoId);
+    await syncInboundWikilinks(newTitle, memoId, strict);
   }
 
   return { replaceWikilinkRefs, syncWikilinkEdges, safeSyncWikilinkEdges, syncInboundWikilinks, syncRenamedWikilinks };

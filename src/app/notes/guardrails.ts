@@ -252,6 +252,7 @@ export function mentionDirectory(ids: Iterable<string>): MentionDirectory {
 export async function knownMentionActors(
   deps: Pick<AppDeps, "storage">,
   humans: Iterable<string>,
+  strict = false,
 ): Promise<MentionDirectory> {
   const ids = new Set<string>(["human"]);
   for (const human of humans) ids.add(human);
@@ -262,7 +263,8 @@ export async function knownMentionActors(
       [new Date().toISOString()],
     );
     for (const row of rows) ids.add(row.agent_id);
-  } catch {
+  } catch (error) {
+    if (strict) throw error;
     return mentionDirectory(ids);
   }
   return mentionDirectory(ids);
@@ -339,6 +341,7 @@ export async function syncMentions(
     mentionedBy: string;
     knownActors: MentionDirectory;
   },
+  strict = false,
 ): Promise<{ added: number; removed: number }> {
   try {
     const analysis = analyzeMentions(input.content, input.knownActors);
@@ -381,7 +384,8 @@ export async function syncMentions(
     }
 
     return { added, removed };
-  } catch {
+  } catch (error) {
+    if (strict) throw error;
     return { added: 0, removed: 0 };
   }
 }

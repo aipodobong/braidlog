@@ -10,7 +10,8 @@
 // one millisecond, and `updated_at > cursor` would drop the rest of that millisecond.
 import { errText } from "../errors.js";
 import { intParamClamped } from "../../lib/params.js";
-import { isTransientStorageError, matchesEtag, withStorageRetry } from "./events.js";
+import { isTransientStorageError, withStorageRetry } from "../../storage/transient.js";
+import { matchesEtag } from "./events.js";
 import type { AppContext } from "../context.js";
 import type { ApiPrefix, App } from "../types.js";
 

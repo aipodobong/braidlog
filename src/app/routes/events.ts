@@ -1,3 +1,4 @@
+import { isTransientStorageError, withStorageRetry } from "../../storage/transient.js";
 // Realtime: the change feed, the SSE stream and admin webhooks.
 import { TOKEN_PREFIX } from "../constants.js";
 import { errText } from "../errors.js";
@@ -74,10 +75,10 @@ export function cursorPageQuery(): string {
 //
 // Two staging failures shaped this route (roadmap `ada08f9e` v8):
 //   · one poll in three answered `500` after 3.4s with a 41-byte body, from one isolate, while
-//     the next polls read the same rows in 200ms. A fresh isolate runs its schema DDL
+//     the next polls read the same rows in 200ms. A fresh isolate used to run schema DDL
 //     (`ensureGuardrailSchema`, `ensureCursorIndex`) beside the first reads, and D1 sometimes
 //     refuses a statement that lands in that window (`database is locked`, a lost connection).
-//     The read is idempotent, so it is retried once before the caller hears about it — and a
+//     The read is idempotent, so it is retried twice before the caller hears about it — and a
 //     failure that survives the retry is answered `503 ERR|storage_unavailable` with
 //     `Retry-After`, which a polling client can act on, instead of an opaque `500`.
 //   · the unfiltered answer was 83–85 KB (108 notes), mostly `summary_l0` Korean text that a
@@ -93,37 +94,6 @@ export function cursorPageQuery(): string {
 
 /** Rows per page when the caller does not ask: one screen of a mirror, not the whole workspace. */
 export const DEFAULT_CHANGE_LIMIT = 50;
-
-/** A statement D1 refuses once because the isolate is still running its schema DDL. */
-const TRANSIENT_STORAGE_ERROR = /D1_ERROR|database is locked|SQLITE_BUSY|Network connection lost|internal error|timed out|too many subrequests/i;
-
-/** True for the failures a poll may retry; anything else is a bug and should surface as one. */
-export function isTransientStorageError(error: unknown): boolean {
-  const message = error instanceof Error ? error.message : String(error);
-  return TRANSIENT_STORAGE_ERROR.test(message);
-}
-
-/**
- * Retry a read the database refused for a transient reason.
- *
- * Authentication is a D1 read too (`agent_tokens`), and it was the first statement of a fresh
- * isolate — the same window. Wrapping it means a poll either answers with the data or with a
- * retryable status, never with `500 ERR|internal_error`.
- */
-export async function withStorageRetry<T>(op: () => Promise<T>, attempts = 3, sleepMs = 60): Promise<T> {
-  let lastError: unknown;
-  for (let attempt = 1; attempt <= attempts; attempt += 1) {
-    try {
-      return await op();
-    } catch (error) {
-      lastError = error;
-      const message = error instanceof Error ? error.message : String(error);
-      if (attempt === attempts || !TRANSIENT_STORAGE_ERROR.test(message)) throw error;
-      await new Promise((resolve) => setTimeout(resolve, sleepMs * attempt));
-    }
-  }
-  throw lastError;
-}
 
 /** A weak validator is compared by its opaque tag, so `W/` and quotes are not part of the value. */
 export function matchesEtag(ifNoneMatch: string | undefined, etag: string): boolean {

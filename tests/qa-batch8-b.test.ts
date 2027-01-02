@@ -172,8 +172,10 @@ describe("batch 8-B — write path, summary and the list shell", () => {
     expect(src).toContain("await run;");
 
     const notes = read("src/app/routes/notes.ts");
-    expect(notes).toContain("scheduleWriteTail");
-    expect(notes).toContain("ingest_hash = CASE WHEN EXISTS");
+    const commit = read("src/app/notes/commit.ts");
+    expect(notes).toContain("await commitNoteContent(");
+    expect(commit).toContain("scheduleWriteTail");
+    expect(commit).toContain("ingest_hash = CASE WHEN EXISTS");
     expect(notes).toContain('logWriteTiming("put.page"');
     const ingest = read("src/app/routes/ingest.ts");
     expect(ingest).toContain('logWriteTiming("ingest"');

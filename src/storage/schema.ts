@@ -507,6 +507,18 @@ export const BLOG_EXTRA_COLUMNS: Array<{ table: string; column: string; ddl: str
  * path; this is the deploy-token path, where `wrangler d1 migrations apply` cannot run).
  */
 export const OPS_DDL: string[] = [
+  `CREATE TABLE IF NOT EXISTS derived_failures (
+    id TEXT PRIMARY KEY,
+    memo_id TEXT NOT NULL,
+    version INTEGER NOT NULL,
+    step TEXT NOT NULL,
+    error TEXT NOT NULL,
+    attempts INTEGER NOT NULL DEFAULT 1,
+    created_at TEXT NOT NULL,
+    resolved_at TEXT,
+    UNIQUE (memo_id, version, step)
+  )`,
+  "CREATE UNIQUE INDEX IF NOT EXISTS idx_snapshot_memo_version ON memo_snapshots(memo_id, version)",
   `CREATE TABLE IF NOT EXISTS agent_api_stats_rollup (
      agent_id TEXT NOT NULL, endpoint TEXT NOT NULL, method TEXT NOT NULL, status INTEGER NOT NULL,
      bucket_start TEXT NOT NULL, calls INTEGER NOT NULL DEFAULT 0, req_bytes INTEGER NOT NULL DEFAULT 0,

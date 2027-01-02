@@ -6,17 +6,17 @@ import { readTextWithLimit } from "../http/body.js";
 import { noteWebUrl } from "../http/note-url.js";
 import { tagsTooLong, parseMemoMeta } from "../notes/meta.js";
 import { extractHeadingsL1, extractSummaryL0, extractTags, extractTitle, normalizeTags, parseToonPayload, sha256Hex, stripFrontmatter } from "../../lib/note-utils.js";
-import { checkNoteWrite, checkTokenWrite, knownMentionActors, syncMentions } from "../notes/guardrails.js";
+import { checkNoteWrite, checkTokenWrite } from "../notes/guardrails.js";
 import { validMutationId } from "../notes/write.js";
-import { commitNoteContent, raceConflictResponse } from "../notes/commit.js";
+import { commitNoteContent, raceConflictResponse, scheduleNoteTail } from "../notes/commit.js";
 import { applyDocumentEdge } from "../../lib/note-section.js";
-import { createWriteTimer, logWriteTiming, nowMs, scheduleWriteTail } from "../notes/after-write.js";
+import { createWriteTimer, logWriteTiming, nowMs } from "../notes/after-write.js";
 import type { AppContext } from "../context.js";
 import type { MemoMeta } from "../notes/meta.js";
 import type { ApiPrefix, App, MemoRow } from "../types.js";
 
 export function registerIngestRoute(app: App, prefix: ApiPrefix, ctx: AppContext): void {
-  const { deps, actorSet, safeSyncWikilinkEdges, syncInboundWikilinks, lintNote, authenticate, emitChange } = ctx;
+  const { deps, actorSet, lintNote, authenticate, emitChange } = ctx;
 
     // 3. Ingest
     app.post(`${prefix}/ingest`, async (c) => {
@@ -239,24 +239,9 @@ export function registerIngestRoute(app: App, prefix: ApiPrefix, ctx: AppContext
 
       // The row is stored: its embedding, edges and mentions are derived state and land behind
       // `ctx.waitUntil` on Workers, so a create answers as soon as D1 has the note.
-      await scheduleWriteTail(c, "ingest", id, timer, [
-        [
-          "tail.vector",
-          deps.vector
-            ? () => deps.vector!.upsert(id, `${title}\n${summaryL0}\n${cleanContent.slice(0, 2000)}`, { title }).catch(() => undefined)
-            : null,
-        ],
-        ["tail.wikilinks", () => safeSyncWikilinkEdges(id, cleanContent)],
-        // A source written before this note existed gains its inbound edge now.
-        ["tail.wikilink_inbound", () => syncInboundWikilinks(title, id).catch(() => 0)],
-        [
-          "tail.mentions",
-          async () => {
-            const knownActors = await knownMentionActors(deps, await actorSet());
-            await syncMentions(deps, { memoId: id, sourceType: "note", sourceId: id, content: cleanContent, mentionedBy: actor, knownActors });
-          },
-        ],
-      ]);
+      await scheduleNoteTail(c, ctx, "ingest", timer, {
+        id, version: 1, title, content: cleanContent, status: meta.status ?? "normal", last_actor: actor,
+      }, false);
       await emitChange(c, "note.created", { id, title, version: 1 }, actor, { folder: meta.folder ?? "", tags });
       logWriteTiming("ingest", id, timer, { phase: "response" });
       return c.json(

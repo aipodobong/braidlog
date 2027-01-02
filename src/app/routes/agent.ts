@@ -1,28 +1,28 @@
 import { applyDedup } from "../notes/lifecycle.js";
 // Agent-facing surfaces: the guide, byte telemetry, insights and the MCP endpoint.
 import { AGENT_GUIDE, QUICK_GUIDE, MAX_COMMENT_BYTES, MAX_TAGS, MAX_TAG_LEN } from "../constants.js";
-import { batchChanges, errText, errWithHint } from "../errors.js";
+import { errText } from "../errors.js";
 import { readTextWithLimit } from "../http/body.js";
 import { noteWebUrl } from "../http/note-url.js";
 import { etagMatches, respondJsonWithEtag, respondTextWithEtag, weakEtagOf } from "../http/respond.js";
 import { intParamClamped, isoSinceParam } from "../../lib/params.js";
 import { parseFieldsParam } from "../../lib/search.js";
 import { buildLocalInsight, diffBlocks, extractHeadingsL1, extractSummaryL0, extractTags, extractTitle, normalizeFolder, normalizeTags, publicBlocks, sha256Hex, stripFrontmatter } from "../../lib/note-utils.js";
-import { isAgentActor, carriesScope, checkNoteScope, checkNoteWrite, checkTokenWrite, knownMentionActors, syncMentions, unknownMentionWarnings } from "../notes/guardrails.js";
-import { buildNoteStatus, metaCounts, noteShareState } from "../notes/status.js";
+import { carriesScope, checkNoteScope, checkNoteWrite, checkTokenWrite, knownMentionActors, syncMentions, unknownMentionWarnings } from "../notes/guardrails.js";
 import { parseWorkInput, workFromRow } from "../../lib/note-work.js";
 import { readContextPack } from "../notes/context-pack.js";
 import { parseExplicitTags, parseMemoMeta } from "../notes/meta.js";
 import { organizeNote } from "../notes/organize.js";
 import { validMutationId } from "../notes/write.js";
-import { commitNoteContent, parseEditReason } from "../notes/commit.js";
+import { commitNoteContent, parseEditReason, scheduleNoteTail } from "../notes/commit.js";
 import { createWriteTimer } from "../notes/after-write.js";
 import { BLOCK_OPS, applyBlockOps, type BlockOp } from "../../lib/note-edit.js";
-import { applyDocumentEdge, extractSection } from "../../lib/note-section.js";
-import { filterTodos, normalizeTodoFilter, parseTodos, toggleTodoInContent } from "../../lib/note-todos.js";
+import { applyDocumentEdge } from "../../lib/note-section.js";
+import { toggleTodoInContent } from "../../lib/note-todos.js";
 import { resolveCommentParent, withReplyMention } from "../notes/comment-thread.js";
 import { ackAgentInbox, readAgentInbox } from "./inbox.js";
-import { byteLimits, computeIncrementalRead, outlineHeadings, readJson, validMaxBytes } from "../notes/incremental.js";
+import { parseReadOptionsFromMcp, readProperties } from "../notes/read-options.js";
+import { readNoteCore } from "../notes/read.js";
 import { resolveMemoId } from "./notes.js";
 import { executeNoteQuery } from "./query.js";
 import { readWorkspaceSummary } from "./summary.js";
@@ -78,6 +78,7 @@ const MCP_TOOLS = [
         actor: { type: "string" },
         tag: { type: "string" },
         pinned: { type: "boolean" },
+        shared: { type: "boolean", description: "Only notes with a live share link" },
         sort_by: { type: "string", enum: ["updated_at", "created_at", "title"] },
         order: { type: "string", enum: ["asc", "desc"] },
         fields: { type: "string", description: "comma-separated item fields, e.g. id,title" },
@@ -98,14 +99,7 @@ const MCP_TOOLS = [
       type: "object",
       properties: {
         id: { type: "string" },
-        view: { type: "string", enum: ["summary", "outline", "full", "meta", "status"] },
-        since_version: { type: "integer", minimum: 1 },
-        fallback: { type: "string", enum: ["full", "outline"] },
-        max_bytes: { type: "integer", ...byteLimits },
-        section: { type: "string", description: "heading text (without '#') of the section to read" },
-        depth: { type: "integer", minimum: 1, maximum: 6 },
-        occurrence: { type: "integer", minimum: 1 },
-        todos: { type: "string", enum: ["open", "done", "all"] },
+        ...readProperties,
       },
       required: ["id"],
     },
@@ -156,6 +150,8 @@ const MCP_TOOLS = [
         id: { type: "string" },
         content: { type: "string" },
         expected_version: { type: "integer", minimum: 1 },
+        edit_reason: { type: "string", maxLength: 160 },
+        tags: { type: "array", items: { type: "string" } },
         mutation_id: { type: "string", minLength: 1, maxLength: 128 },
       },
       required: ["id", "content", "expected_version"],
@@ -593,7 +589,7 @@ export function registerInsightRoute(app: App, prefix: ApiPrefix, ctx: AppContex
 }
 
 export function registerMcpRoute(app: App, prefix: ApiPrefix, ctx: AppContext): void {
-  const { deps, actorSet, lintNote, safeSyncWikilinkEdges, syncInboundWikilinks, authenticate, emitChange, writeBudget } = ctx;
+  const { deps, actorSet, lintNote, authenticate, emitChange, writeBudget } = ctx;
 
     // 14. MCP JSON-RPC 2.0 — stateless (2026-07-28): a client may skip `initialize` and call
     // `tools/list` / `tools/call` directly. The optional `Mcp-Method` and `Mcp-Name` request
@@ -719,8 +715,9 @@ export function registerMcpRoute(app: App, prefix: ApiPrefix, ctx: AppContext): 
               // naming the method and tool in the JSON body.
               instructions: [
                 "Start with GET /api/v1/agent/guide?view=quick. Braidlog MCP is stateless: call tools/list or tools/call directly, no initialize needed.",
-                "Tools: get_inbox, ack_inbox, query_notes, read_note, list_comments, ingest_note, get_summary, update_note, add_comment, append_note, patch_note, organize_note, toggle_todo.",
-                "Start each turn with get_inbox; ack what you handled with ack_inbox. read_note accepts view=summary|outline|full|meta|status (status includes sharing without body or counts, meta adds counts), since_version, section=<heading>, todos=open|done|all and a short id prefix.",
+                `Tools: ${MCP_TOOLS.map(tool => tool.name).join(", ")}.`,
+                "Start each turn with get_inbox and acknowledge handled items with ack_inbox. Find 📚 LLM 위키 인덱스 via agent/guide first, then read only the needed sections.",
+                "read_note accepts view=summary|outline|full|meta|status, section, todos=open|done|all, max_bytes and format=toon. since_version takes precedence (fallback=full|outline).",
                 "Prefer append_note / patch_note / toggle_todo over update_note: one call, no full-body rewrite. update_note requires expected_version; a stale write answers -32009 with current_version.",
                 "Live events: GET /api/v1/events/stream (SSE, text/event-stream, `Last-Event-ID` replays).",
                 "Cheap catch-up: GET /api/v1/sync?cursor=<cursor> (weak ETag, 304) or GET /api/v1/changes?since=<iso>&since_id=<id>.",
@@ -884,6 +881,9 @@ export function registerMcpRoute(app: App, prefix: ApiPrefix, ctx: AppContext): 
             };
             const cursor = textArg("cursor");
             const status = textArg("status");
+            if (args.shared !== undefined && typeof args.shared !== "boolean") {
+              return rpcError(-32602, "Invalid params: shared must be a boolean", "invalid_shared");
+            }
             const visibility = textArg("visibility");
             if (!visibility.ok) return rpcError(-32602, "Invalid visibility", "invalid_visibility");
             const folder = textArg("folder");
@@ -921,6 +921,7 @@ export function registerMcpRoute(app: App, prefix: ApiPrefix, ctx: AppContext): 
               offset: args.offset === undefined ? undefined : String(args.offset),
               cursor: (cursor as { value: string | undefined }).value,
               visibility: visibility.value,
+              shared: args.shared ? "1" : undefined,
               status: (status as { value: string | undefined }).value,
               folder: (folder as { value: string | undefined }).value,
               actor: (actor as { value: string | undefined }).value,
@@ -949,109 +950,18 @@ export function registerMcpRoute(app: App, prefix: ApiPrefix, ctx: AppContext): 
             // R5: archived notes are readable over REST (`GET /pages/:id`), so MCP reads them too;
             // only trash stays out of reach.
             const row = await deps.storage.first<MemoRow>(
-              "SELECT id, title, content, summary_l0, headings_json, version, status, work_state, work_actor, work_until, work_at, work_note, last_actor, folder, pinned, tags_json, updated_at, locked, superseded_by FROM memos WHERE id = ? AND status IN ('normal', 'archived')",
-              [resolved.id],
+              "SELECT * FROM memos WHERE id = ? AND status IN ('normal', 'archived')", [resolved.id],
             );
             if (!row) return rpcError(-32004, "Note not found");
-            const rowWork = workFromRow(row);
-            const view = typeof args.view === "string" ? args.view.trim().toLowerCase() : "full";
-            if (view !== "summary" && view !== "outline" && view !== "full" && view !== "meta" && view !== "status") {
-              return rpcError(-32602, "Invalid params: view must be summary, outline, full, meta or status", "invalid_view");
+            const parsed = parseReadOptionsFromMcp(args);
+            if (!parsed.ok) return rpcError(-32602, "Invalid params: " + parsed.code, parsed.code);
+            const result = await readNoteCore(ctx, row, { ...parsed.options, contentAlias: true });
+            if (!result.ok) {
+              const headings = result.extra.available_headings as { text: string }[] | undefined;
+              const hint = headings ? "Section not found. Available: " + headings.map(h => h.text).join(" | ") : result.hint;
+              return rpcError(-32602, hint, result.code);
             }
-            if (args.since_version !== undefined && (typeof args.since_version !== "number" || !Number.isInteger(args.since_version) || args.since_version < 1)) {
-              return rpcError(-32602, "Invalid params: since_version must be a positive integer", "invalid_since_version");
-            }
-            const { fallback, max_bytes: maxBytes } = args;
-            if (fallback !== undefined && fallback !== "full" && fallback !== "outline") {
-              return rpcError(-32602, "Invalid params: fallback must be full or outline", "invalid_fallback");
-            }
-            const invalidLimit = () => rpcError(-32602, "Invalid params: max_bytes must be 128..200000 and fit the required metadata", "invalid_max_bytes");
-            if (maxBytes !== undefined && !validMaxBytes(maxBytes)) return invalidLimit();
-            const readResult = (body: Record<string, unknown>) => {
-              const wire = readJson(row, body, maxBytes, undefined, body.mode === "status" ? "status" : undefined);
-              return wire === null ? invalidLimit() : rawTextResult(wire);
-            };
-            if (args.todos !== undefined) {
-              if (typeof args.todos !== "string" || !["open", "done", "all"].includes(args.todos.trim().toLowerCase())) {
-                return rpcError(-32602, "Invalid params: todos must be open, done or all", "invalid_todos");
-              }
-              const filter = normalizeTodoFilter(args.todos);
-              const parsedTodos = parseTodos(row.content);
-              const filteredTodos = filterTodos(parsedTodos.todos, filter);
-              return readResult({
-                ok: true,
-                id: row.id,
-                title: row.title,
-                version: row.version,
-                filter,
-                total: filteredTodos.length,
-                open: parsedTodos.open,
-                done: parsedTodos.done,
-                all: parsedTodos.total,
-                todos: filteredTodos,
-              });
-            }
-            if (args.section !== undefined) {
-              if (typeof args.section !== "string" || !args.section.trim()) {
-                return rpcError(-32602, "Invalid params: section must be a non-empty string", "invalid_section");
-              }
-              if (args.depth !== undefined && (typeof args.depth !== "number" || !Number.isInteger(args.depth) || args.depth < 1 || args.depth > 6)) {
-                return rpcError(-32602, "Invalid params: depth must be an integer 1..6", "invalid_depth");
-              }
-              if (args.occurrence !== undefined && (typeof args.occurrence !== "number" || !Number.isInteger(args.occurrence) || args.occurrence < 1)) {
-                return rpcError(-32602, "Invalid params: occurrence must be a positive integer", "invalid_occurrence");
-              }
-              const slice = extractSection(row.content, {
-                heading: args.section,
-                occurrence: args.occurrence as number | undefined,
-                depth: (args.depth as number | undefined) ?? null,
-              });
-              if (!slice.found) {
-                return rpcError(-32602, `Section not found. Available: ${slice.available.map((h) => h.text).join(" | ")}`, "section_not_found");
-              }
-              return readResult({
-                ok: true,
-                id: row.id,
-                title: row.title,
-                version: row.version,
-                mode: "section",
-                section: {
-                  level: slice.level,
-                  text: slice.text,
-                  block_id: slice.block_id,
-                  line_start: slice.line_start + 1,
-                  line_end: slice.line_end,
-                },
-                content_md: slice.content_md,
-                body_md: slice.body_md,
-              });
-            }
-            if (view === "status" || view === "meta") {
-              const [actors, state] = await Promise.all([actorSet(), noteShareState(deps.storage, row)]);
-              const { body } = buildNoteStatus(row, actors, state);
-              if (view === "status") return readResult(body);
-              const { mode, ...meta } = body;
-              return readResult({ ...meta, counts: metaCounts(row.content, body.content_bytes) });
-            }
-            if (view === "summary") {
-              return readResult({ id: row.id, title: row.title, summary_l0: row.summary_l0, version: row.version, work: rowWork });
-            }
-            if (view === "outline") {
-              return readResult({ id: row.id, title: row.title, headings: outlineHeadings(row), version: row.version, work: rowWork });
-            }
-            if (typeof args.since_version === "number") {
-              const result = await computeIncrementalRead(deps.storage, row, { sinceVersion: args.since_version, fallback });
-              if (result.kind !== "fallback_full") return readResult(result.body);
-              return readResult({
-                id: row.id,
-                title: row.title,
-                content: row.content,
-                version: row.version,
-                status: row.status,
-                diff_fallback: "snapshot_not_found",
-              });
-            }
-            return readResult({ id: row.id, title: row.title, content: row.content, version: row.version, status: row.status, work: rowWork });
+            return rawTextResult(result.wire);
           }
           if (name === "ingest_note") {
             const auth = c.get("auth");
@@ -1116,23 +1026,10 @@ export function registerMcpRoute(app: App, prefix: ApiPrefix, ctx: AppContext): 
               if (race) return dedupResponse(race);
               return rpcError(-32603, "Could not create the note", "ingest_failed");
             }
-            // M2: a new MCP note gets the same vector + wikilink work as a REST ingest.
-            if (deps.vector) {
-              await deps.vector.upsert(id, `${title}\n${extractSummaryL0(content)}\n${content.slice(0, 2000)}`, { title }).catch(() => {});
-            }
-            await safeSyncWikilinkEdges(id, content);
-            await syncInboundWikilinks(title, id).catch(() => 0);
-            // M2: a new MCP note gets the same mention inbox + lint warnings as REST ingest.
+            await scheduleNoteTail(c, ctx, "ingest_note", createWriteTimer(), {
+              id, version: 1, title, content, status: "normal", last_actor: auth.agentId,
+            }, false);
             const newLint = await lintNote(content, title);
-            const newActors = await knownMentionActors(deps, await actorSet());
-            await syncMentions(deps, {
-              memoId: id,
-              sourceType: "note",
-              sourceId: id,
-              content,
-              mentionedBy: auth.agentId,
-              knownActors: newActors,
-            });
             await emitChange(c, "note.created", { id, title, version: 1 }, auth.agentId, { via: "mcp", folder, tags });
             return textResult({
               ok: true,
@@ -1204,93 +1101,32 @@ export function registerMcpRoute(app: App, prefix: ApiPrefix, ctx: AppContext): 
             if (typeof args.expected_version !== "number" || !Number.isInteger(args.expected_version) || args.expected_version < 1) {
               return rpcError(-32602, "Invalid params: expected_version must be a positive integer", "invalid_expected_version");
             }
-            const id = args.id.trim();
+            const id = (await resolveMemoId(deps.storage, args.id)).id;
             const row = await deps.storage.first<MemoRow>("SELECT * FROM memos WHERE id = ? AND status != 'trashed'", [id]);
             if (!row) return rpcError(-32004, "Note not found");
-            // The same guard the REST save uses: a human lock and a folder scope both bind here.
-            const guard = checkNoteWrite(auth, row, { targetFolder: row.folder ?? null });
-            if (guard) return rpcError(-32003, guard.body, guard.body.replace(/^ERR\|/, ""));
-            if (args.expected_version !== row.version) {
-              return c.json({
-                jsonrpc: "2.0",
-                id: rpcId,
-                error: {
-                  code: -32009,
-                  message: "Version conflict",
-                  data: `ERR|version_conflict current_version=${row.version}`,
-                },
-              });
-            }
-            const nextContent = stripFrontmatter(args.content);
-            if (!nextContent.trim()) return rpcError(-32602, "Empty content", "empty_content");
-            const nextTitle = extractTitle(nextContent);
-            const nextVersion = row.version + 1;
-            const now = new Date().toISOString();
-            const nextHash = await sha256Hex(nextContent);
-            const mutationId = args.mutation_id ?? crypto.randomUUID();
-            const snapshotId = crypto.randomUUID();
-            try {
-              const res = await deps.storage.batch([
-                {
-                  sql: `UPDATE memos
-                           SET content = ?, title = ?, summary_l0 = ?, headings_json = ?, tags_json = ?,
-                               version = ?, last_actor = ?, updated_at = ?, mutation_id = ?,
-                               ingest_hash = CASE WHEN EXISTS (SELECT 1 FROM memos WHERE ingest_hash = ? AND id != ?) THEN NULL ELSE ? END
-                         WHERE id = ? AND version = ? AND status != 'trashed'${isAgentActor(auth) ? " AND locked = 0" : ""}`,
-                  params: [
-                    nextContent,
-                    nextTitle,
-                    extractSummaryL0(nextContent),
-                    JSON.stringify(extractHeadingsL1(nextContent)),
-                    JSON.stringify(extractTags(nextContent)),
-                    nextVersion,
-                    auth.agentId,
-                    now,
-                    mutationId,
-                    nextHash,
-                    id,
-                    nextHash,
-                    id,
-                    row.version,
-                  ],
-                },
-                {
-                  sql: `INSERT INTO memo_snapshots (id, memo_id, version, content, reason, actor, created_at)
-                        SELECT ?, ?, ?, ?, 'edit', ?, ?
-                         WHERE EXISTS (SELECT 1 FROM memos WHERE id = ? AND version = ? AND mutation_id = ? AND content = ?)
-                           AND NOT EXISTS (SELECT 1 FROM memo_snapshots WHERE memo_id = ? AND version = ?)`,
-                  params: [snapshotId, id, row.version, row.content, auth.agentId, now, id, nextVersion, mutationId, nextContent, id, row.version],
-                },
-              ]);
-              if (batchChanges(res[0]) !== 1 && !(await ctx.memoWriteApplied(id, nextVersion, nextContent, mutationId, snapshotId))) {
-                return writeConflict(row);
+            const reason = parseEditReason(args.edit_reason);
+            if (!reason.ok) return rpcError(-32602, "Invalid edit reason", "invalid_edit_reason");
+            const tags = parseExplicitTags(args.tags);
+            if (!tags.ok) return rpcError(-32602, "Invalid tags", tags.code);
+            const committed = await commitNoteContent({
+              c, ctx, row, auth, nextContent: stripFrontmatter(args.content), expectedVersion: args.expected_version,
+              reason: "edit", route: "update_note", via: "mcp", editReason: reason.value, timer: createWriteTimer(),
+              mutationId: args.mutation_id, explicitTags: tags.tags,
+            });
+            if (!committed.ok) {
+              if (committed.code === "guard") return rpcError(-32003, committed.guard.body, committed.guard.body.slice(4));
+              if (committed.code === "conflict") {
+                const latest = await deps.storage.first<MemoRow>("SELECT * FROM memos WHERE id = ?", [id]);
+                if (latest && checkNoteWrite(auth, latest)?.status === 423) return rpcError(-32003, "ERR|note_locked", "note_locked");
+                const current = latest?.version ?? row.version;
+                return c.json({ jsonrpc: "2.0", id: rpcId, error: {
+                  code: -32009, message: "Version conflict", data: "ERR|version_conflict current_version=" + current,
+                  current_version: current, next_action: "Read the latest note, merge changes and retry with expected_version=" + current,
+                } });
               }
-            } catch (err) {
-              console.error("mcp_update_failed", err instanceof Error ? err.message : String(err));
-              return rpcError(-32603, "Could not update the note", "update_failed");
+              return rpcError(-32602, "Edit refused: " + committed.code, committed.code);
             }
-            // Derived state: the wikilink graph and the vector index follow the same tail path.
-            await safeSyncWikilinkEdges(id, nextContent);
-            await syncInboundWikilinks(nextTitle, id).catch(() => 0);
-            if (deps.vector) {
-              await deps.vector.upsert(id, `${nextTitle}\n${nextContent.slice(0, 2000)}`, { title: nextTitle }).catch(() => {});
-            }
-            await emitChange(c, "note.updated", { id, title: nextTitle, version: nextVersion }, auth.agentId, {
-              via: "mcp",
-              folder: row.folder ?? "",
-            });
-            return c.json({
-              jsonrpc: "2.0",
-              id: rpcId,
-              result: {
-                content: [
-                  {
-                    type: "text",
-                    text: JSON.stringify({ ok: true, id, version: nextVersion, title: nextTitle, mutation_id: mutationId, updated_at: now }),
-                  },
-                ],
-              },
-            });
+            return textResult(committed);
           }
           if (name === "append_note") {
             const auth = c.get("auth");
@@ -1670,7 +1506,7 @@ export function registerMcpRoute(app: App, prefix: ApiPrefix, ctx: AppContext): 
         }
         return rpcError(-32601, "Method not found");
       } catch (err) {
-        console.error("braidlog mcp error", err);
+        console.error("braidlog mcp error", err instanceof Error ? err.name : "unknown");
         return c.json(
           { jsonrpc: "2.0", id: rpcId, error: { code: -32603, message: "Internal error", data: "ERR|internal_error" } },
           200,

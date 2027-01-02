@@ -1,18 +1,23 @@
+import { withStorageRetry } from "./transient.js";
 import type { SqlParam, StatementSpec, StorageAdapter, VectorAdapter, VectorMatch } from "./adapter.js";
 
 export class D1StorageAdapter implements StorageAdapter {
   constructor(private readonly db: D1Database) {}
 
   async query<T = Record<string, unknown>>(sql: string, params: SqlParam[] = []): Promise<T[]> {
-    const stmt = this.db.prepare(sql).bind(...params);
-    const res = await stmt.all<T>();
-    return res.results ?? [];
+    return withStorageRetry(async () => {
+      const stmt = this.db.prepare(sql).bind(...params);
+      const res = await stmt.all<T>();
+      return res.results ?? [];
+    });
   }
 
   async first<T = Record<string, unknown>>(sql: string, params: SqlParam[] = []): Promise<T | null> {
-    const stmt = this.db.prepare(sql).bind(...params);
-    const row = await stmt.first<T>();
-    return row ?? null;
+    return withStorageRetry(async () => {
+      const stmt = this.db.prepare(sql).bind(...params);
+      const row = await stmt.first<T>();
+      return row ?? null;
+    });
   }
 
   /**
@@ -56,6 +61,7 @@ export class CloudflareVectorAdapter implements VectorAdapter {
     private readonly index: VectorizeIndex,
     private readonly ai: Ai,
     private readonly model = "@cf/qwen/qwen3-embedding-0.6b",
+    private readonly storage?: StorageAdapter,
   ) {}
 
   private async embed(text: string): Promise<number[]> {
@@ -67,7 +73,14 @@ export class CloudflareVectorAdapter implements VectorAdapter {
 
   async upsert(id: string, text: string, metadata?: Record<string, string>): Promise<void> {
     const values = await this.embed(text);
-    if (values.length === 0) return;
+    if (values.length === 0) throw new Error("empty_embedding");
+    // Embedding is a remote call. A newer edit may have landed since the tail's first check.
+    if (this.storage && metadata?.version) {
+      const current = await this.storage.first<{ version: number }>(
+        "SELECT version FROM memos WHERE id = ? AND status != 'trashed'", [id],
+      );
+      if (!current || String(current.version) !== metadata.version) return;
+    }
     await this.index.upsert([{ id, values, metadata }]);
   }
 

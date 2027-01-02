@@ -610,6 +610,7 @@ export default {
       await ensureShareColumnsSafe(env.DB);
       await ensureCommentColumnsSafe(env.DB);
       await ensureNoteColumnsSafe(env.DB);
+      await ensureOpsTablesSafe(env.DB);
     } catch (error) {
       console.error("schema_ensure_failed", error instanceof Error ? `${error.name}: ${error.message}` : String(error));
       return withSecurityHeaders(
@@ -619,10 +620,10 @@ export default {
         }),
       );
     }
-    ctx.waitUntil(ensureCursorIndex(env.DB));
+    await ensureCursorIndex(env.DB);
     // Phase 3 (9-A): the app wraps this adapter in a write counter, which feeds the day's budget.
     const storage = new D1StorageAdapter(env.DB);
-    const vector = env.VECTORIZE && env.AI ? new CloudflareVectorAdapter(env.VECTORIZE, env.AI) : undefined;
+    const vector = env.VECTORIZE && env.AI ? new CloudflareVectorAdapter(env.VECTORIZE, env.AI, undefined, storage) : undefined;
     const bootstrapTokens: Record<string, { agentId: string; role: "read" | "write" | "admin" }> = {};
     if (env.BOOTSTRAP_TOKEN) {
       bootstrapTokens[env.BOOTSTRAP_TOKEN] = { agentId: "owner-bootstrap", role: "admin" };

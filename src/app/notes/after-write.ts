@@ -1,3 +1,5 @@
+import type { StorageAdapter } from "../../storage/adapter.js";
+import { isTransientStorageError } from "../../storage/transient.js";
 // What a write does *after* the row is committed: the wikilink graph, the mention inbox and the
 // vector index.
 //
@@ -106,4 +108,34 @@ export async function scheduleWriteTail(
     logWriteTiming(route, id, timer, { phase: "tail" });
   })();
   await afterResponse(c, work);
+}
+
+// Each step checks independently so a slow graph pass cannot enqueue an old embedding.
+// Persist only a classification: provider errors may contain note text or credentials.
+export async function runDerivedStep(
+  storage: StorageAdapter, id: string, version: number, step: string, run: () => Promise<unknown>,
+): Promise<void> {
+  try {
+    const current = await storage.first<{ version: number }>(
+      "SELECT version FROM memos WHERE id = ? AND status != 'trashed'", [id],
+    );
+    if (current?.version !== version) return;
+    await run();
+  } catch (error) {
+    const category = isTransientStorageError(error) ? "storage_unavailable" : "derived_step_failed";
+    console.error("braidlog derived failure", step, version, category);
+    await storage.execute(
+      `INSERT INTO derived_failures (id, memo_id, version, step, error, created_at)
+       VALUES (?, ?, ?, ?, ?, ?)
+       ON CONFLICT(memo_id, version, step) DO UPDATE SET
+         attempts = attempts + 1, error = excluded.error, resolved_at = NULL`,
+      [crypto.randomUUID(), id, version, step, category, new Date().toISOString()],
+    ).catch(() => console.error("braidlog failure recording failed", step));
+    return;
+  }
+  // A rebuild at a newer version supersedes unresolved work on the same derived data.
+  await storage.execute(
+    "UPDATE derived_failures SET resolved_at = ? WHERE memo_id = ? AND version <= ? AND step = ? AND resolved_at IS NULL",
+    [new Date().toISOString(), id, version, step],
+  ).catch(() => console.error("braidlog failure resolution failed", step));
 }
