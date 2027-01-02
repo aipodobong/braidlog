@@ -153,7 +153,7 @@ function shareButton(container: HTMLElement): HTMLButtonElement {
 
 describe("메모 상세의 공유 버튼", () => {
   it.each([
-    ["public", "var(--success-text)", "true", "공개 중 · 공유 설정", t("share.toolbarOnTitle")],
+    ["public", "var(--success-text)", "true", "공유 링크 공개 중 · 공유", t("share.toolbarOnTitle")],
     ["private", "var(--muted)", "false", "공유", "공유"],
     ["unknown", "var(--muted)", null, "공유 상태 미확인 · 공유 설정", "공유 상태를 확인할 수 없습니다 — 눌러서 다시 확인"],
   ])("%s 상태는 아이콘 선 색상과 접근성 속성으로 표시한다", (detailShareState, color, pressed, label, title) => {

@@ -36,7 +36,8 @@ export interface MemoSummary {
   content_chars?: number;
 }
 
-export interface MemoDetail {
+export interface MemoDetail extends Pick<MemoSummary, "visibility" | "shared" | "share_state"> {
+  expires_at?: string | null;
   id: string;
   title: string;
   content_md: string;

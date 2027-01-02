@@ -53,7 +53,8 @@ import {
 } from "../lib/motion";
 import { actorKind } from "../lib/actor";
 import { RUNNING_BUILD_SHA, fetchServerBuildSha, decideUpdate, clearAutoReloadGuard } from "../lib/app-update";
-import { clearAllEditRecoveries, clearEditRecovery, recoveryForNote } from "../lib/edit-recovery";
+import { clearReaderData, remembered, saveSession, sessionToken, stored, store } from "../lib/session-store";
+import { clearEditRecovery, recoveryForNote } from "../lib/edit-recovery";
 import { beginDraftGroup, endDraftGroup, getDraftText, setDraftText, type DraftWriteMode } from "../lib/draft-store";
 import { getDraftSelectionGlobal, getEditSelectionGlobal, setDraftSelectionGlobal, setEditSelectionGlobal } from "../lib/edit-selection-bridge";
 import { clearAvatarMap, loadAvatars } from "../lib/avatars";
@@ -106,7 +107,7 @@ function nextImageJobId(prefix: string): string {
   return `${prefix}-${Date.now().toString(36)}-${imageJobSeq.toString(36)}`;
 }
 
-export type ShareInfo = { shared: boolean; token?: string; path?: string; expires_at?: string | null; expired?: boolean; suspended?: boolean; needs_reapproval?: boolean; withheld?: boolean };
+export type ShareInfo = { visibility?: MemoSummary["visibility"]; shared: boolean; token?: string; path?: string; expires_at?: string | null; expired?: boolean; suspended?: boolean; needs_reapproval?: boolean; withheld?: boolean };
 export type ShareExpiry = { expires_in_days: number } | { expires_at: null };
 
 async function readShareInfo(res: Response): Promise<ShareInfo | null> {
@@ -115,8 +116,23 @@ async function readShareInfo(res: Response): Promise<ShareInfo | null> {
   if (!data || data.ok === false) return null;
   const shared = data.share_state === undefined ? data.shared
     : data.share_state === "public" ? true : data.share_state === "private" ? false : null;
-  return typeof shared === "boolean" ? { shared, token: data.token, path: data.path, expires_at: data.expires_at, expired: data.expired,
+  return typeof shared === "boolean" ? { shared, visibility: data.visibility, token: data.token, path: data.path, expires_at: data.expires_at, expired: data.expired,
     suspended: data.suspended, needs_reapproval: data.needs_reapproval, withheld: data.withheld } : null;
+}
+
+// Browser timers overflow after about 24 days. Recheck long deadlines and
+// recompute the remaining time after a suspended tab wakes up.
+function atExpiry(iso: string, expire: () => void) {
+  const deadline = Date.parse(iso);
+  if (!Number.isFinite(deadline)) return;
+  let timer: number;
+  const check = () => {
+    const remaining = deadline - Date.now();
+    if (remaining <= 0) expire();
+    else timer = window.setTimeout(check, Math.min(remaining, 2_147_483_647));
+  };
+  check();
+  return () => window.clearTimeout(timer);
 }
 
 function shareStateOf(shared?: boolean | null): ShareState {
@@ -124,7 +140,7 @@ function shareStateOf(shared?: boolean | null): ShareState {
 }
 
 export function useWorkspace() {
-  const [locale, setLocale] = useState<Locale>(() => (localStorage.getItem("sn2.locale") as Locale) || "ko");
+  const [locale, setLocale] = useState<Locale>(() => (stored("sn2.locale") as Locale) || "ko");
   // ja/zh/es live in lazy locale chunks (2026-12-25 bundle diet): fetch the table on first use and
   // re-render once it lands. en/ko are already in the entry bundle, so the default never waits.
   const [, setLocaleEpoch] = useState(0);
@@ -142,7 +158,7 @@ export function useWorkspace() {
   }, [locale]);
   const t = createTranslator(locale);
 
-  const [theme, setTheme] = useState<string>(() => localStorage.getItem("sn2.theme") || "midnight-indigo");
+  const [theme, setTheme] = useState<string>(() => stored("sn2.theme") || "midnight-indigo");
   const [themeMenuOpen, setThemeMenuOpen] = useState(false);
   // App motion setting (default "on"): "on" plays the full motion even when the OS asks for
   // reduced motion, "fade" is a 150ms crossfade, "system" follows the OS setting.
@@ -154,9 +170,9 @@ export function useWorkspace() {
   const [accountMenuOpen, setAccountMenuOpen] = useState(false);
   const [accountSub, setAccountSub] = useState<"none" | "lang" | "theme" | "motion">("none");
 
-  const [token, setToken] = useState<string>(() => localStorage.getItem("sn2.token") || "");
+  const [token, setToken] = useState<string>(sessionToken);
   useEffect(() => {
-    syncFileAuthCookie(token);
+    syncFileAuthCookie(token, remembered(token));
   }, [token]);
   // Batch 8-D: the snapshot this reader's last visit wrote, read here — synchronously, inside the
   // first render — so the feed's first card does not wait for an effect and, through it, for
@@ -199,7 +215,7 @@ export function useWorkspace() {
   const drawerOverlayRef = useRef<HTMLDivElement | null>(null);
   const toastRef = useRef<HTMLDivElement | null>(null);
   const [viewMode, setViewMode] = useState<"list" | "gallery">(
-    () => (localStorage.getItem("sn2.view") as "list" | "gallery") || "list",
+    () => (stored("sn2.view") as "list" | "gallery") || "list",
   );
 
   const [items, setItems] = useState<MemoSummary[]>(() => boot.feed?.items ?? []);
@@ -393,7 +409,7 @@ export function useWorkspace() {
   const [commentsScrollTick, setCommentsScrollTick] = useState(0);
 
   // Outline resizer on desktop
-  const [outlineWidth, setOutlineWidth] = useState<number>(() => Number(localStorage.getItem("sn2.outlineW")) || 240);
+  const [outlineWidth, setOutlineWidth] = useState<number>(() => Number(stored("sn2.outlineW")) || 240);
   const mainRef = useRef<HTMLElement>(null);
   const searchRef = useRef<HTMLInputElement>(null);
   // The open document preview (`docPreview`) is an overlay layer like every other dialog: its
@@ -449,13 +465,7 @@ export function useWorkspace() {
   const [importOpen, setImportOpen] = useState(false);
   // 아바타 설정: one face per person and agent (a modal, because it edits everyone's picture).
   const [avatarsOpen, setAvatarsOpen] = useState(false);
-  const [hideEmptyUncategorized, setHideEmptyUncategorized] = useState<boolean>(() => {
-    try {
-      return localStorage.getItem("sn2.hideEmptyUncategorized") === "1";
-    } catch {
-      return false;
-    }
-  });
+  const [hideEmptyUncategorized, setHideEmptyUncategorized] = useState(() => stored("sn2.hideEmptyUncategorized") === "1");
 
   // Collaboration & admin surfaces: who am I, invites, trash, history, comments.
   const [myRole, setMyRole] = useState<Role | null>(null);
@@ -512,7 +522,7 @@ export function useWorkspace() {
     document.documentElement.setAttribute("data-theme", theme);
     const chrome = document.querySelector('meta[name="theme-color"]');
     if (chrome) chrome.setAttribute("content", getComputedStyle(document.documentElement).getPropertyValue("--bg").trim());
-    localStorage.setItem("sn2.theme", theme);
+    store("sn2.theme", theme);
   }, [theme]);
 
   useEffect(() => {
@@ -524,7 +534,7 @@ export function useWorkspace() {
 
   useEffect(() => {
     document.documentElement.lang = locale;
-    localStorage.setItem("sn2.locale", locale);
+    store("sn2.locale", locale);
   }, [locale]);
 
 
@@ -703,6 +713,7 @@ export function useWorkspace() {
     if (row) {
       return {
         id: row.id,
+        visibility: row.visibility,
         title: row.title,
         content_md: "",
         version: row.version,
@@ -743,6 +754,10 @@ export function useWorkspace() {
   /** Two reads of the same note: does the screen already show this? */
   const sameDetail = (a: MemoDetail, b: MemoDetail): boolean =>
     a.id === b.id &&
+    a.expires_at === b.expires_at &&
+    a.share_state === b.share_state &&
+    a.visibility?.blog === b.visibility?.blog &&
+    a.visibility?.link === b.visibility?.link &&
     a.version === b.version &&
     a.content_md === b.content_md &&
     a.title === b.title &&
@@ -855,8 +870,7 @@ export function useWorkspace() {
       }
       if (res.status === 401 && demoMode && token !== "demo-public-readonly") {
         // A stale token in storage must not hide the public demo notes.
-        setToken("demo-public-readonly");
-        localStorage.setItem("sn2.token", "demo-public-readonly");
+        signIn("demo-public-readonly");
         return;
       }
       if (res.status === 401) {
@@ -1299,8 +1313,9 @@ export function useWorkspace() {
   };
 
   // --- Person-level auth: sign in with a password, sign out, change the password -------------
-  const signIn = (nextToken: string) => {
-    localStorage.setItem("sn2.token", nextToken);
+  const signIn = (nextToken: string, remember = false) => {
+    saveSession(nextToken, remember);
+    syncFileAuthCookie(nextToken, remembered(nextToken));
     setListError(null);
     if (nextToken === token) {
       void loadList("");
@@ -1312,31 +1327,24 @@ export function useWorkspace() {
     setToken(nextToken);
   };
 
-  const signOut = async () => {
-    syncFileAuthCookie(null);
-    // Tell the server first so the session row goes away with the token; a failed call must not
-    // trap the user in a workspace they asked to leave.
-    try {
-      await fetch("/api/v1/auth/logout", { method: "POST", headers: authHeaders() });
-    } catch {
-      // offline: the local token is still dropped below
-    }
-    clearAllEditRecoveries();
-    localStorage.removeItem("sn2.token");
+  const endSession = () => {
+    clearReaderData();
+    syncFileAuthCookie(null, false);
     resetSessionSurfaces();
     setToken("");
     setListError("auth");
   };
 
-  // A 401 anywhere in the workspace ends the session: every surface is dropped and the sign-in
-  // door comes back, instead of a half-empty workspace that still shows the last reader's notes.
+  const signOut = async () => {
+    const headers = authHeaders();
+    endSession();
+    try {
+      await fetch("/api/v1/auth/logout", { method: "POST", headers });
+    } catch { /* Local logout is immediate, even offline. */ }
+  };
+
   useEffect(() => {
-    const onUnauthorized = () => {
-      localStorage.removeItem("sn2.token");
-      resetSessionSurfaces();
-      setToken("");
-      setListError("auth");
-    };
+    const onUnauthorized = endSession;
     window.addEventListener("sn2-unauthorized", onUnauthorized);
     return () => window.removeEventListener("sn2-unauthorized", onUnauthorized);
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -1483,11 +1491,7 @@ export function useWorkspace() {
   const toggleHideEmptyUncategorized = () => {
     setHideEmptyUncategorized((prev) => {
       const next = !prev;
-      try {
-        localStorage.setItem("sn2.hideEmptyUncategorized", next ? "1" : "0");
-      } catch {
-        // ignore storage failures
-      }
+      store("sn2.hideEmptyUncategorized", next ? "1" : "0");
       if (next && folderFilter === "") {
         const uncatCount = folders.find((f) => f.folder === "")?.count ?? 0;
         if (uncatCount === 0) selectFolder(null);
@@ -1594,11 +1598,58 @@ export function useWorkspace() {
   const readShareState = async (id: string): Promise<ShareInfo | null> => {
     try {
       const res = await fetch(`/api/v1/pages/${encodeURIComponent(id)}/share`, { headers: authHeaders() });
+      if (noteUnauthorized(res)) return null;
       return await readShareInfo(res);
     } catch {
       return null;
     }
   };
+
+  // Patch both list views and the offline detail without copying link credentials.
+  function patchVisibility(id: string, info?: ShareInfo, published?: boolean) {
+    if (openNoteIdRef.current !== id) return;
+    const patch = (row: MemoSummary | MemoDetail) => {
+      const previous = info?.visibility ?? row.visibility ?? detail?.visibility;
+      const visibility: NonNullable<MemoSummary["visibility"]> = previous ? { ...previous } : {
+        link: row.shared ? "live" : row.shared === false ? "none" : "unknown",
+        blog: "unknown", current_version: row.version, published_version: null, modified: false,
+      };
+      if (published !== undefined) visibility.blog = published ? "published" : "none";
+      if (!info) return { visibility };
+      visibility.link = info.shared ? "live" : info.expired ? "expired" : "none";
+      return { visibility, shared: info.shared, share_state: shareStateOf(info.shared) };
+    };
+    const rows = (list: MemoSummary[]) => list.map(row => row.id === id ? { ...row, ...patch(row) } : row);
+    setItems(rows);
+    setAllItems(rows);
+    const update = (row: MemoDetail) => ({ ...row, ...patch(row),
+      expires_at: info ? info.expires_at ?? null : row.expires_at });
+    setDetail(row => row?.id === id ? update(row) : row);
+    const cached = cache.detailOf(id);
+    // Opening the panel with unchanged metadata must preserve the server ETag.
+    if (cached && !sameDetail(cached, update(cached))) cache.patchDetail(id, update);
+    const current = items.find(row => row.id === id) ?? allItems.find(row => row.id === id);
+    const nextVisibility = current && patch(current).visibility;
+    if (published !== undefined || !current || current.shared !== info?.shared ||
+        current.visibility?.link !== nextVisibility?.link ||
+        current.visibility?.blog !== nextVisibility?.blog) listCache.clear();
+  }
+
+  function applyShare(id: string, info: ShareInfo) {
+    if (openNoteIdRef.current !== id) return;
+    setShareInfo(info);
+    setDetailShareState(shareStateOf(info.shared));
+    patchVisibility(id, info);
+  }
+
+  const expiresAt = shareInfo ? shareInfo.expires_at : detail?.expires_at;
+  useEffect(() => {
+    if (!detail || detailShareState !== "public" || !expiresAt) return;
+    return atExpiry(expiresAt, () => {
+      applyShare(detail.id, { shared: false, expired: true, expires_at: expiresAt });
+      setShareCopied(false);
+    });
+  }, [detail?.id, detailShareState, expiresAt]);
 
   const openShare = async () => {
     if (!detail) return;
@@ -1610,8 +1661,8 @@ export function useWorkspace() {
     const info = await readShareState(detail.id);
     if (shareReqRef.current !== reqId) return;
     setShareBusy(false);
-    setDetailShareState(shareStateOf(info?.shared));
-    setShareInfo(info);
+    if (info) applyShare(detail.id, info);
+    else setDetailShareState("unknown");
     setShareState(info ? "ready" : "error");
   };
 
@@ -1631,14 +1682,14 @@ export function useWorkspace() {
         body: expiry && JSON.stringify(expiry),
         headers: authHeaders(),
       });
+      if (shareReqRef.current !== reqId || noteUnauthorized(res)) return;
       const info = await readShareInfo(res);
       if (shareReqRef.current !== reqId) return;
       if (!info) {
         fail(expiry || res.ok ? t("share.failed") : statusMessage(res.status));
         return;
       }
-      setShareInfo(info);
-      setDetailShareState(shareStateOf(info.shared));
+      applyShare(detail.id, info);
       setShareState("ready");
     } catch {
       if (shareReqRef.current === reqId) fail(t("share.failed"));
@@ -1698,7 +1749,7 @@ export function useWorkspace() {
     }
   };
 
-  // The composer draft survives reloads in localStorage. Only protect transient work.
+  // The composer draft survives reloads in browser storage. Only protect transient work.
   const hasUnsavedWork = useCallback(() =>
     (editing && getDraftText("edit") !== (detail?.content_md ?? "")) ||
     commentDraft.trim() !== "" || commentImages.length > 0 ||
@@ -1770,8 +1821,7 @@ export function useWorkspace() {
         if (h.read_only_demo) {
           // The read-only demo exposes exactly one public read token; use it
           // even when an older token is still sitting in localStorage.
-          setToken("demo-public-readonly");
-          localStorage.setItem("sn2.token", "demo-public-readonly");
+          if (token !== "demo-public-readonly") signIn("demo-public-readonly");
           if (invite) {
             clearInviteHash();
             showToast(t("invite.inviteDemoIgnored"));
@@ -1779,12 +1829,9 @@ export function useWorkspace() {
           return;
         }
         if (invite) {
-          localStorage.setItem("sn2.token", invite);
+          signIn(invite);
           clearInviteHash();
           showToast(t("invite.inviteApplied"));
-          // Same token as before still needs a workspace reload; a new one refetches via the [token] effect.
-          if (invite === token) void loadList("");
-          else setToken(invite);
         }
       })
       .catch(() => {});
@@ -1810,17 +1857,23 @@ export function useWorkspace() {
       return;
     }
     let alive = true;
+    let cancelExpiry: (() => void) | undefined;
     fetch("/api/v1/auth/me", { headers: authHeaders() })
-      .then((r) => (r.ok ? r.json() : null))
-      .then((me: { role?: Role; username?: string; agent_id?: string } | null) => {
+      .then((r) => {
+        if (alive && noteUnauthorized(r)) return null;
+        return r.ok ? r.json() : null;
+      })
+      .then((me: { role?: Role; username?: string; agent_id?: string; expires_at?: string } | null) => {
         if (!alive) return;
         setMyRole(me?.role ?? null);
         setMyName(me?.username ?? null);
         setMyActorId(me?.agent_id ?? null);
+        if (me?.expires_at) cancelExpiry = atExpiry(me.expires_at, endSession);
       })
       .catch(() => {});
     return () => {
       alive = false;
+      cancelExpiry?.();
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [token]);
@@ -2047,7 +2100,7 @@ export function useWorkspace() {
       el.scrollTop = 0;
       return;
     }
-    const saved = Number(sessionStorage.getItem("sn2.scrollTop") || 0);
+    const saved = Number(stored("sn2.scrollTop", false) || 0);
     if (saved <= 0) return;
 
     let cancelled = false;
@@ -2187,7 +2240,7 @@ export function useWorkspace() {
 
   const openDetail = async (id: string, options: { comments?: boolean } = {}) => {
     if (mainRef.current && !selectedId) {
-      sessionStorage.setItem("sn2.scrollTop", String(Math.round(mainRef.current.scrollTop)));
+      store("sn2.scrollTop", String(Math.round(mainRef.current.scrollTop)), false);
     }
     if (window.location.pathname !== `/memo/${encodeURIComponent(id)}`) {
       window.history.pushState({ memoId: id }, "", notePath(id));
@@ -2220,6 +2273,7 @@ export function useWorkspace() {
     setSelectedId(id);
     // The list row already knows the public state (0ms); the fresh read below confirms it.
     const rowShared = (items.find((i) => i.id === id) ?? allItems.find((i) => i.id === id))?.shared;
+    setShareInfo(null);
     setDetailShareState(shareStateOf(rowShared));
     setEditing(false);
     setEditConflict(null);
@@ -2259,7 +2313,9 @@ export function useWorkspace() {
         return;
       }
       const info = await readShareState(id);
-      if (current()) setDetailShareState(shareStateOf(info?.shared));
+      if (!current()) return;
+      if (info) applyShare(id, info);
+      else setDetailShareState("unknown");
     });
     const applyComments = (fetched: CommentsFetch) => {
       if (fetched.status === "ok") {
@@ -2388,6 +2444,8 @@ export function useWorkspace() {
     setSelectedId(null);
     setDetail(null);
     shareReqRef.current++;
+    setShareOpen(false);
+    setShareInfo(null);
     setDetailShareState("unknown");
     setDetailBodyPending(false);
     setDetailPreview(null);
@@ -2426,6 +2484,7 @@ export function useWorkspace() {
         headers: authHeaders(),
         body: JSON.stringify({ expected_version: detail.version, content_md: body, folder: editFolder }),
       });
+      if (noteUnauthorized(res)) return;
       if (res.ok) {
         // What we just wrote is what this note now is: keep the cache honest so the pane re-opens
         // instantly and the background revalidation (304) has nothing to correct.
@@ -2554,11 +2613,7 @@ export function useWorkspace() {
   const changeSort = (next: SortOrder) => {
     if (next === sortOrder) return;
     setSortOrderState(next);
-    try {
-      window.localStorage.setItem("sn2.sort", next);
-    } catch {
-      // A device that refuses storage still sorts for this session.
-    }
+    store("sn2.sort", next);
     void loadList(searchTermRef.current, { sort: next });
   };
 
@@ -3937,7 +3992,7 @@ export function useWorkspace() {
   return { listPending, locale, setLocale, t, theme, setTheme, motion, setMotion, themeMenuOpen, setThemeMenuOpen, accountMenuOpen,
     setAccountMenuOpen, accountSub, setAccountSub, token, pwOpen, setPwOpen, pwCurrent, setPwCurrent, pwNext,
     setPwNext, pwConfirm, setPwConfirm, pwBusy, pwMsg, setPwMsg, dragMemoId, setDragMemoId, dropFolder,
-    setDropFolder, dropTrash, setDropTrash, shareOpen, setShareOpen, shareBusy, shareInfo, detailShareState, commentAttachBusy,
+    setDropFolder, dropTrash, setDropTrash, shareOpen, setShareOpen, shareBusy, shareInfo, detailShareState, patchVisibility, commentAttachBusy,
     commentDropHot, setCommentDropHot, shareCopied, setShareCopied, shareState, sharePanelRef, toastAction, dismissToast, sessionKey, readOnly, statsError, pwPanelRef, detailPaneRef,
     drawerOverlayRef, toastRef, viewMode, setViewMode, items, workspaceTotal, listLoading, listError, totalNotes,
     summary, summaryLoaded, tagsLoaded, loadSummary,

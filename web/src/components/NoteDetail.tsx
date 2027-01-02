@@ -583,23 +583,32 @@ export function NoteDetail({
     }
   }, [editing, editConflict, detail.content_md, detail.folder, setEditConflict, setEditFolderBase]);
 
+  const blogLabel = detail.visibility?.blog === "published" ? " · " + t("share.liveBlog") : "";
+  const shareLabel = detailShareState === "public"
+    ? t("share.liveLink") + " · " + t("share.button")
+    : t(detailShareState === "unknown" ? "share.toolbarUnknown" : "share.button");
   const clearRecovery = () => clearEditRecovery(window.location.origin, identityId, detail.id);
+  const [draftFailed, setDraftFailed] = useState(false);
   const persistEdit = useCallback((draft: string) => {
     // A 409 puts the latest text in the textarea while the comparison holds our draft.
     const content = editConflict?.draft ?? draft;
     const folder = editConflict?.folderMine ?? editFolder;
     const workspaceId = window.location.origin;
     if (content === detail.content_md && folder === (detail.folder ?? "")) {
+      setDraftFailed(false);
       clearEditRecovery(workspaceId, identityId, detail.id);
       return true;
     }
-    return saveEditRecovery({
+    const saved = saveEditRecovery({
       workspaceId, identityId, memoId: detail.id, baseVersion: baseVersion.current,
       content, folder, updatedAt: Date.now(),
     });
+    setDraftFailed(!saved);
+    return saved;
   }, [detail.id, detail.content_md, detail.folder, identityId, editFolder, editConflict]);
 
   const startEdit = () => {
+    setDraftFailed(false);
     const saved = recoveryForNote(identityId, detail);
     setDraftText("edit", saved?.rec.content ?? detail.content_md, "reset");
     setEditFolder(saved?.rec.folder ?? detail.folder ?? "");
@@ -633,6 +642,7 @@ export function NoteDetail({
       });
       return;
     }
+    persistEdit(getDraftText("edit"));
     handleSaveEdit();
   };
   // Ctrl+V / drag-and-drop straight on the note body: only with a write credential, storage on,
@@ -853,13 +863,16 @@ export function NoteDetail({
                       data-toolbar-primary="share"
                       onClick={() => void openShare()}
                       aria-pressed={detailShareState === "unknown" ? undefined : detailShareState === "public"}
-                      aria-label={t(detailShareState === "public" ? "share.toolbarOn" : detailShareState === "unknown" ? "share.toolbarUnknown" : "share.button")}
-                      title={t(detailShareState === "public" ? "share.toolbarOnTitle" : detailShareState === "unknown" ? "share.toolbarUnknownTitle" : "share.button")}
+                      aria-label={shareLabel + blogLabel}
+                      title={t(detailShareState === "public" ? "share.toolbarOnTitle" : detailShareState === "unknown" ? "share.toolbarUnknownTitle" : "share.button") + blogLabel}
                       data-share-state={detailShareState}
-                      className="stitch-btn h-9 w-9 sm:h-11 sm:w-11 justify-center border border-transparent p-0 transition-colors hover:bg-[var(--surface-2)]"
+                      className="relative stitch-btn h-9 w-9 sm:h-11 sm:w-11 justify-center border border-transparent p-0 transition-colors hover:bg-[var(--surface-2)]"
                       style={{ color: detailShareState === "public" ? "var(--success-text)" : "var(--muted)" }}
                     >
                       <Share2 className="size-4" />
+                      {detailShareState === "unknown" && (
+                        <span aria-hidden="true" className="absolute right-1 top-1 text-[9px] leading-none text-[var(--muted)]">?</span>
+                      )}
                     </button>
                     <span aria-hidden="true" className="mx-0.5 hidden h-4 w-px shrink-0 bg-[var(--border)] sm:block" />
                     <button
@@ -1151,6 +1164,9 @@ export function NoteDetail({
                           </button>
                         </div>
                       </div>
+                    )}
+                    {draftFailed && (
+                      <p role="status" className="text-xs text-[var(--muted)]">{t("editRecovery.notSaved")}</p>
                     )}
                     {detailShareState === "public" && (
                       <p role="status" className="rounded-lg bg-[var(--surface-2)] px-3 py-2 text-xs text-[var(--accent-soft-text)]">

@@ -1,3 +1,4 @@
+import { browserStorage, remembered } from "../lib/session-store";
 /**
  * The session's note cache: note bodies and their discussion, kept in memory so a tap paints in
  * the same frame instead of after a round trip to a D1 database in the US.
@@ -108,13 +109,9 @@ function bodyPrefix(token: string): string {
   return token ? `${BODY_PREFIX}${tokenHash(token)}.` : "";
 }
 
-type CachedDetail = MemoDetail & Pick<MemoSummary, "shared" | "share_state" | "visibility"> & {
-  expires_at?: string | null;
-};
-
 // Never spread a wire response into device storage. A share panel may also
 // know the link credentials, but the detail cache needs only public flags.
-function cacheFields(row: CachedDetail): CachedDetail {
+function cacheFields(row: MemoDetail): MemoDetail {
   const { id, title, content_md, version, last_actor, actor_kind, updated_at, folder, pinned, status,
     insight_md, insight_version, insight_updated_at, locked, locked_by, locked_at, work, visibility: v } = row;
   const state = row.share_state;
@@ -130,7 +127,7 @@ function cacheFields(row: CachedDetail): CachedDetail {
   };
 }
 
-function detailResult(detail: CachedDetail, status: "ok" | "unchanged"): DetailFetch {
+function detailResult(detail: MemoDetail, status: "ok" | "unchanged"): DetailFetch {
   if (detail.expires_at && Date.parse(detail.expires_at) <= Date.now() && detail.share_state === "public") {
     return { status, shareState: "private", detail: cacheFields({ ...detail, shared: false, share_state: "private",
       visibility: detail.visibility && { ...detail.visibility, link: "expired" } }) };
@@ -139,6 +136,8 @@ function detailResult(detail: CachedDetail, status: "ok" | "unchanged"): DetailF
 }
 
 function loadPersistedBodies(token: string): { details: Map<string, MemoDetail>; etags: Map<string, string> } {
+  const storage = browserStorage(true);
+  if (!storage || !remembered(token)) return { details: new Map(), etags: new Map() };
   const details = new Map<string, MemoDetail>();
   const etags = new Map<string, string>();
   const prefix = bodyPrefix(token);
@@ -146,18 +145,18 @@ function loadPersistedBodies(token: string): { details: Map<string, MemoDetail>;
   try {
     const now = Date.now();
     const keys: string[] = [];
-    for (let i = 0; i < localStorage.length; i++) {
-      const key = localStorage.key(i);
+    for (let i = 0; i < storage.length; i++) {
+      const key = storage.key(i);
       if (key && key.startsWith(prefix)) keys.push(key);
     }
     for (const key of keys) {
-      const raw = localStorage.getItem(key);
+      const raw = storage.getItem(key);
       if (!raw) continue;
       // One corrupted entry must not stop the rest of the device cache from loading.
       try {
         const parsed = JSON.parse(raw) as { at?: number; detail?: MemoDetail; etag?: string };
         if (!parsed?.detail || typeof parsed.at !== "number" || now - parsed.at > BODY_TTL_MS) {
-          localStorage.removeItem(key);
+          storage.removeItem(key);
           continue;
         }
         details.set(parsed.detail.id, cacheFields(parsed.detail));
@@ -166,7 +165,7 @@ function loadPersistedBodies(token: string): { details: Map<string, MemoDetail>;
           typeof parsed.etag === "string" && parsed.etag ? parsed.etag : noteDetailEtag(parsed.detail),
         );
       } catch {
-        localStorage.removeItem(key);
+        storage.removeItem(key);
       }
     }
   } catch {
@@ -176,23 +175,27 @@ function loadPersistedBodies(token: string): { details: Map<string, MemoDetail>;
 }
 
 function removePersistedBody(token: string, id: string): void {
+  const storage = browserStorage(true);
+  if (!storage) return;
   try {
-    localStorage.removeItem(`${bodyPrefix(token)}${id}`);
+    storage.removeItem(`${bodyPrefix(token)}${id}`);
   } catch {
     // ignore
   }
 }
 
 function clearPersistedBodies(token: string): void {
+  const storage = browserStorage(true);
+  if (!storage) return;
   const prefix = bodyPrefix(token);
   if (!prefix) return;
   try {
     const doomed: string[] = [];
-    for (let i = 0; i < localStorage.length; i++) {
-      const key = localStorage.key(i);
+    for (let i = 0; i < storage.length; i++) {
+      const key = storage.key(i);
       if (key && key.startsWith(prefix)) doomed.push(key);
     }
-    for (const key of doomed) localStorage.removeItem(key);
+    for (const key of doomed) storage.removeItem(key);
   } catch {
     // ignore
   }
@@ -203,37 +206,41 @@ function clearPersistedBodies(token: string): void {
  * except the active one is dropped (a reload as the same reader keeps its own).
  */
 function clearOtherPersistedBodies(token: string): void {
+  const storage = browserStorage(true);
+  if (!storage) return;
   const keep = bodyPrefix(token);
   try {
     const doomed: string[] = [];
-    for (let i = 0; i < localStorage.length; i++) {
-      const key = localStorage.key(i);
+    for (let i = 0; i < storage.length; i++) {
+      const key = storage.key(i);
       // Signed out (keep === ""): every reader's device copy goes.
       if (key && key.startsWith(BODY_PREFIX) && (keep === "" || !key.startsWith(keep))) doomed.push(key);
     }
-    for (const key of doomed) localStorage.removeItem(key);
+    for (const key of doomed) storage.removeItem(key);
   } catch {
     // ignore
   }
 }
 
 function persistBody(token: string, detail: MemoDetail, etag?: string): void {
+  const storage = browserStorage(true);
+  if (!storage || !remembered(token)) return;
   const prefix = bodyPrefix(token);
   if (!prefix || !detail?.id) return;
   // A huge note would eat the whole budget: the list cache and the memory copy remain.
   if ((detail.content_md ?? "").length > BODY_MAX_CHARS) return;
   try {
-    localStorage.setItem(
+    storage.setItem(
       `${prefix}${detail.id}`,
       JSON.stringify({ at: Date.now(), detail: cacheFields(detail), etag: etag || noteDetailEtag(detail) }),
     );
     // Enforce the byte budget oldest-first, so a long reading session cannot fill the phone.
     const entries: Array<{ key: string; at: number; size: number }> = [];
     let total = 0;
-    for (let i = 0; i < localStorage.length; i++) {
-      const key = localStorage.key(i);
+    for (let i = 0; i < storage.length; i++) {
+      const key = storage.key(i);
       if (!key || !key.startsWith(prefix)) continue;
-      const raw = localStorage.getItem(key) ?? "";
+      const raw = storage.getItem(key) ?? "";
       let at = 0;
       try {
         at = Number((JSON.parse(raw || "{}") as { at?: number }).at) || 0;
@@ -247,7 +254,7 @@ function persistBody(token: string, detail: MemoDetail, etag?: string): void {
       entries.sort((a, b) => a.at - b.at);
       for (const entry of entries) {
         if (total <= BODY_MAX_BYTES) break;
-        localStorage.removeItem(entry.key);
+        storage.removeItem(entry.key);
         total -= entry.size;
       }
     }
@@ -255,7 +262,7 @@ function persistBody(token: string, detail: MemoDetail, etag?: string): void {
     // QuotaExceeded: drop only this note's device copy rather than failing the read — never a
     // note that was already stored and is still valid.
     try {
-      localStorage.removeItem(`${prefix}${detail.id}`);
+      storage.removeItem(`${prefix}${detail.id}`);
     } catch {
       // ignore
     }
@@ -360,6 +367,10 @@ export function useNoteCache(token: string): NoteCache {
       try {
         const res = await fetch(`/api/v1/pages/${encodeURIComponent(id)}?with_share=1`, { headers });
         if (!stillCurrent()) return { detail: null, status: "error" };
+        if (res.status === 401 && token && token !== "demo-public-readonly") {
+          window.dispatchEvent(new Event("sn2-unauthorized"));
+          return { detail: null, status: "error" };
+        }
         if (res.status === 304) {
           // Re-reading a note keeps it warm on the device: refresh its LRU slot and its age.
           if (cached) {
@@ -382,7 +393,7 @@ export function useNoteCache(token: string): NoteCache {
           return { detail: null, status: code.includes("page_trashed") ? "trashed" : "notfound" };
         }
         if (!res.ok) return { detail: null, status: "error" };
-        const loaded = cacheFields(await res.json() as CachedDetail);
+        const loaded = cacheFields(await res.json() as MemoDetail);
         if (!stillCurrent()) return { detail: null, status: "error" };
         const etag = res.headers.get("ETag") || noteDetailEtag(loaded);
         detailEtagRef.current.set(id, etag);
@@ -415,6 +426,7 @@ export function useNoteCache(token: string): NoteCache {
       try {
         const res = await fetch(`/api/v1/pages/${encodeURIComponent(id)}/comments`, { headers: authHeaders() });
         if (generationRef.current !== generation) return { rows: null, status: "error" };
+        if (res.status === 401 && token && token !== "demo-public-readonly") window.dispatchEvent(new Event("sn2-unauthorized"));
         if (!res.ok) return { rows: null, status: "error" };
         const data = (await res.json()) as { items?: CommentRow[] };
         const rows = data.items ?? [];

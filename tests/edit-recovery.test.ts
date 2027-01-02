@@ -14,6 +14,7 @@ const record = () => ({
 afterEach(() => {
   vi.restoreAllMocks();
   localStorage.clear();
+  sessionStorage.clear();
 });
 
 describe("edit recovery", () => {
@@ -30,7 +31,7 @@ describe("edit recovery", () => {
   it("expires and removes records older than seven days", () => {
     saveEditRecovery({ ...record(), updatedAt: Date.now() - 7 * 86400000 - 1 });
     expect(readEditRecovery(...scope)).toBeNull();
-    expect(localStorage.getItem(editRecoveryKey(...scope))).toBeNull();
+    expect(sessionStorage.getItem(editRecoveryKey(...scope))).toBeNull();
   });
 
   it("ignores reads and writes while opted out", () => {
@@ -45,16 +46,16 @@ describe("edit recovery", () => {
   });
 
   it("clears one or all edits without clearing other browser data", () => {
-    localStorage.setItem("other", "keep");
+    sessionStorage.setItem("other", "keep");
     saveEditRecovery(record());
     saveEditRecovery({ ...record(), identityId: "another" });
     saveEditRecovery({ ...record(), memoId: "another" });
     clearEditRecovery(...scope);
     expect(readEditRecovery(...scope)).toBeNull();
-    expect(localStorage.length).toBe(3);
+    expect(sessionStorage.length).toBe(3);
     clearAllEditRecoveries();
-    expect(localStorage.length).toBe(1);
-    expect(localStorage.getItem("other")).toBe("keep");
+    expect(sessionStorage.length).toBe(1);
+    expect(sessionStorage.getItem("other")).toBe("keep");
   });
 
   it("skips oversized edits and tolerates unavailable storage", () => {

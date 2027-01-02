@@ -43,6 +43,7 @@ export interface ModalsProps {
   shareOpen: boolean;
   setShareOpen: Dispatch<SetStateAction<boolean>>;
   shareBusy: boolean;
+  onBlogChange?: (id: string, published: boolean) => void;
   shareInfo: ShareInfo | null;
   shareState: "loading" | "ready" | "error";
   retryShare: () => void;
@@ -143,6 +144,7 @@ export function Modals({
   shareOpen,
   setShareOpen,
   shareBusy,
+  onBlogChange,
   shareInfo,
   shareState,
   retryShare,
@@ -296,6 +298,7 @@ export function Modals({
       const data = await res.json().catch(() => ({}));
       if (res.ok && data.slug) {
         setBlogPostState({ published: true, slug: data.slug, url: `/p/${encodeURIComponent(data.slug)}` });
+        onBlogChange?.(detail.id, true);
         setBlogSlugInput(data.slug);
       } else if (data.error === "ERR|pii_detected") {
         setBlogError(t("share.blogPiiBlocked"));
@@ -322,6 +325,7 @@ export function Modals({
         body: JSON.stringify({ memo_id: detail.id }),
       });
       if (res.ok) {
+        onBlogChange?.(detail.id, false);
         setBlogPostState({ published: false, slug: "", url: "" });
       } else {
         setBlogError(t("blog.error"));
@@ -345,6 +349,10 @@ export function Modals({
   const expiresAt = shareInfo?.expires_at;
   const remainingDays = expiresAt ? (Date.parse(expiresAt) - Date.now()) / 86_400_000 : Infinity;
   const expired = shareInfo?.expired || remainingDays <= 0;
+  const publicationStatus = [
+    shareInfo?.shared && !expired && t("share.liveLink"),
+    (blogPostState?.published ?? (detail?.visibility?.blog === "published")) && t("share.liveBlog"),
+  ].filter(Boolean).join(" · ");
   const presets = [
     [null, "share.expiryNone"], [1, "share.expiry1d"], [7, "share.expiry7d"], [30, "share.expiry30d"],
   ] as const;
@@ -509,6 +517,9 @@ export function Modals({
             <p className="mb-3 text-[12px] leading-relaxed" style={{ color: "var(--muted)" }}>
               {t("share.hint")}
             </p>
+            {publicationStatus && (
+              <p role="status" className="mb-2 text-xs text-[var(--muted)]">{publicationStatus}</p>
+            )}
             {shareState === "loading" ? (
               <p className="text-xs" style={{ color: "var(--muted)" }}>{t("common.loadingMore")}</p>
             ) : shareState === "error" ? (

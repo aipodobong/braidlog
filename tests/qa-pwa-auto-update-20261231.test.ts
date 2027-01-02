@@ -19,12 +19,12 @@ describe("per-build offline shell", () => {
     expect(sw).toContain('`braidlog-runtime-${VERSION}-${BUILD_ID}`');
     expect(sw).toContain("skipWaiting");
     expect(sw).toContain("clients.claim");
-    expect(sw).toContain('const SHELL_URLS = ["/", "/index.html", "/manifest.webmanifest"];');
+    expect(sw).toContain('const SHELL_URLS = ["/index.html", "/manifest.webmanifest"];');
     expect(sw).toContain('new Request(url, { cache: "reload" })');
-    expect(sw).toContain('new Request(ref, { cache: "reload" })');
+    expect(sw).toContain('new Request("/", { cache: "reload" })');
     expect(sw).toContain("event.respondWith(networkFirstNavigation(event))");
     expect(sw).toContain('if (pathname === "/" || pathname === "/index.html")');
-    expect(sw).toContain('cache.put("/", copy)');
+    expect(sw).toContain('cacheShell(cache, copy)');
   });
 
   it("injects the revision and stamps the emitted worker", () => {

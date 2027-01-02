@@ -14,10 +14,11 @@ export function LoginPanel({
   onSignedIn,
 }: {
   t: ReturnType<typeof createTranslator>;
-  onSignedIn: (token: string) => void;
+  onSignedIn: (token: string, remember: boolean) => void;
 }) {
   const [username, setUsername] = useState("");
   const [password, setPassword] = useState("");
+  const [remember, setRemember] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -62,7 +63,7 @@ export function LoginPanel({
         setError(t("login.failed"));
         return;
       }
-      onSignedIn(data.token);
+      onSignedIn(data.token, remember);
     } catch {
       setError(t("login.failed"));
     } finally {
@@ -118,6 +119,13 @@ export function LoginPanel({
           className="h-11 w-full rounded-lg border px-3 text-sm outline-none focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)] focus-visible:ring-offset-2 focus-visible:ring-offset-[var(--bg)]"
           style={{ borderColor: "var(--border)", backgroundColor: "var(--bg)", color: "var(--fg)" }}
         />
+
+        <label htmlFor="login-remember" className="mt-3 flex items-center gap-2 text-sm" style={{ color: "var(--muted)" }}>
+          <input id="login-remember" type="checkbox" checked={remember} disabled={busy}
+            onChange={(e) => setRemember(e.target.checked)}
+            style={{ accentColor: "var(--accent)", borderColor: "var(--border)" }} />
+          {t("login.remember")}
+        </label>
 
         {error && (
           <p role="alert" className="mt-3 text-[12px] leading-relaxed" style={{ color: "var(--error-text)" }}>

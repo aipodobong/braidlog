@@ -1,3 +1,4 @@
+import { noteStorage } from "./session-store";
 /**
  * The two pieces of text a reader types: the composer's draft and the inline editor's body.
  *
@@ -58,7 +59,7 @@ function readInitialComposer(): string {
   const shared = [params.get("title"), params.get("text"), params.get("url")].filter(Boolean).join("\n");
   if (shared) return shared;
   try {
-    const saved = localStorage.getItem(STORE_KEY.draft);
+    const saved = noteStorage()?.getItem(STORE_KEY.draft);
     if (saved && saved.length <= PERSIST_MAX_CHARS) return saved;
   } catch {
     // Storage disabled: the composer simply starts empty.
@@ -88,8 +89,8 @@ function persist(kind: DraftKind, immediate: boolean): void {
     delete persistTimers[kind];
     try {
       const value = values[kind];
-      if (!value) localStorage.removeItem(key);
-      else if (value.length <= PERSIST_MAX_CHARS) localStorage.setItem(key, value);
+      if (!value) noteStorage()?.removeItem(key);
+      else if (value.length <= PERSIST_MAX_CHARS) noteStorage()?.setItem(key, value);
     } catch {
       // QuotaExceeded or storage disabled: the in-memory draft is still the draft.
     }

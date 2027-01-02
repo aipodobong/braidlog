@@ -47,19 +47,31 @@ describe("모바일 상세 툴바", () => {
   it("더보기 없이 아홉 버튼을 한 줄에 순서대로 표시한다", () => {
     const { container, toolbar, buttons } = renderDetail({ detailShareState: "public" });
     expect(container.querySelector(`button[aria-label="${t("note.more")}"], dialog, [role="dialog"]`)).toBeNull();
-    expect(toolbar.className).not.toMatch(/overflow-x-auto|flex-wrap/);
+    expect(toolbar.className).not.toMatch(/overflow-x|flex-wrap/);
     const labels = [
-      t("note.pin"), t("note.copy"), t("note.copyHtml"), t("note.edit"), t("share.toolbarOn"),
+      t("note.pin"), t("note.copy"), t("note.copyHtml"), t("note.edit"), t("share.liveLink") + " · " + t("share.button"),
       t("note.archive"), t("history.title"), t("note.insightRun"), t("note.delete"),
     ];
     expect(buttons.map(btn => btn.getAttribute("aria-label"))).toEqual(labels);
     expect(buttons.map(btn => btn.title)).toEqual(labels.map((label, i) => i === 4 ? t("share.toolbarOnTitle") : label));
     for (const btn of buttons) {
       expect(btn.className).toContain("h-9 w-9 sm:h-11 sm:w-11");
+      expect(btn.parentElement).toBe(toolbar);
+      btn.focus();
+      expect(document.activeElement).toBe(btn);
       expect(btn.className).not.toContain("hidden");
     }
     expect(buttons.map(btn => btn.dataset.toolbarPrimary).filter(Boolean)).toEqual(["pin", "copy", "edit", "share"]);
     expect(container.querySelectorAll("button[data-share-state]")).toHaveLength(1);
+  });
+
+  it.each(["unknown", "public", "private"])("%s 공유 버튼의 표시와 폭을 유지한다", detailShareState => {
+    const { buttons } = renderDetail({ detailShareState });
+    expect(buttons).toHaveLength(9);
+    expect(buttons[4].dataset.shareState).toBe(detailShareState);
+    expect(buttons[4].textContent).toBe(detailShareState === "unknown" ? "?" : "");
+    expect(buttons[4].style.color).toBe(detailShareState === "public" ? "var(--success-text)" : "var(--muted)");
+    expect(buttons[4].classList.contains("w-9")).toBe(true);
   });
 
   it("상단에서 HTML을 복사하고 삭제 확인을 연다", async () => {

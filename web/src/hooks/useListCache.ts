@@ -1,6 +1,7 @@
+import { browserStorage, sessionCredential } from "../lib/session-store";
 /**
  * Persistent stale-while-revalidate snapshot cache for list surfaces (notes, folder tree, tag
- * counts, activity feed). Reading from `localStorage` lets the workspace paint the last snapshot
+ * counts, activity feed). Reading from browser storage lets the workspace paint the last snapshot
  * in 0 ms on reload while the network revalidates in the background with `If-None-Match`.
  *
  * Rules this module enforces:
@@ -44,7 +45,7 @@ function fnv1aBase36(input: string): string {
 function getStorage(): Storage | null {
   if (typeof window === "undefined") return null;
   try {
-    return window.localStorage;
+    return browserStorage(!sessionCredential()) ?? null;
   } catch {
     return null;
   }

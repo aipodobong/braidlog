@@ -37,6 +37,7 @@ afterEach(() => {
   vi.useRealTimers();
   vi.restoreAllMocks();
   localStorage.clear();
+  sessionStorage.clear();
   setDraftText("edit", "", "reset");
 });
 
@@ -275,6 +276,17 @@ describe("메모 수정 복구", () => {
     click(t("note.conflictUseMine"));
     click(t("note.editSave"));
     expect(save).toHaveBeenCalledOnce();
+  });
+
+  it("자동 복구가 꺼져 있으면 미저장 상태를 표시한다", () => {
+    vi.useFakeTimers();
+    localStorage.setItem("sn2.editRecovery.off", "1");
+    const { container } = mount(<Pane />);
+    edit();
+    typeDraft("수정");
+    act(() => vi.advanceTimersByTime(500));
+    expect(container.textContent).toContain(t("editRecovery.notSaved"));
+    expect(read()).toBeNull();
   });
 
   it("500ms 지연 저장, 숨김과 pagehide 즉시 저장, 버전 고정, 원복 삭제", () => {

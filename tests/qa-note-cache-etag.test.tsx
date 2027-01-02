@@ -111,6 +111,7 @@ function mockServer() {
 
 beforeEach(() => {
   localStorage.clear();
+  localStorage.setItem("sn2.token", TOKEN);
   requests = [];
   serverEtag = SERVER_ETAG;
   mockServer();

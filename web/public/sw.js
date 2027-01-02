@@ -25,7 +25,7 @@ const VERSION = "v9";
 const BUILD_ID = "__BRAIDLOG_BUILD_ID__";
 const SHELL_CACHE = `braidlog-shell-${VERSION}-${BUILD_ID}`;
 const RUNTIME_CACHE = `braidlog-runtime-${VERSION}-${BUILD_ID}`;
-const SHELL_URLS = ["/", "/index.html", "/manifest.webmanifest"];
+const SHELL_URLS = ["/index.html", "/manifest.webmanifest"];
 const STATIC_FILE_RE = /\.(?:css|js|mjs|png|jpe?g|gif|svg|webp|avif|ico|woff2?|ttf|otf|webmanifest)$/i;
 /** Old hashed assets must not pile up forever in the runtime cache across deploys. */
 const RUNTIME_LIMIT = 120;
@@ -38,6 +38,8 @@ self.addEventListener("install", (event) => {
   self.skipWaiting();
 });
 
+// A rejected install never reaches activate. Build-specific cache names leave
+// the previous worker and its complete shell intact on any entry failure.
 self.addEventListener("activate", (event) => {
   event.waitUntil(
     caches
@@ -55,16 +57,36 @@ self.addEventListener("activate", (event) => {
 
 async function precacheShell() {
   const cache = await caches.open(SHELL_CACHE);
-  // One unreachable URL must not fail the whole install.
+  const shell = await fetch(new Request("/", { cache: "reload" }));
+  if (!shell.ok) throw new Error("shell_unavailable");
+  await cacheShell(cache, shell);
   await Promise.all(SHELL_URLS.map((url) => cache.add(new Request(url, { cache: "reload" })).catch(() => null)));
-  const shell = await cache.match("/");
-  if (!shell) throw new Error("shell_not_cached");
-  // The shell's hashed entry files are what make it usable offline. A browser that installs the
-  // worker after the first paint never fetched them through it, so cache them from the HTML.
+}
+
+// Also gate root navigation refreshes: an older active worker must not
+// overwrite its last usable HTML when a new deployment is incomplete.
+async function cacheShell(cache, shell) {
   const html = await shell.clone().text();
-  const refs = new Set();
-  for (const match of html.matchAll(/(?:src|href)="(\/assets\/[^"]+)"/g)) refs.add(match[1]);
-  await Promise.all([...refs].map((ref) => cache.add(new Request(ref, { cache: "reload" })).catch(() => null)));
+  const required = new Set();
+  const optional = new Set();
+  for (const [tag, kind] of html.matchAll(/<(script|link|img)\b[^>]*>/gi)) {
+    const attrs = new Map();
+    for (const [, key, quoted, bare] of tag.matchAll(/\s([\w-]+)\s*=\s*(?:["']([^"']*)["']|([^\s>]+))/g)) {
+      attrs.set(key.toLowerCase(), quoted ?? bare);
+    }
+    const link = kind.toLowerCase() === "link";
+    const url = attrs.get(link ? "href" : "src");
+    if (!url?.startsWith("/assets/")) continue;
+    const entry = link ? /\b(stylesheet|modulepreload)\b/i.test(attrs.get("rel") ?? "")
+      : kind.toLowerCase() === "script" && attrs.get("type")?.toLowerCase() === "module";
+    (entry ? required : optional).add(url);
+  }
+  await Promise.all([...required].map(async (url) => {
+    if (!(await cache.match(url))) await cache.add(new Request(url, { cache: "reload" }));
+  }));
+  await cache.put("/", shell);
+  await Promise.all([...optional].filter(url => !required.has(url))
+    .map(url => cache.add(new Request(url, { cache: "reload" })).catch(() => null)));
 }
 
 function isCacheable(response) {
@@ -90,7 +112,7 @@ async function networkFirstNavigation(event) {
       if (pathname === "/" || pathname === "/index.html") {
         const copy = response.clone();
         event.waitUntil(
-          caches.open(SHELL_CACHE).then((cache) => cache.put("/", copy)).catch(() => null),
+          caches.open(SHELL_CACHE).then((cache) => cacheShell(cache, copy)).catch(() => null),
         );
       }
       return response;

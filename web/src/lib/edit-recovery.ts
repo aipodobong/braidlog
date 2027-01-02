@@ -1,5 +1,7 @@
+import { noteStorage, store, stored } from "./session-store";
+
 // The root test program has Node storage types but no DOM globals.
-declare const window: { localStorage: Storage; location: { origin: string } };
+declare const window: { location: { origin: string } };
 
 export interface EditRecovery {
   workspaceId: string;
@@ -20,25 +22,19 @@ export function editRecoveryKey(workspaceId: string, identityId: string, memoId:
 }
 
 export function isEditRecoveryEnabled() {
-  try {
-    return typeof window !== "undefined" && window.localStorage.getItem(OFF) !== "1";
-  } catch {
-    return false;
-  }
+  return typeof window !== "undefined" && stored(OFF) !== "1";
 }
 
 export function setEditRecoveryEnabled(on: boolean) {
-  try {
-    if (typeof window === "undefined") return;
-    if (on) window.localStorage.removeItem(OFF);
-    else window.localStorage.setItem(OFF, "1");
-  } catch { /* Storage may be blocked. */ }
+  store(OFF, on ? null : "1");
 }
 
 export function saveEditRecovery(rec: EditRecovery): boolean {
   if (rec.content.length > 200_000 || !isEditRecoveryEnabled()) return false;
   try {
-    window.localStorage.setItem(editRecoveryKey(rec.workspaceId, rec.identityId, rec.memoId), JSON.stringify(rec));
+    const storage = noteStorage();
+    if (!storage) return false;
+    storage.setItem(editRecoveryKey(rec.workspaceId, rec.identityId, rec.memoId), JSON.stringify(rec));
     return true;
   } catch {
     return false;
@@ -49,14 +45,14 @@ export function readEditRecovery(workspaceId: string, identityId: string, memoId
   if (!isEditRecoveryEnabled()) return null;
   try {
     const key = editRecoveryKey(workspaceId, identityId, memoId);
-    const raw = window.localStorage.getItem(key);
+    const raw = noteStorage()?.getItem(key);
     if (!raw) return null;
     const rec = JSON.parse(raw);
     if (!rec || rec.workspaceId !== workspaceId || rec.identityId !== identityId || rec.memoId !== memoId ||
         !Number.isFinite(rec.updatedAt) || !Number.isFinite(rec.baseVersion) ||
         typeof rec.content !== "string" || rec.content.length > 200_000 || typeof rec.folder !== "string") return null;
     if (Date.now() - rec.updatedAt > MAX_AGE) {
-      window.localStorage.removeItem(key);
+      noteStorage()?.removeItem(key);
       return null;
     }
     return rec;
@@ -67,14 +63,15 @@ export function readEditRecovery(workspaceId: string, identityId: string, memoId
 
 export function clearEditRecovery(workspaceId: string, identityId: string, memoId: string) {
   try {
-    if (typeof window !== "undefined") window.localStorage.removeItem(editRecoveryKey(workspaceId, identityId, memoId));
+    if (typeof window !== "undefined") noteStorage()?.removeItem(editRecoveryKey(workspaceId, identityId, memoId));
   } catch { /* Storage may be blocked. */ }
 }
 
 export function clearAllEditRecoveries() {
   if (typeof window === "undefined") return;
   try {
-    const storage = window.localStorage;
+    const storage = noteStorage();
+    if (!storage) return;
     for (let i = storage.length - 1; i >= 0; i--) {
       const key = storage.key(i);
       if (key?.startsWith(PREFIX)) storage.removeItem(key);
