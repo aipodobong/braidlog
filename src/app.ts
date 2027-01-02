@@ -57,13 +57,16 @@ export function createBraidlogApp(deps: AppDeps) {
   // A thrown storage/internal exception must still answer in the documented wire format
   // instead of Hono's plain-text "Internal Server Error" (audit N2).
   app.onError((err, c) => {
+    // The log keeps the message ("D1_ERROR: database is locked" is what tells a transient D1
+    // refusal apart from a bug) while the client only ever sees the short ERR| code.
+    const detail = err instanceof Error ? `${err.name}: ${err.message}` : String(err);
     if (c.req.path.startsWith("/api/") && isTransientStorageError(err)) {
-      console.error("braidlog storage error", c.req.method, err.name);
+      console.error("braidlog storage error", c.req.method, c.req.path, detail);
       const error = "ERR|storage_unavailable";
       const headers = { "Retry-After": "2", "Cache-Control": "no-store" };
       return wantsJson(c) ? c.json({ ok: false, error }, 503, headers) : c.text(error, 503, headers);
     }
-    console.error("braidlog internal error", err.name);
+    console.error("braidlog internal error", c.req.method, c.req.path, detail);
     if (c.req.path.startsWith("/api")) {
       return c.json({ ok: false, error: "ERR|internal_error" }, 500);
     }
