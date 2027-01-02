@@ -15,7 +15,6 @@ import type {
   RefObject,
   SetStateAction,
 } from "react";
-import { flushSync } from "react-dom";
 import { startTransition, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { Archive, Check, ChevronDown, Code2, Copy, Folder, History, Pencil, Pin, Share2, Sparkles, Trash2 } from "lucide-react";
 import { createTranslator } from "../i18n";
@@ -511,8 +510,6 @@ export function NoteDetail({
   // The text being typed is *not* state of this screen: `EditBody` (the textarea and its preview)
   // and `SaveButton` subscribe to `lib/draft-store` themselves. A keystroke used to re-render this
   // whole pane — header icons, toolbar, comments — for every character.
-  const [outlineOpen, setOutlineOpen] = useState(false);
-  useEffect(() => setOutlineOpen(false), [detail.id]);
   const [insightExpanded, setInsightExpanded] = useState(true);
   // Read-view drop: true while a picture/file drag is over the note (draws the drop highlight).
   const [dropHot, setDropHot] = useState(false);
@@ -728,8 +725,6 @@ export function NoteDetail({
             onClick={() => {
               const hs = detailContentRef.current?.querySelectorAll("h1, h2, h3");
               if (!hs) return;
-              // Collapse before computing the scroll destination. The panel moves the body.
-              if (outlineOpen) flushSync(() => setOutlineOpen(false));
               const target = hs.length === headings.length ? hs[idx]
                 : Array.from(hs).find(el => el.textContent?.trim() === h.trim());
               target?.scrollIntoView({ behavior: "smooth", block: "start" });
@@ -805,7 +800,7 @@ export function NoteDetail({
                         title={detail.work.note ?? undefined}
                         className="inline-flex min-h-8 shrink-0 items-center gap-1 whitespace-nowrap rounded-full border px-2 py-0.5 text-[12px]"
                         style={{
-                          borderColor: detail.work.state === "doing" ? "var(--accent)" : "var(--border)",
+                          borderColor: "var(--border)",
                           color: detail.work.state === "doing" ? "var(--accent-soft-text)" : "var(--muted)",
                         }}
                       >
@@ -831,7 +826,7 @@ export function NoteDetail({
                       className="stitch-btn h-10 w-10 sm:h-11 sm:w-11 justify-center border border-transparent p-0 transition-colors hover:bg-[var(--surface-2)] disabled:cursor-not-allowed disabled:opacity-45 disabled:hover:bg-transparent"
                       style={
                         detail.pinned
-                          ? { backgroundColor: "var(--accent-soft)", color: "var(--accent-soft-text)", borderColor: "var(--accent)" }
+                          ? { backgroundColor: "var(--accent-soft)", color: "var(--accent-soft-text)", borderColor: "var(--border)" }
                           : { color: "var(--muted)" }
                       }
                     >
@@ -916,7 +911,7 @@ export function NoteDetail({
                       className="stitch-btn h-10 w-10 sm:h-11 sm:w-11 justify-center border border-transparent p-0 transition-colors hover:bg-[var(--surface-2)] disabled:cursor-not-allowed disabled:opacity-45 disabled:hover:bg-transparent"
                       style={
                         detail.status === "archived"
-                          ? { backgroundColor: "var(--accent-soft)", color: "var(--accent-soft-text)", borderColor: "var(--accent)" }
+                          ? { backgroundColor: "var(--accent-soft)", color: "var(--accent-soft-text)", borderColor: "var(--border)" }
                           : { color: "var(--muted)" }
                       }
                     >
@@ -956,25 +951,6 @@ export function NoteDetail({
                     </button>
                   </div>
                 </div>
-
-                <div className="mb-3 lg:hidden">
-                  <div className="flex gap-2 text-[13px]">
-                    {headings.length > 0 && (
-                      <button type="button" className="stitch-btn stitch-accent-soft h-11 px-3"
-                        aria-expanded={outlineOpen} onClick={() => setOutlineOpen(!outlineOpen)}>
-                        {t("note.outline")} {outlineOpen ? "▴" : "▾"}
-                      </button>
-                    )}
-                    <button type="button" className="stitch-btn stitch-accent-soft h-11 px-3"
-                      onClick={() => commentsFadeRef.current?.scrollIntoView({ behavior: "smooth", block: "start" })}>
-                      {t("comments.title")} ↓
-                    </button>
-                  </div>
-                  {outlineOpen && headings.length > 0 && (
-                    <div className="max-h-64 overflow-y-auto">{outline}</div>
-                  )}
-                </div>
-
                 {detailError === "error" && (
                   // A cached note still reads fine when the revalidation could not reach D1 — say so
                   // quietly instead of pretending the text on screen is the newest one.
@@ -1005,36 +981,18 @@ export function NoteDetail({
                     className="mb-5 rounded-xl border p-3.5"
                     style={{
                       backgroundColor: "var(--surface-2)",
-                      borderColor: insightVersion !== null && detail.version > insightVersion ? "var(--accent)" : "var(--border)",
+                      borderColor: "var(--border)",
                     }}
                   >
-                    <div className={`flex items-center justify-between gap-2 ${insightExpanded ? "mb-2" : ""}`}>
-                      <div className="flex min-w-0 flex-wrap items-center gap-2">
-                        <span className="text-xs font-bold" style={{ color: "var(--accent-soft-text)" }}>
-                          ✨ {t("note.insight")}
-                          {insightVersion !== null && (
-                            <span className="ml-1.5 font-normal" style={{ color: "var(--muted)" }}>
-                              v{insightVersion}
-                            </span>
-                          )}
-                        </span>
-                        {/* An insight describes the body it was generated from. A later edit does
-                            not delete it — the panel says so and offers one press to refresh. */}
-                        {insightVersion !== null && detail.version > insightVersion && (
-                          <span className="flex items-center gap-1.5 text-[11px]" style={{ color: "var(--muted)" }}>
-                            {t("note.insightStale")}
-                            <button
-                              type="button"
-                              onClick={() => void handleInsight()}
-                              disabled={writeLocked || insightLoading}
-                              className="stitch-btn h-11 px-2 text-[11px] font-semibold disabled:opacity-45"
-                              style={{ backgroundColor: "var(--surface)", color: "var(--accent-soft-text)" }}
-                            >
-                              {insightLoading ? t("common.loadingMore") : t("note.insightRegenerate")}
-                            </button>
+                    <div className={`flex min-h-11 items-center gap-2 ${insightExpanded ? "mb-2" : ""}`}>
+                      <span className="whitespace-nowrap text-xs font-bold" style={{ color: "var(--accent-soft-text)" }}>
+                        ✨ {t("note.insight")}
+                        {insightVersion !== null && (
+                          <span className="ml-1.5 font-normal" style={{ color: "var(--muted)" }}>
+                            v{insightVersion}
                           </span>
                         )}
-                      </div>
+                      </span>
                       <div className="ml-auto flex shrink-0 items-center gap-1">
                         {!writeLocked && onDeleteInsight && (
                           <button
@@ -1043,7 +1001,7 @@ export function NoteDetail({
                             disabled={insightLoading}
                             aria-label={t("note.insightDelete")}
                             title={t("note.insightDelete")}
-                            className="stitch-btn grid size-11 place-items-center text-[var(--error-text)] hover:bg-white/10 disabled:opacity-40"
+                            className="stitch-btn grid size-11 place-items-center text-[var(--error-text)] hover:bg-[var(--surface)] disabled:opacity-40"
                           >
                             <Trash2 className="size-3.5" />
                           </button>
@@ -1054,7 +1012,7 @@ export function NoteDetail({
                           aria-expanded={insightExpanded}
                           aria-label={insightExpanded ? t("note.insightCollapse") : t("note.insightExpand")}
                           title={insightExpanded ? t("note.insightCollapse") : t("note.insightExpand")}
-                          className="stitch-btn grid size-11 place-items-center hover:bg-white/10"
+                          className="stitch-btn grid size-11 place-items-center hover:bg-[var(--surface)]"
                           style={{ color: "var(--muted)" }}
                         >
                           <ChevronDown className={`size-4 transition-transform ${insightExpanded ? "rotate-180" : ""}`} />
@@ -1063,6 +1021,20 @@ export function NoteDetail({
                     </div>
                     {insightExpanded && (
                       <>
+                        {insightVersion !== null && detail.version > insightVersion && (
+                          <span className="mb-2 flex items-center gap-2 text-[11px]" style={{ color: "var(--muted)" }}>
+                            {t("note.insightStale")}
+                            <button
+                              type="button"
+                              onClick={() => void handleInsight()}
+                              disabled={writeLocked || insightLoading}
+                              className="stitch-btn h-9 whitespace-nowrap rounded-md border border-[var(--border)] px-2.5 text-[11px] font-semibold disabled:opacity-45"
+                              style={{ backgroundColor: "var(--surface)", color: "var(--accent-soft-text)" }}
+                            >
+                              {insightLoading ? t("common.loadingMore") : t("note.insightRegenerate")}
+                            </button>
+                          </span>
+                        )}
                         <MarkdownView
                           content={insightMd.replace(/(?:^|\n{1,2})#{2,4}\s*다음\s*액션\s*\n([\s\S]*?)(?=\n#{1,4}\s|\s*$)/g, (full, body: string) => {
                             const lines = body.split("\n").map((l) => l.trim()).filter(Boolean);

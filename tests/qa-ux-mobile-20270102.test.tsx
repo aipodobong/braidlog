@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import { readFileSync } from "node:fs";
 import { act } from "react";
 import { createRoot } from "react-dom/client";
 import { expect, it, onTestFinished, vi } from "vitest";
@@ -19,34 +20,52 @@ function mount(node: React.ReactNode) {
   return host;
 }
 
-it("jumps from the mobile outline to the body and comments", () => {
+it("omits both mobile shortcuts at 390px and keeps the desktop outline", () => {
+  vi.stubGlobal("innerWidth", 390);
   const props = detailProps({ headings: ["테스트 메모"], insightMd: "summary" });
   const host = mount(<NoteDetail {...props as never} />);
-  const toggle = [...host.querySelectorAll("button")].find(b => b.textContent.includes(t("note.outline")))!;
-  const panel = toggle.parentElement!.parentElement!;
-  expect(panel.classList.contains("lg:hidden")).toBe(true);
-  expect(toggle.getAttribute("aria-expanded")).toBe("false");
+  const buttons = [...host.querySelectorAll("button")];
+  expect(buttons.some(b => b.textContent.includes(t("note.outline")))).toBe(false);
+  expect(buttons.some(b => b.textContent.includes(t("comments.title")))).toBe(false);
+  const rail = host.querySelector("aside")!;
+  expect(rail.classList.contains("hidden")).toBe(true);
+  expect(rail.classList.contains("lg:block")).toBe(true);
+  expect(rail.textContent).toContain(t("note.outline"));
   const heading = host.querySelector("h1")!;
   heading.scrollIntoView = vi.fn();
-  act(() => toggle.click());
-  act(() => panel.querySelector("li button")!.click());
+  act(() => rail.querySelector("li button")!.click());
   expect(heading.scrollIntoView).toHaveBeenCalledWith({ behavior: "smooth", block: "start" });
-  expect(panel.querySelector("li")).toBeNull();
-  const comments = props.commentsFadeRef.current!;
-  comments.scrollIntoView = vi.fn();
-  act(() => panel.querySelectorAll("button")[1].click());
-  expect(comments.scrollIntoView).toHaveBeenCalledOnce();
-  const insight = [...host.querySelectorAll("span")].find(el => el.textContent.includes("✨"))!;
-  expect(insight.style.color).toBe("var(--accent-soft-text)");
-  expect(host.querySelectorAll("button.size-11").length).toBeGreaterThan(0);
 });
 
-it("names scrollable content and keeps the comments shortcut without headings", () => {
+it.each([2, 3])("keeps insight v%i neutral and hides stale actions when collapsed", insightVersion => {
+  const props = detailProps({ insightMd: "summary", insightVersion, onDeleteInsight: vi.fn() });
+  const host = mount(<NoteDetail {...props as never} />);
+  const insight = [...host.querySelectorAll("span")].find(el => el.textContent.includes("✨"))!;
+  expect(insight.style.color).toBe("var(--accent-soft-text)");
+  const card = insight.closest<HTMLElement>(".border")!;
+  expect(card.style.borderColor).toBe("var(--border)");
+  expect(card.querySelectorAll("button.size-11")).toHaveLength(2);
+  const stale = insightVersion < props.detail.version;
+  expect(card.textContent.includes(t("note.insightStale"))).toBe(stale);
+  expect(card.textContent.includes(t("note.insightRegenerate"))).toBe(stale);
+  act(() => card.querySelector<HTMLButtonElement>("[aria-expanded]")!.click());
+  expect(card.textContent).not.toContain(t("note.insightStale"));
+  expect(card.textContent).not.toContain(t("note.insightRegenerate"));
+});
+
+it("uses neutral borders on soft accent controls", () => {
+  const css = readFileSync("web/src/themes.css", "utf8");
+  const rule = css.match(/\.stitch-accent-soft\s*\{[^}]+/)![0];
+  expect(rule).toContain("border: 1px solid var(--border)");
+  expect(rule).toContain("border-color: var(--border)");
+});
+
+it("names scrollable content and omits the comments shortcut without headings", () => {
   const detail = { ...detailProps().detail, content_md: "```ts\nfoo\n```\n\n| a | b |\n| --- | --- |\n| c | d |\n\n- [ ] todo" };
   const host = mount(<NoteDetail {...detailProps({ detail }) as never} />);
   const buttons = [...host.querySelectorAll("button")];
   expect(buttons.some(b => b.textContent.includes(t("note.outline")))).toBe(false);
-  expect(buttons.some(b => b.textContent.includes(t("comments.title")))).toBe(true);
+  expect(buttons.some(b => b.textContent.includes(t("comments.title")))).toBe(false);
   for (const selector of ["pre", ".table-scroll"]) {
     const el = host.querySelector<HTMLElement>(selector)!;
     expect(el.tabIndex).toBe(0);
@@ -55,12 +74,14 @@ it("names scrollable content and keeps the comments shortcut without headings", 
   expect(host.querySelector('[role="checkbox"]')?.className).toContain("size-11");
 });
 
-it("wraps composer actions without shrinking targets", () => {
+it("keeps eight composer actions on one mobile row and restores 44px at sm", () => {
   const host = mount(<MarkdownToolbar {...{ t, kind: "draft" } as never} />);
-  expect(host.querySelector('[role="toolbar"]')?.className).toContain("flex-wrap");
+  const toolbar = host.querySelector('[role="toolbar"]')!;
+  expect(toolbar.classList.contains("flex-nowrap")).toBe(true);
+  expect(toolbar.classList.contains("flex-wrap")).toBe(false);
   expect(host.querySelectorAll("button")).toHaveLength(8);
   for (const button of host.querySelectorAll("button")) {
-    expect(button.className).toContain("h-11 w-11 shrink-0");
+    expect([...button.classList]).toEqual(expect.arrayContaining(["size-[34px]", "shrink-0", "sm:h-11", "sm:w-11"]));
     expect(button.className).not.toContain("min-w-0");
   }
 });

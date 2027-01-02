@@ -318,8 +318,8 @@
   .stitch-accent-soft {
     background: var(--accent-soft);
     color: var(--accent-soft-text);
-    border: 1px solid var(--accent);
-    border-color: var(--accent);
+    border: 1px solid var(--border);
+    border-color: var(--border);
   }
 
   .stitch-badge-bar {

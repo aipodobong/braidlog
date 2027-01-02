@@ -644,7 +644,7 @@ export function FabMenu({ t, hidden, onNewNote, onVoiceMemo, onAttach, onQuickSe
                       className="relative grid h-11 w-11 cursor-pointer place-items-center rounded-full border transition-transform duration-150 ease-out hover:scale-[1.06] active:scale-[0.92]"
                       style={{
                         backgroundColor: "color-mix(in srgb, var(--surface) 82%, transparent)",
-                        borderColor: "color-mix(in srgb, var(--accent) 48%, var(--border))",
+                        borderColor: "var(--border)",
                         color: "var(--text)",
                         boxShadow:
                           "0 10px 22px -10px color-mix(in srgb, var(--accent) 58%, transparent), 0 3px 8px rgba(0,0,0,0.36), inset 0 1px 0 rgba(255,255,255,0.08)",

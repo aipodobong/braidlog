@@ -249,7 +249,7 @@ export function CommentsSection({
             <span
               data-comment-reply-badge=""
               className="inline-flex max-w-full items-center gap-1 truncate rounded-full border px-2 py-0.5 text-[11px] font-medium leading-none"
-              style={{ borderColor: "var(--accent)", backgroundColor: "var(--accent-soft)", color: "var(--accent-soft-text)" }}
+              style={{ borderColor: "var(--border)", backgroundColor: "var(--accent-soft)", color: "var(--accent-soft-text)" }}
             >
               <span aria-hidden="true">↪</span>
               <span className="truncate">@{replyTargetName(cm) || "?"}</span>
@@ -432,7 +432,7 @@ export function CommentsSection({
                         <div
                           data-comment-reply-banner=""
                           className="mb-1.5 flex items-center justify-between gap-2 rounded-lg border px-2.5 py-1.5 text-[12px] leading-tight"
-                          style={{ borderColor: "var(--accent)", backgroundColor: "var(--accent-soft)", color: "var(--accent-soft-text)" }}
+                          style={{ borderColor: "var(--border)", backgroundColor: "var(--accent-soft)", color: "var(--accent-soft-text)" }}
                         >
                           <span className="min-w-0 truncate">
                             {t("comments.replyingTo").replace("{name}", actorName(commentReplyTo.author))}

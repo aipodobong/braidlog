@@ -683,7 +683,6 @@ export function NoteFeed({
               {searchOpen && (
                 <div
                   className="stitch-card mx-3 flex min-h-11 items-center gap-2 px-3 sm:mx-0"
-                  style={{ borderColor: search ? "var(--accent)" : undefined }}
                 >
                   <Search className="size-4 shrink-0" style={{ color: "var(--muted)" }} />
                   <SearchInput
