@@ -7,8 +7,14 @@ const read = (path: string) => readFileSync(path, "utf8");
 const lines = (path: string) => read(path).trimEnd().split(/\r?\n/).length;
 
 describe("CI and workspace boundaries", () => {
-  it("runs the gates against a built web client and audits mobile Chromium", () => {
-    const workflow = read(".github/workflows/ci.yml");
+  it("stages the stronger gates in the pending workflow (the active file needs the workflow scope)", () => {
+    // The automation token that pushes this repository is a GitHub App without the `workflows`
+    // permission: any push touching `.github/workflows/ci.yml` is refused by GitHub. The stronger
+    // pipeline is therefore kept, ready to activate, under `.github/workflows-pending/ci.yml`.
+    const workflow = read(".github/workflows-pending/ci.yml");
+    expect(workflow).toContain("not active until it replaces .github/workflows/ci.yml");
+    const active = read(".github/workflows/ci.yml");
+    expect(active).toContain("run: npm test");
     for (const gate of ["check:contrast", "test:workerd", "licenses:check", "perf:gate"]) {
       expect(workflow).toContain("run: npm run " + gate);
     }

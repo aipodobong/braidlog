@@ -22,6 +22,7 @@ import {
   ensureOpsSchema,
 } from "./storage/schema.js";
 import { flipDuePosts } from "./lib/publish-schedule.js";
+import { isSchemaRaceError } from "./storage/schema-once.js";
 
 export interface Env {
   DB: D1Database;
@@ -261,55 +262,53 @@ function createWorkerAi(env: Env): AiAdapter | undefined {
  * apply`. Best effort in every sense: a failure is logged and never fails a request, and the poll
  * still answers correctly (just slower) without it.
  */
-let cursorIndexReady: Promise<void> | null = null;
-function ensureCursorIndex(db: D1Database): Promise<void> {
-  if (!cursorIndexReady) {
-    cursorIndexReady = db
-      .prepare("CREATE INDEX IF NOT EXISTS idx_memos_updated ON memos(updated_at, id)")
-      .run()
-      .then(() => undefined)
-      .catch((err) => {
-        cursorIndexReady = null;
-        console.error("cursor_index_failed", err instanceof Error ? err.message : String(err));
-      });
+let cursorIndexDone = false;
+async function ensureCursorIndex(db: D1Database): Promise<void> {
+  if (cursorIndexDone) return;
+  try {
+    await db.prepare("CREATE INDEX IF NOT EXISTS idx_memos_updated ON memos(updated_at, id)").run();
+    cursorIndexDone = true;
+  } catch (err) {
+    // Best effort: logged, never fails a request, and the next request tries again.
+    console.error("cursor_index_failed", err instanceof Error ? err.message : String(err));
   }
-  return cursorIndexReady;
 }
 
-/** Memoised per isolate: the DDL runs once, and every later request skips it. */
-let extraSchemaReady: Promise<void> | null = null;
-function ensureHumanSchema(db: D1Database): Promise<void> {
-  if (!extraSchemaReady) {
-    extraSchemaReady = db
-      .batch([...HUMAN_AUTH_DDL, ...SHARE_DDL, ...FOLDER_DDL, ...AVATAR_DDL].map((sql) => db.prepare(sql)))
-      .then(() => undefined)
-      .catch((err) => {
-        // Let the next request try again instead of caching a failure forever.
-        extraSchemaReady = null;
-        console.error("human_auth_schema_failed", err instanceof Error ? err.message : String(err));
-        throw err;
-      });
+/**
+ * Memoised per isolate with a "done" flag, not a shared Promise: see `storage/schema-once.ts`
+ * for why a promise kept across requests rejects once its creating request has ended.
+ */
+let extraSchemaDone = false;
+async function ensureHumanSchema(db: D1Database): Promise<void> {
+  if (extraSchemaDone) return;
+  try {
+    await db.batch([...HUMAN_AUTH_DDL, ...SHARE_DDL, ...FOLDER_DDL, ...AVATAR_DDL].map((sql) => db.prepare(sql)));
+    extraSchemaDone = true;
+  } catch (err) {
+    if (isSchemaRaceError(err)) { extraSchemaDone = true; return; }
+    console.error("human_auth_schema_failed", err instanceof Error ? err.message : String(err));
+    throw err;
   }
-  return extraSchemaReady;
 }
 
 /**
  * The D1 attachment fallback table from `migrations/0014_file_blobs.sql`, ensured once per
  * isolate. Only touched when the first attachment operation hits the fallback adapter.
  */
-let filesSchemaReady: Promise<void> | null = null;
+let filesSchemaDone = false;
 export async function ensureFilesSchemaD1(db: D1Database): Promise<void> {
   await db.batch(FILES_DDL.map((sql) => db.prepare(sql)));
 }
-function ensureFilesSchema(db: D1Database): Promise<void> {
-  if (!filesSchemaReady) {
-    filesSchemaReady = ensureFilesSchemaD1(db).catch((err) => {
-      filesSchemaReady = null;
-      console.error("files_schema_failed", err instanceof Error ? err.message : String(err));
-      throw err;
-    });
+async function ensureFilesSchema(db: D1Database): Promise<void> {
+  if (filesSchemaDone) return;
+  try {
+    await ensureFilesSchemaD1(db);
+    filesSchemaDone = true;
+  } catch (err) {
+    if (isSchemaRaceError(err)) { filesSchemaDone = true; return; }
+    console.error("files_schema_failed", err instanceof Error ? err.message : String(err));
+    throw err;
   }
-  return filesSchemaReady;
 }
 
 /**
@@ -319,10 +318,11 @@ function ensureFilesSchema(db: D1Database): Promise<void> {
  * ensured here on the first request of an isolate. `ALTER TABLE ADD COLUMN` has no
  * `IF NOT EXISTS`, hence the `PRAGMA table_info` read first; both calls happen once.
  */
-let guardrailSchemaReady: Promise<void> | null = null;
-function ensureGuardrailSchema(db: D1Database): Promise<void> {
-  if (!guardrailSchemaReady) {
-    guardrailSchemaReady = (async () => {
+let guardrailSchemaDone = false;
+async function ensureGuardrailSchema(db: D1Database): Promise<void> {
+  if (guardrailSchemaDone) return;
+  try {
+    {
       const columns = async (table: string): Promise<string[]> => {
         const res = await db.prepare(`PRAGMA table_info(${table})`).all<{ name?: string }>();
         return (res.results ?? []).map((row) => String(row.name ?? "")).filter(Boolean);
@@ -340,14 +340,13 @@ function ensureGuardrailSchema(db: D1Database): Promise<void> {
       });
       statements.push(...MENTIONS_DDL.map((sql) => db.prepare(sql)));
       if (statements.length > 0) await db.batch(statements);
-    })().catch((err) => {
-      // Let the next request try again instead of caching a failure forever.
-      guardrailSchemaReady = null;
-      console.error("guardrail_schema_failed", err instanceof Error ? err.message : String(err));
-      throw err;
-    });
+    }
+    guardrailSchemaDone = true;
+  } catch (err) {
+    if (isSchemaRaceError(err)) { guardrailSchemaDone = true; return; }
+    console.error("guardrail_schema_failed", err instanceof Error ? err.message : String(err));
+    throw err;
   }
-  return guardrailSchemaReady;
 }
 
 /**
@@ -365,23 +364,20 @@ function ensureGuardrailSchema(db: D1Database): Promise<void> {
  * only whitespace to a prepared statement. The local `workerd` suite
  * (`tests/workerd/batch9-d.workerd.test.ts`) proves the tables land on a bare D1.
  */
-let blogSchemaReady: Promise<void> | null = null;
-function ensureBlogSchema(db: D1Database): Promise<void> {
-  if (!blogSchemaReady) {
-    blogSchemaReady = (async () => {
-      await ensureBlogSchemaD1(db);
-      // The extra columns ride in the same memoised promise. The route layer used to ask for
-      // them (`PRAGMA table_info`) from a flag inside the per-request app instance, so every
-      // request repeated the two reads even though the tables were already warm.
-      await ensureBlogColumnsSafe(db);
-    })().catch((err) => {
-      // Let the next request try again instead of caching a failure forever.
-      blogSchemaReady = null;
-      console.error("public_blog_schema_failed", err instanceof Error ? err.message : String(err));
-      throw err;
-    });
+let blogSchemaDone = false;
+async function ensureBlogSchema(db: D1Database): Promise<void> {
+  if (blogSchemaDone) return;
+  try {
+    await ensureBlogSchemaD1(db);
+    // The extra columns ride in the same ensure: the route layer used to ask for them
+    // (`PRAGMA table_info`) from a flag inside the per-request app instance, so every request
+    // repeated the two reads even though the tables were already warm.
+    await ensureBlogColumnsSafe(db);
+    blogSchemaDone = true;
+  } catch (err) {
+    console.error("public_blog_schema_failed", err instanceof Error ? err.message : String(err));
+    throw err;
   }
-  return blogSchemaReady;
 }
 
 /** The same ensure, written for D1's own statement API (exported so the `workerd` suite can call it). */
@@ -418,55 +414,50 @@ async function runScheduledPublish(env: Env, ctx: ExecutionContext): Promise<voi
  * run `wrangler d1 migrations apply`. D1 has no `ADD COLUMN IF NOT EXISTS`, so the helper reads
  * `PRAGMA table_info` first and adds only what is missing.
  */
-let blogColumnsReady: Promise<void> | null = null;
-function ensureBlogColumnsSafe(db: D1Database): Promise<void> {
-  if (!blogColumnsReady) {
-    blogColumnsReady = ensureBlogColumnsStorage(new D1StorageAdapter(db)).catch((err) => {
-      blogColumnsReady = null;
-      console.error("blog_columns_failed", err instanceof Error ? err.message : String(err));
-      throw err;
-    });
+let blogColumnsDone = false;
+async function ensureBlogColumnsSafe(db: D1Database): Promise<void> {
+  if (blogColumnsDone) return;
+  try {
+    await ensureBlogColumnsStorage(new D1StorageAdapter(db));
+    blogColumnsDone = true;
+  } catch (err) {
+    console.error("blog_columns_failed", err instanceof Error ? err.message : String(err));
+    throw err;
   }
-  return blogColumnsReady;
 }
 
-let shareColumnsReady: Promise<void> | null = null;
-function ensureShareColumnsSafe(db: D1Database): Promise<void> {
-  if (!shareColumnsReady) {
-    shareColumnsReady = ensureHumanSchema(db)
-      .then(() => ensureShareColumns(new D1StorageAdapter(db)))
-      .catch((error) => {
-        shareColumnsReady = null;
-        throw error;
-      });
-  }
-  return shareColumnsReady;
+let shareColumnsDone = false;
+async function ensureShareColumnsSafe(db: D1Database): Promise<void> {
+  if (shareColumnsDone) return;
+  await ensureHumanSchema(db);
+  await ensureShareColumns(new D1StorageAdapter(db));
+  shareColumnsDone = true;
 }
 
 /** `comments.parent_id` (0015) — once per isolate, PRAGMA-guarded, for deploy-only tokens. */
-let commentColumnsReady: Promise<void> | null = null;
-function ensureCommentColumnsSafe(db: D1Database): Promise<void> {
-  if (!commentColumnsReady) {
-    commentColumnsReady = ensureCommentColumnsStorage(new D1StorageAdapter(db)).catch((err) => {
-      commentColumnsReady = null;
-      console.error("comment_columns_failed", err instanceof Error ? err.message : String(err));
-      throw err;
-    });
+let commentColumnsDone = false;
+async function ensureCommentColumnsSafe(db: D1Database): Promise<void> {
+  if (commentColumnsDone) return;
+  try {
+    await ensureCommentColumnsStorage(new D1StorageAdapter(db));
+    commentColumnsDone = true;
+  } catch (err) {
+    console.error("comment_columns_failed", err instanceof Error ? err.message : String(err));
+    throw err;
   }
-  return commentColumnsReady;
 }
 
 /** `memos.superseded_by` (0016) — once per isolate, PRAGMA-guarded, for deploy-only tokens. */
-let noteColumnsReady: Promise<void> | null = null;
-function ensureNoteColumnsSafe(db: D1Database): Promise<void> {
-  if (!noteColumnsReady) {
-    noteColumnsReady = ensureNoteColumnsStorage(new D1StorageAdapter(db)).catch((err) => {
-      noteColumnsReady = null;
-      console.error("note_columns_failed", err instanceof Error ? err.message : String(err));
-      throw err;
-    });
+let noteColumnsDone = false;
+async function ensureNoteColumnsSafe(db: D1Database): Promise<void> {
+  if (noteColumnsDone) return;
+  try {
+    await ensureNoteColumnsStorage(new D1StorageAdapter(db));
+    noteColumnsDone = true;
+  } catch (err) {
+    console.error("note_columns_failed", err instanceof Error ? err.message : String(err));
+    throw err;
   }
-  return noteColumnsReady;
 }
 
 /**
@@ -477,17 +468,17 @@ function ensureNoteColumnsSafe(db: D1Database): Promise<void> {
  * `CREATE … IF NOT EXISTS` statements plus 2 `PRAGMA table_info` reads on D1. The Worker shares
  * this module-level promise instead (the blog columns are already ensured by `ensureBlogSchema`).
  */
-let opsSchemaReady: Promise<void> | null = null;
-let referencesReady: Promise<void> | undefined;
-function ensureOpsTablesSafe(db: D1Database): Promise<void> {
-  if (!opsSchemaReady) {
-    opsSchemaReady = ensureOpsSchema(new D1StorageAdapter(db)).catch((err) => {
-      opsSchemaReady = null;
-      console.error("ops_schema_failed", err instanceof Error ? err.message : String(err));
-      throw err;
-    });
+let opsSchemaDone = false;
+let referencesBackfilled = false;
+async function ensureOpsTablesSafe(db: D1Database): Promise<void> {
+  if (opsSchemaDone) return;
+  try {
+    await ensureOpsSchema(new D1StorageAdapter(db));
+    opsSchemaDone = true;
+  } catch (err) {
+    console.error("ops_schema_failed", err instanceof Error ? err.message : String(err));
+    throw err;
   }
-  return opsSchemaReady;
 }
 
 export default {
@@ -625,9 +616,11 @@ export default {
     await ensureCursorIndex(env.DB);
     // Phase 3 (9-A): the app wraps this adapter in a write counter, which feeds the day's budget.
     const storage = new D1StorageAdapter(env.DB);
-    if (!referencesReady) {
-      referencesReady = ensureFileReferences(storage).catch(() => { referencesReady = undefined; });
-      ctx.waitUntil(referencesReady);
+    if (!referencesBackfilled) {
+      // One background backfill per isolate; a failure clears the flag so the next request retries.
+      // The flag (not the promise) is the memo — a promise left pending by an ended request would
+      // reject for every later request (see storage/schema-once.ts).
+      ctx.waitUntil(ensureFileReferences(storage).then(() => { referencesBackfilled = true; }).catch(() => undefined));
     }
     const vector = env.VECTORIZE && env.AI ? new CloudflareVectorAdapter(env.VECTORIZE, env.AI, undefined, storage) : undefined;
     const bootstrapTokens: Record<string, { agentId: string; role: "read" | "write" | "admin" }> = {};
